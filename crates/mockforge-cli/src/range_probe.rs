@@ -654,7 +654,7 @@ mod tests {
             asked[1]
         );
         // And the probe did not go there.
-        std::thread::sleep(std::time::Duration::from_millis(300));
+        std::thread::sleep(Duration::from_millis(300));
         assert!(
             matches!(taken.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty)),
             "the probe followed the redirect"
