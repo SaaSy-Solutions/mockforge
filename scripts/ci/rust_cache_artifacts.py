@@ -1,9 +1,18 @@
-"""Match Cargo library success fingerprints to local, nonempty outputs."""
+"""Match Cargo library success fingerprints to local, nonempty outputs.
+
+Two layouts of a target are read. Until Cargo 1.99 a profile kept every
+fingerprint under `<profile>/.fingerprint/<package>-<digest>` and every
+output under `<profile>/deps`. From Cargo 1.100 it keeps what it built for a
+package together under `<profile>/build/<package>/<digest>`: the fingerprints
+in `fingerprint`, the outputs in `out`. A guard that read the first alone
+found no fingerprint at all under the second, and so had nothing to check.
+"""
 from pathlib import Path
 import re
 import stat
 
-FINGERPRINT = re.compile(r".*/\.fingerprint/(?P<package>[A-Za-z0-9_-]+-(?P<digest>[0-9a-f]{16}))/lib-(?P<crate>[A-Za-z0-9_-]+)")
+FINGERPRINT = re.compile(r".*/\.fingerprint/(?P<package>[A-Za-z0-9_-]+)-(?P<digest>[0-9a-f]{16})/lib-(?P<crate>[A-Za-z0-9_-]+)")
+PACKAGE_FINGERPRINT = re.compile(r".*/build/(?P<package>[A-Za-z0-9_-]+)/(?P<digest>[0-9a-f]{16})/fingerprint/lib-(?P<crate>[A-Za-z0-9_-]+)")
 
 
 def regular_nonempty(path: Path) -> bool:
@@ -28,21 +37,29 @@ def declared_outputs(dep_info: Path, candidates: list[str]) -> list[str]:
 def library_problem(path: Path) -> tuple[int, str | None]:
     """Return fingerprint count and an optional local artifact diagnostic."""
     identity = FINGERPRINT.fullmatch(path.as_posix())
-    if identity is None:
-        return 0, None
-    deps = path.parents[2] / "deps"
-    if deps.is_symlink():
+    if identity is not None:
+        # `<profile>/.fingerprint/<package>-<digest>/lib-<crate>`: the outputs are the profile's `deps`.
+        outputs = path.parents[2] / "deps"
+        package = identity["package"]
+    else:
+        identity = PACKAGE_FINGERPRINT.fullmatch(path.as_posix())
+        if identity is None:
+            return 0, None
+        # `<profile>/build/<package>/<digest>/fingerprint/lib-<crate>`: the outputs are the package's `out`.
+        outputs = path.parents[1] / "out"
+        package = identity["package"] + "-" + identity["digest"]
+    if outputs.is_symlink():
         return 1, "cache artifact directory is a symlink"
     crate = identity["crate"].replace("-", "_")
     digest = identity["digest"]
     stem = "lib" + crate + "-" + digest
     candidates = [stem + suffix for suffix in (".rlib", ".rmeta", ".so", ".a")]
     candidates += ["lib" + crate + suffix for suffix in (".so", ".a")]
-    declared = declared_outputs(deps / (crate + "-" + digest + ".d"), candidates)
+    declared = declared_outputs(outputs / (crate + "-" + digest + ".d"), candidates)
     if declared:
-        valid = all(regular_nonempty(deps / name) for name in declared)
+        valid = all(regular_nonempty(outputs / name) for name in declared)
         diagnostic = "declared library output missing or empty: "
     else:
-        valid = any(regular_nonempty(deps / name) for name in candidates)
+        valid = any(regular_nonempty(outputs / name) for name in candidates)
         diagnostic = "completed library fingerprint lacks an artifact: "
-    return 1, None if valid else diagnostic + identity["package"]
+    return 1, None if valid else diagnostic + package

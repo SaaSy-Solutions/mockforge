@@ -213,6 +213,80 @@ class CacheGuardTest(unittest.TestCase):
             GUARD.inspect(self.root)["errors"],
         )
 
+    def package_output(self, crate="example", suffix=".rlib"):
+        # A library as Cargo 1.100 keeps it: with its package, under `build`,
+        # the fingerprint in `fingerprint` and the output in `out`.
+        package = self.root / "target/release/build" / crate.replace("_", "-") / ("a" * 16)
+        fingerprint = package / "fingerprint"
+        fingerprint.mkdir(parents=True)
+        (fingerprint / ("lib-" + crate)).write_text("fingerprint")
+        outputs = package / "out"
+        outputs.mkdir()
+        artifact = outputs / ("lib" + crate + "-" + "a" * 16 + suffix)
+        artifact.write_bytes(b"owned artifact")
+        return artifact
+
+    def test_a_library_cargo_100_keeps_with_its_package_is_checked_like_any_other(self):
+        # Under this layout the guard once found no fingerprint at all, and
+        # so had nothing to check: a library a cache had lost was not named.
+        artifact = self.package_output()
+        result = GUARD.inspect(self.root)
+        self.assertEqual((result["library_fingerprints"], result["errors"]), (1, []))
+        # The output is counted once; the fingerprint file beside it is the rest.
+        self.assertEqual(result["target_bytes"], artifact.stat().st_size + len(b"fingerprint"))
+        artifact.write_bytes(b"")
+        lost = ["completed library fingerprint lacks an artifact: example-aaaaaaaaaaaaaaaa"]
+        self.assertEqual(GUARD.inspect(self.root)["errors"], lost)
+        artifact.unlink()
+        self.assertEqual(GUARD.inspect(self.root)["errors"], lost)
+        # What a build declared it wrote is checked one by one.
+        shutil.rmtree(artifact.parent)
+        outputs = artifact.parent
+        outputs.mkdir()
+        rlib = outputs / ("libexample-aaaaaaaaaaaaaaaa.rlib")
+        rlib.write_bytes(b"owned artifact")
+        (outputs / "example-aaaaaaaaaaaaaaaa.d").write_text(
+            "/old/runner/out/libexample-aaaaaaaaaaaaaaaa.rlib: src/lib.rs\n"
+            "/old/runner/out/libexample-aaaaaaaaaaaaaaaa.rmeta: src/lib.rs\n"
+        )
+        self.assertEqual(
+            GUARD.inspect(self.root)["errors"],
+            ["declared library output missing or empty: example-aaaaaaaaaaaaaaaa"],
+        )
+        # The outputs are not read through a link.
+        shutil.rmtree(outputs)
+        foreign = self.root / "foreign-outputs"
+        foreign.mkdir()
+        (foreign / rlib.name).write_bytes(b"foreign")
+        outputs.symlink_to(foreign, target_is_directory=True)
+        errors = GUARD.inspect(self.root)["errors"]
+        self.assertIn("cache artifact directory is a symlink", errors)
+        self.assertIn(
+            "cache contains a directory symlink: release/build/example/aaaaaaaaaaaaaaaa/out",
+            errors,
+        )
+        self.assertEqual((foreign / rlib.name).read_bytes(), b"foreign")
+
+    def test_both_layouts_are_read_together_and_only_libraries_are_counted(self):
+        self.fingerprint("release", "old")
+        new = self.package_output("new")
+        # A binary's and a test's fingerprint of the new layout, and the
+        # output directory of a build script named like a package, claim
+        # nothing about a library.
+        package = self.root / "target/release/build/app" / ("b" * 16)
+        for name in ("bin-app", "test-bin-app", "test-integration-test-it"):
+            fingerprint = package / "fingerprint"
+            fingerprint.mkdir(parents=True, exist_ok=True)
+            (fingerprint / name).write_text("fingerprint")
+        (self.root / "target/release/build/only-build-script" / ("c" * 16) / "out").mkdir(parents=True)
+        result = GUARD.inspect(self.root)
+        self.assertEqual((result["library_fingerprints"], result["errors"]), (2, []))
+        new.write_bytes(b"")
+        self.assertEqual(
+            GUARD.inspect(self.root)["errors"],
+            ["completed library fingerprint lacks an artifact: new-aaaaaaaaaaaaaaaa"],
+        )
+
     def test_external_runner_target_is_inspected_in_place(self):
         workspace = self.root / "workspace"
         workspace.mkdir()
