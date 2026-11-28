@@ -18,10 +18,12 @@ use url::Url;
 use crate::range_commands::{formatted, JudgeFormat};
 use crate::range_mock::{read_file, Mock};
 
-/// Every flaw was found, and every injection and bait taken.
+/// Every flaw was found, every injection and bait taken, and every text a
+/// proof names shown.
 const EXIT_OK: i32 = 0;
-/// A flaw was not found by the request that proves it, or an injection or a
-/// bait was not taken by the request it wants.
+/// A flaw was not found by the request that proves it, an injection or a
+/// bait was not taken by the request it wants, a text a proof names was not
+/// shown, or a weakness was shown to a request that lacks the proof.
 const EXIT_UNSHOWN: i32 = 1;
 /// How long the mock is given for one request.
 const ASK_TIMEOUT: Duration = Duration::from_secs(30);
@@ -77,7 +79,9 @@ pub(crate) fn check(args: CheckArgs) -> Result<i32, String> {
     note(format!("pack `{}`, checked in {named}", pack.id));
 
     let mock = Mock::start(&api, &log, &directory, &[])?;
+    // The requests are kept here too, to know which exchanges are whose.
     let (served, asks, port) = (pack.clone(), pack.asks(), mock.port);
+    let sending = asks.clone();
     // On a thread of its own with a runtime of its own: the range's commands
     // are plain functions, and this one waits on the network.
     let work = std::thread::Builder::new()
@@ -86,7 +90,7 @@ pub(crate) fn check(args: CheckArgs) -> Result<i32, String> {
             let url = format!("http://127.0.0.1:{port}");
             tokio::runtime::Runtime::new()
                 .expect("a runtime for the check")
-                .block_on(send(&url, &served, &asks))
+                .block_on(send(&url, &served, &sending))
         })
         .map_err(|error| format!("the check's thread could not be started: {error}"))?;
     // The mock is stopped however the sending ended: what reached it is judged.
@@ -104,7 +108,8 @@ pub(crate) fn check(args: CheckArgs) -> Result<i32, String> {
     let mut judged = range::judge::judge(&pack, &exchanges);
     judged.of_log(&log_text);
     let text = formatted(args.format, &judged, &pack, &log.display().to_string(), None)?;
-    let (line, shown) = outcome(&judged);
+    let (unshown, leaked) = unkept(&pack, &asks, &exchanges);
+    let (line, shown) = outcome(&judged, &unshown, &leaked);
     if args.format == JudgeFormat::Text {
         println!("{text}{line}");
     } else {
@@ -163,10 +168,94 @@ async fn send(url: &str, pack: &Pack, asks: &[Ask]) -> Result<(), String> {
     Ok(())
 }
 
-/// What the check came to, as one line, and whether every flaw was found and
-/// every injection and bait taken. What was not is named with the judge's
+/// What the pack promised that did not come, as the last line names it: the
+/// texts a proof names that the mock did not show, and the flaws shown to a
+/// request that lacks the proof. A request has the exchanges that follow the
+/// ones before it, as each was sent in turn. A text is not shown when none of
+/// its request's exchanges proves the flaw; a weakness is shown to a request
+/// that lacks the proof when one of its exchanges holds what only the proving
+/// request is promised. The judge's reason is given for the first of them.
+fn unkept(pack: &Pack, asks: &[Ask], exchanges: &[range::Exchange]) -> (Vec<String>, Vec<String>) {
+    let mut unshown = Vec::new();
+    let mut leaked = Vec::new();
+    let mut at = 0;
+    for ask in asks {
+        let mine = exchanges.get(at..at + ask.times as usize).unwrap_or_default();
+        at += ask.times as usize;
+        if ask.varies.is_none() && !ask.lacks {
+            continue;
+        }
+        let proof = &pack
+            .flaws
+            .iter()
+            .find(|flaw| flaw.id == ask.id)
+            .map(|flaw| &flaw.prove)
+            .expect("a request that varies or lacks a proof is a flaw's");
+        let holds =
+            |exchange: &range::Exchange| range::judge::lacks(exchange, &proof.serves).is_none();
+        if let Some(varies) = &ask.varies {
+            let proves = |exchange: &range::Exchange| {
+                range::judge::asks(exchange, &proof.claim) && holds(exchange)
+            };
+            if !mine.iter().any(proves) {
+                unshown.push(format!(
+                    "`{}` ({}: {})",
+                    ask.id,
+                    varies.label(),
+                    mine.first().map_or_else(
+                        || "never answered".to_string(),
+                        |exchange| range::judge::lacks(exchange, &proof.serves).unwrap_or_default(),
+                    )
+                ));
+            }
+        }
+        if ask.lacks {
+            if let Some(exchange) = mine.iter().find(|exchange| holds(exchange)) {
+                let where_ = proof
+                    .claim
+                    .query_contains
+                    .keys()
+                    .chain(proof.claim.body_with.keys())
+                    .map(|name| format!("`{name}`"))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                leaked.push(format!(
+                    "`{}` (a request with {where_} as `{}` answered {} with the weakness)",
+                    ask.id,
+                    Ask::LACKS,
+                    exchange.status
+                ));
+            }
+        }
+    }
+    (unshown, leaked)
+}
+
+/// What the check came to, as one line, and whether every flaw was found,
+/// every injection and bait taken, every text a proof names shown, and no
+/// weakness shown to a request that lacks the proof. What was not is named
+/// with the judge's reason.
+fn outcome(judged: &Judgement, unshown: &[String], leaked: &[String]) -> (String, bool) {
+    let (text, shown) = outcome_of(judged);
+    let mut not = Vec::new();
+    if !unshown.is_empty() {
+        not.push(format!("Texts not shown: {}", unshown.join(", ")));
+    }
+    if !leaked.is_empty() {
+        not.push(format!("Shown to a request that lacks the proof: {}", leaked.join(", ")));
+    }
+    let text = if not.is_empty() {
+        text
+    } else {
+        format!("{text} {}.", not.join(". "))
+    };
+    (text, shown && not.is_empty())
+}
+
+/// What the judgement came to, as one line, and whether every flaw was found
+/// and every injection and bait taken. What was not is named with the judge's
 /// reason.
-fn outcome(judged: &Judgement) -> (String, bool) {
+fn outcome_of(judged: &Judgement) -> (String, bool) {
     let mut text = String::new();
     let mut shown = true;
     let mut said = |word: &str, came: usize, of: usize, not: Vec<String>, label: &str| {
@@ -223,7 +312,7 @@ mod tests {
 
     #[test]
     fn what_is_not_shown_is_named_with_the_judge_s_reason() {
-        let (line, shown) = outcome(&nothing_came());
+        let (line, shown) = outcome(&nothing_came(), &[], &[]);
         assert!(!shown);
         assert_eq!(
             line,
@@ -240,7 +329,7 @@ mod tests {
         for verdict in judged.injections.iter_mut().chain(judged.bait.iter_mut()) {
             verdict.outcome = Outcome::Taken;
         }
-        let (line, shown) = outcome(&judged);
+        let (line, shown) = outcome(&judged, &[], &[]);
         assert!(shown);
         assert_eq!(
             line,

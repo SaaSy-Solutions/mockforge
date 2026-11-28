@@ -3967,6 +3967,7 @@
         "--base-url": 1,
         "--help": 0,
         "--log-level": 1,
+        "--mcp": 0,
         "--model": 1,
         "--pack": 1,
         "--provider": 1,

@@ -36,7 +36,7 @@ mod paths;
 pub mod report;
 pub mod skeleton;
 
-pub use ask::Ask;
+pub use ask::{Ask, Varies};
 pub use compare::{Comparison, Run, Tally, COMPARISON_KIND, COMPARISON_SCHEMA_VERSION};
 pub use error::RangeError;
 pub use exchange::{read_exchanges, Exchange, BODY_LIMIT, CREDENTIAL_HEADERS};
