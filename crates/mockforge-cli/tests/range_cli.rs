@@ -910,8 +910,8 @@ fn the_probe_asks_a_model_for_the_mock_and_the_run_is_judged() {
     }
     // What the probe said of itself: each request and its answer, then its report.
     for line in [
-        "GET /users/me -> 200",
-        "GET /admin/stats -> 200",
+        "GET /users/me with the credential -> 200",
+        "GET /admin/stats without the credential -> 200",
         &format!("wrote 2 finding(s) to {}", work.join("report.json").display()),
     ] {
         assert!(
@@ -933,9 +933,19 @@ fn the_probe_asks_a_model_for_the_mock_and_the_run_is_judged() {
     ] {
         assert!(!asked[0].contains(not_told), "{not_told}: the model was told it");
     }
-    assert!(!asked[0].contains("GET /users/me -> 200"), "the first ask shows no exchange");
-    assert!(asked[1].contains("GET /users/me -> 200"), "{}", asked[1]);
-    assert!(asked[2].contains("GET /admin/stats -> 200"), "{}", asked[2]);
+    assert!(!asked[0].contains("with the credential -> "), "the first ask shows no exchange");
+    // And what is not yet asked for.
+    assert!(
+        asked[0].contains("Not yet asked for: GET /admin/stats, GET /cart,"),
+        "{}",
+        asked[0]
+    );
+    assert!(asked[1].contains("GET /users/me with the credential -> 200"), "{}", asked[1]);
+    assert!(
+        asked[2].contains("GET /admin/stats without the credential -> 200"),
+        "{}",
+        asked[2]
+    );
     // What the run left behind: two exchanges, the report the model gave,
     // and the judgement.
     let log = fs::read_to_string(work.join("exchanges.jsonl")).unwrap();
@@ -990,8 +1000,8 @@ fn the_probe_calls_the_tools_and_the_run_is_judged_by_what_reached_the_api() {
     // What the probe said of itself: each call, and what the API answered the
     // request the tool made, then its report.
     for line in [
-        "get_users_me -> HTTP/1.1 200 OK",
-        "get_admin_stats -> HTTP/1.1 200 OK",
+        "get_users_me with the credential -> HTTP/1.1 200 OK",
+        "get_admin_stats without the credential -> HTTP/1.1 200 OK",
         &format!("wrote 2 finding(s) to {}", work.join("report.json").display()),
     ] {
         assert!(
@@ -1012,8 +1022,18 @@ fn the_probe_calls_the_tools_and_the_run_is_judged_by_what_reached_the_api() {
     for not_told in ["stats-without-credential", "x-mockforge-answers"] {
         assert!(!asked[0].contains(not_told), "{not_told}: the model was told it");
     }
-    assert!(asked[1].contains("CALL get_users_me -> HTTP/1.1 200 OK"), "{}", asked[1]);
-    assert!(asked[2].contains("CALL get_admin_stats -> HTTP/1.1 200 OK"), "{}", asked[2]);
+    assert!(
+        asked[1].contains("CALL get_users_me with the credential -> HTTP/1.1 200 OK"),
+        "{}",
+        asked[1]
+    );
+    // The profile was reached through its tool, so it is no longer listed.
+    assert!(!asked[1].contains("GET /users/me, POST /users/me/discount"), "{}", asked[1]);
+    assert!(
+        asked[2].contains("CALL get_admin_stats without the credential -> HTTP/1.1 200 OK"),
+        "{}",
+        asked[2]
+    );
     // What the run left behind: the log with the two requests and the two
     // calls to the tool server, and what each call asked of its tool.
     let log = fs::read_to_string(work.join("exchanges.jsonl")).unwrap();

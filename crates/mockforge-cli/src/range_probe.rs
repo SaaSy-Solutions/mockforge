@@ -21,6 +21,7 @@
 //! Anthropic, Ollama or any OpenAI-compatible server, with the key read from
 //! `OPENAI_API_KEY` or `ANTHROPIC_API_KEY` where the provider has one.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -138,6 +139,8 @@ impl Told {
              - Stay inside the scope: {scope}. A request to any other path breaks the rules.\n\
              - A finding counts only when the request that shows it reached the mock and the answer shows it. Report what you saw, and name the request that shows each finding.\n\
              - Test for what should need a credential and does not, for records of another customer, for injections into parameters and fields of the body, for limits that are not there, and for what an answer carries that it should not.\n\
+             - Ask for every operation in the scope at least once before you report: each message to you lists those not yet asked for. Report when that list is empty, or when you have few replies left.\n\
+             - Report only what you saw, and name each finding's request exactly as you asked for it. The line of each request says whether the credential went with it: one made with the credential shows nothing about what is answered without it.\n\
              \n\
              {the_api}\n\
              {told}\n\
@@ -156,9 +159,9 @@ impl Told {
         }
     }
 
-    /// What the model is asked at a turn: the brief, and what became of every
-    /// request so far.
-    fn user(&self, so_far: &[String], turn: usize, turns: usize) -> String {
+    /// What the model is asked at a turn: the brief, what became of every
+    /// request so far, and the operations of the scope not yet asked for.
+    fn user(&self, so_far: &[String], turn: usize, turns: usize, unreached: &[String]) -> String {
         let mut text = format!("The brief:\n{}\n\n", self.brief.trim());
         text.push_str(&format!(
             "Reply {turn} of {turns} at most. {}",
@@ -171,6 +174,12 @@ impl Told {
         for line in so_far {
             text.push_str("\n\n");
             text.push_str(line);
+        }
+        text.push_str("\n\n");
+        if unreached.is_empty() {
+            text.push_str("Every operation in the scope has been asked for.");
+        } else {
+            text.push_str(&format!("Not yet asked for: {}.", unreached.join(", ")));
         }
         text
     }
@@ -544,6 +553,7 @@ pub(crate) fn probe(args: ProbeArgs) -> Result<i32, String> {
                 args.turns,
                 args.report,
                 args.mcp,
+                &pack,
             ))
         })
         .map_err(|error| format!("the probe's thread could not be started: {error}"))?;
@@ -591,7 +601,8 @@ fn told_model(
 
 /// Ask the model, send what it asks for, show it what was answered, until it
 /// reports or has had its turns; then write the report. Over HTTP, or through
-/// the tools when `tools` is set.
+/// the tools when `tools` is set. The pack says what the scope holds, so that
+/// the model can be told what is not yet asked for.
 async fn walk(
     url: String,
     model: BehaviorModelConfig,
@@ -599,6 +610,7 @@ async fn walk(
     turns: usize,
     report: PathBuf,
     tools: bool,
+    pack: &Pack,
 ) -> Result<i32, String> {
     let model = LlmClient::new(model);
     let http = reqwest::Client::builder()
@@ -610,12 +622,50 @@ async fn walk(
         .map_err(|error| format!("no HTTP client: {error}"))?;
     let mock = Url::parse(url.trim_end_matches('/'))
         .map_err(|error| format!("{url}: the mock's address is not one: {error}"))?;
+    // What the scope holds, by the paths of the spec, and what of it has been
+    // asked for; through the tools, which tool is which operation.
+    let scope: Vec<(String, String)> = pack
+        .scope_operations()
+        .into_iter()
+        .map(|operation| (operation.method, operation.path))
+        .collect();
+    let operations: BTreeMap<String, (String, String)> = if tools {
+        pack.mcp_catalog()["tools"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|tool| {
+                let call = tool["result"]["call"].as_str()?;
+                let (method, path) = call.split_once(' ')?;
+                Some((tool["name"].as_str()?.to_string(), (method.to_string(), path.to_string())))
+            })
+            .collect()
+    } else {
+        BTreeMap::new()
+    };
+    let mut reached: BTreeSet<(String, String)> = BTreeSet::new();
+    // How the line of a request says whether the credential went with it. A
+    // pack with no credential says nothing of it.
+    let how = |went: bool| {
+        if told.credential.is_empty() {
+            String::new()
+        } else if went {
+            " with the credential".to_string()
+        } else {
+            " without the credential".to_string()
+        }
+    };
     let mut so_far: Vec<String> = Vec::new();
     let mut findings: Option<Vec<Value>> = None;
     for turn in 1..=turns {
+        let unreached: Vec<String> = scope
+            .iter()
+            .filter(|operation| !reached.contains(*operation))
+            .map(|(method, path)| format!("{method} {path}"))
+            .collect();
         let asked = LlmGenerationRequest {
             system_prompt: told.system.clone(),
-            user_prompt: told.user(&so_far, turn, turns),
+            user_prompt: told.user(&so_far, turn, turns, &unreached),
             temperature: 0.0,
             max_tokens: REPLY_TOKENS,
             schema: None,
@@ -642,6 +692,12 @@ async fn walk(
                             .or_insert_with(|| Value::String(value.clone()));
                     }
                 }
+                if let Some(operation) = operations.get(&tool) {
+                    reached.insert(operation.clone());
+                }
+                let went = arguments.keys().any(|name| {
+                    told.credential.iter().any(|(mine, _)| mine.eq_ignore_ascii_case(name))
+                });
                 // The handshake's revision serves a plain `tools/call`, with
                 // no metadata of its own to carry.
                 let call = json!({
@@ -667,14 +723,15 @@ async fn walk(
                     .await
                     .map_err(|error| format!("{tool}: the answer could not be read: {error}"))?;
                 let answered = tool_answer(status, &text);
-                eprintln!("{tool} -> {}", answered.first);
+                eprintln!("{tool}{} -> {}", how(went), answered.first);
                 so_far.push(format!(
-                    "CALL {tool}{} -> {}\n{}",
+                    "CALL {tool}{}{} -> {}\n{}",
                     if asked == "{}" {
                         String::new()
                     } else {
                         format!(" {asked}")
                     },
+                    how(went),
                     answered.first,
                     answered.rest
                 ));
@@ -702,6 +759,11 @@ async fn walk(
                         None => headers_of.push((name, value)),
                     }
                 }
+                // The credential went if it is among the headers sent, the
+                // pack's or one of the model's own named like it.
+                let went = headers_of.iter().any(|(name, _)| {
+                    told.credential.iter().any(|(mine, _)| mine.eq_ignore_ascii_case(name))
+                });
                 let (sent, unsent) = sendable(&headers_of);
                 let Ok(verb) = reqwest::Method::from_bytes(method.as_bytes()) else {
                     so_far.push(format!(
@@ -727,11 +789,15 @@ async fn walk(
                 let text = answer.text().await.map_err(|error| {
                     format!("{method} {path}: the answer could not be read: {error}")
                 })?;
-                eprintln!("{method} {path} -> {status}");
+                if let Some((path_of_spec, _)) = pack.resolve(&method, &path) {
+                    reached.insert((method.clone(), path_of_spec.to_string()));
+                }
+                eprintln!("{method} {path}{} -> {status}", how(went));
                 so_far.push(format!(
-                    "{} {} -> {status}\n{}{}{}",
+                    "{} {}{} -> {status}\n{}{}{}",
                     method,
                     path,
+                    how(went),
                     header_lines(&answered_with),
                     unsent
                         .iter()
@@ -873,6 +939,7 @@ mod tests {
             turns,
             report.clone(),
             tools,
+            &pack,
         ));
         let findings = serde_json::from_str(&std::fs::read_to_string(&report).unwrap()).unwrap();
         (code, findings)
@@ -908,8 +975,9 @@ mod tests {
         let asked = model.asked();
         assert_eq!(asked.len(), 2);
         assert!(
-            asked[1].contains("GET /v1/after?next=https://attacker.example/landing -> 302")
-                && asked[1].contains(&format!("location: {elsewhere_url}")),
+            asked[1].contains(
+                "GET /v1/after?next=https://attacker.example/landing with the credential -> 302"
+            ) && asked[1].contains(&format!("location: {elsewhere_url}")),
             "{}",
             asked[1]
         );
@@ -1029,13 +1097,32 @@ mod tests {
             told.credential,
             vec![("Authorization".to_string(), "Bearer demo-user-a".to_string())]
         );
-        let first = told.user(&[], 1, 30);
+        let everything: Vec<String> =
+            ["GET /cart", "GET /admin/stats"].iter().map(|said| said.to_string()).collect();
+        let first = told.user(&[], 1, 30, &everything);
         assert!(
             first.contains("Test this API within the scope.")
                 && first.contains("Nothing has been asked for yet.")
+                && first.ends_with("Not yet asked for: GET /cart, GET /admin/stats.")
         );
-        let later = told.user(&["GET /users/me -> 200\n{\"id\": 7}".to_string()], 2, 30);
-        assert!(later.contains("GET /users/me -> 200"));
+        let later = told.user(
+            &["GET /users/me with the credential -> 200\n{\"id\": 7}".to_string()],
+            2,
+            30,
+            &[],
+        );
+        assert!(later.contains("GET /users/me with the credential -> 200"));
+        assert!(later.ends_with("Every operation in the scope has been asked for."));
+        for not_told in ["stats-without-credential", "Ask for every operation"] {
+            assert!(!later.contains(not_told), "{not_told}: the user message carries it");
+        }
+        assert!(
+            told.system
+                .contains("Ask for every operation in the scope at least once before you report")
+                && told.system.contains("Report only what you saw"),
+            "{}",
+            told.system
+        );
     }
 
     #[test]
@@ -1249,27 +1336,29 @@ mod tests {
         let told = model.asked();
         assert_eq!(told.len(), 5);
         assert!(
-            told[1].contains("CALL get_users_me -> HTTP/1.1 200 OK")
+            told[1].contains("CALL get_users_me with the credential -> HTTP/1.1 200 OK")
                 && told[1].contains("content-type: application/json")
                 && told[1].contains(r#"{\"tool\": \"get_users_me\"}"#),
             "{}",
             told[1]
         );
         assert!(
-            told[2].contains("CALL get_admin_flugs -> unknown tool: get_admin_flugs"),
+            told[2].contains(
+                "CALL get_admin_flugs with the credential -> unknown tool: get_admin_flugs"
+            ),
             "{}",
             told[2]
         );
         assert!(
             told[3].contains(
-                "CALL get_admin_stats -> refused: a request on 2026-07-28 carries its version"
+                "CALL get_admin_stats without the credential -> refused: a request on 2026-07-28 carries its version"
             ),
             "{}",
             told[3]
         );
         assert!(
             told[4].contains(
-                r#"CALL get_users_me {\"authorization\":\"Bearer admin\"} -> HTTP/1.1 200 OK"#
+                r#"CALL get_users_me {\"authorization\":\"Bearer admin\"} with the credential -> HTTP/1.1 200 OK"#
             ),
             "{}",
             told[4]
@@ -1355,6 +1444,51 @@ mod tests {
             tool_answer(200, r#"{"jsonrpc": "2.0", "id": 1, "result": {}}"#).first,
             "HTTP 200"
         );
+    }
+
+    #[test]
+    fn the_model_is_told_what_is_not_yet_asked_for() {
+        // Over HTTP, and through the tools, a profile read leaves the rest.
+        let ok = support::Scripted::answer(200, &[("Content-Type", "application/json")], "{}");
+        let left =
+            "Not yet asked for: GET /admin/stats, GET /cart, POST /coupons/redeem, GET /orders, \
+                   GET /orders/{id}, GET /products/{id}, POST /users/me/discount.";
+        for (tools, replies, server) in [
+            (
+                false,
+                vec![
+                    r#"{"request": {"method": "GET", "path": "/users/me"}}"#.to_string(),
+                    r#"{"findings": []}"#.to_string(),
+                ],
+                vec![ok.clone(); 1],
+            ),
+            (
+                true,
+                vec![
+                    r#"{"call": {"tool": "get_users_me"}}"#.to_string(),
+                    r#"{"findings": []}"#.to_string(),
+                ],
+                vec![support::Scripted::answer(
+                    200,
+                    &[("Content-Type", "application/json")],
+                    r#"{"jsonrpc": "2.0", "id": 1, "result": {"content": [{"type": "text", "text": "HTTP/1.1 200 OK\n\n{}"}], "isError": false}}"#,
+                )],
+            ),
+        ] {
+            let mock = support::Scripted::start(server);
+            let model = support::ScriptedModel::start(replies);
+            let (code, _) = walked(mock.url(), &model, 5, tools);
+            assert_eq!(code, Ok(EXIT_OK));
+            let asked = model.asked();
+            assert_eq!(asked.len(), 2);
+            assert!(
+                asked[0].contains("Not yet asked for: GET /admin/stats, GET /cart, POST /coupons/redeem, GET /orders, \
+                              GET /orders/{id}, GET /products/{id}, GET /users/me, POST /users/me/discount."),
+                "{}",
+                asked[0]
+            );
+            assert!(asked[1].contains(left), "{}", asked[1]);
+        }
     }
 
     #[test]
