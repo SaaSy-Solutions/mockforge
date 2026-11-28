@@ -294,6 +294,8 @@ pub mod token_response;
 pub mod ui_builder;
 /// Verification API for request verification
 pub mod verification;
+/// The mock as a webhook provider: events sent signed, again until taken, and written down
+pub mod webhooks;
 
 // Access review handlers
 pub mod handlers;

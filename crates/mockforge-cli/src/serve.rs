@@ -142,6 +142,12 @@ pub(crate) struct ServeArgs {
     /// `--exchange-log`: where the mock writes down every request it receives
     /// and the answer it gives. Nowhere when absent.
     pub(crate) exchange_log: Option<PathBuf>,
+    /// `--webhooks`: the file of the webhooks the mock sends as a provider.
+    /// None when the mock is to send none.
+    pub(crate) webhooks: Option<PathBuf>,
+    /// `--webhook-log`: where the mock writes down every sending of those
+    /// webhooks. Nowhere when absent.
+    pub(crate) webhook_log: Option<PathBuf>,
     /// `--conformance-buffer-size` (round 31). Mirrors
     /// `MOCKFORGE_CONFORMANCE_BUFFER_SIZE`. None = honour env or default 256.
     pub(crate) conformance_buffer_size: Option<usize>,
@@ -242,6 +248,8 @@ impl Default for ServeArgs {
             mcp_mock_catalog: None,
             mcp_mock_record: None,
             exchange_log: None,
+            webhooks: None,
+            webhook_log: None,
             conformance_buffer_size: None,
             conformance_buffer_unique: false,
             inject_response_violations: false,
@@ -2281,6 +2289,47 @@ pub async fn handle_serve(
             println!("📝 Exchanges recorded to {}, one JSON line per request", path.display());
         }
 
+        // The webhooks the mock is to send are read before anything listens,
+        // so a file the provider cannot send from stops startup with the
+        // reason. The inbox goes under the management API, which the control
+        // plane's own guard protects like the rest of it.
+        let webhooks = match &serve_args.webhooks {
+            Some(path) => {
+                let text = std::fs::read_to_string(path)
+                    .map_err(|error| format!("--webhooks {}: {error}", path.display()))?;
+                let webhooks = Arc::new(
+                    mockforge_contracts::webhooks::Webhooks::from_json(
+                        &text,
+                        &path.display().to_string(),
+                    )
+                    .map_err(|error| format!("--webhooks {error}"))?,
+                );
+                let provider = mockforge_http::webhooks::Provider::start(
+                    webhooks.clone(),
+                    serve_args.webhook_log.as_deref(),
+                )
+                .await?;
+                println!(
+                    "📧 Playing `{}` to {}: {} event(s), each signed and sent again until taken",
+                    webhooks.provider,
+                    webhooks.to,
+                    webhooks.events.len()
+                );
+                if let Some(log) = &serve_args.webhook_log {
+                    println!(
+                        "📝 Sendings recorded to {}, one JSON line per sending",
+                        log.display()
+                    );
+                }
+                http_app = http_app.merge(axum::Router::new().nest(
+                    "/__mockforge/api/webhooks",
+                    mockforge_http::webhooks::router(provider.clone()),
+                ));
+                Some(provider)
+            }
+            None => None,
+        };
+
         // Mount the mock MCP server (#913) so an agent acting as an MCP client can
         // talk to MockForge over JSON-RPC. Opt-in via --mcp-mock.
         let mut mcp_tools = None;
@@ -2615,6 +2664,21 @@ pub async fn handle_serve(
         }
         let http_app = mockforge_http::management_auth::install(http_app, control_plane_policy);
 
+        // The provider is told of every request once the mock has answered
+        // it, so that an event a request fires follows that answer. The
+        // exchange log stays the outermost layer.
+        let http_app = match &webhooks {
+            Some(provider) => {
+                use axum::extract::Request as AxumRequest;
+                use axum::middleware::{from_fn, Next};
+                let provider = provider.clone();
+                http_app.layer(from_fn(move |req: AxumRequest, next: Next| {
+                    let provider = provider.clone();
+                    async move { mockforge_http::webhooks::watch(provider, req, next).await }
+                }))
+            }
+            None => http_app,
+        };
         // The exchange log is the outermost layer, after every other: it
         // writes down a request whoever answered it, the mock's API, its
         // management API, or no route at all.

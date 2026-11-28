@@ -37,6 +37,8 @@ jsonschema = { workspace = true }
 bytes = { workspace = true }
 tempfile = { workspace = true }
 serde_jcs = { workspace = true }
+# The form Twilio sends an event as (the webhooks the mock sends itself).
+form_urlencoded = "1.2"
 
 [dev-dependencies]
 # The MCP client tests drive a small TCP server by hand.

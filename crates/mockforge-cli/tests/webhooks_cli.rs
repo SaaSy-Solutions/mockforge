@@ -1,0 +1,605 @@
+//! `mockforge webhooks` end to end, against the real binary: the mock plays
+//! a webhook provider beside an API, an application takes what it sends and
+//! reacts, and the judge reads both logs.
+#![allow(deprecated)]
+mod support;
+use assert_cmd::prelude::*;
+use mockforge_contracts::webhooks::{Sending, Webhooks};
+use serde_json::{json, Value};
+use std::collections::BTreeMap;
+use std::fs;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::path::Path;
+use std::process::{Child, Command, Stdio};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+/// The control plane's token for the run: the inbox is the control plane's.
+const TOKEN: &str = "a-token-made-up-for-this-test-000000";
+
+fn run(args: &[&str]) -> (i32, String, String) {
+    let output = Command::cargo_bin("mockforge").unwrap().args(args).output().unwrap();
+    (
+        output.status.code().unwrap(),
+        String::from_utf8(output.stdout).unwrap(),
+        String::from_utf8(output.stderr).unwrap(),
+    )
+}
+
+fn shown(path: &Path) -> String {
+    path.display().to_string()
+}
+
+fn document(args: &[&str]) -> (i32, Value) {
+    let (code, stdout, stderr) = run(args);
+    let document = serde_json::from_str(&stdout).unwrap_or_else(|error| {
+        panic!("stdout is not one JSON document ({error}): {stdout}\n{stderr}")
+    });
+    (code, document)
+}
+
+/// Wait until `done`, for a moment.
+fn wait_until(done: impl Fn() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !done() {
+        assert!(Instant::now() < deadline, "not done in time");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// The real `mockforge serve`, started in `workspace` with `extra`, and the
+/// control plane's token set. It is stopped when dropped.
+struct Mockserve {
+    child: Child,
+    /// The port its HTTP listener was given.
+    port: u16,
+}
+
+impl Mockserve {
+    /// Start the server, or return what it said when it stopped instead.
+    fn start(workspace: &Path, extra: &[&str]) -> Result<Self, String> {
+        let mut command = Command::cargo_bin("mockforge").unwrap();
+        support::isolated(&mut command, workspace)
+            .env("MOCKFORGE_MANAGEMENT_TOKEN", TOKEN)
+            .current_dir(workspace)
+            .args([
+                "serve",
+                "--no-config",
+                "--http-port",
+                "0",
+                "--ws-port",
+                "0",
+                "--grpc-port",
+                "0",
+                "--admin-port",
+                "0",
+                "--metrics-port",
+                "0",
+            ])
+            .args(extra)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let mut child = command.spawn().unwrap();
+        let stdout = child.stdout.take().unwrap();
+        let stderr = child.stderr.take().unwrap();
+        let (ready_tx, ready_rx) = std::sync::mpsc::channel();
+        // What the server prints is read to the end and let go of: a server
+        // whose pipe fills up stops serving.
+        std::thread::spawn(move || {
+            for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+                let port = line
+                    .split("HTTP server listening on http://localhost:")
+                    .nth(1)
+                    .and_then(|rest| rest.trim().parse::<u16>().ok());
+                if let Some(port) = port {
+                    let _ = ready_tx.send(Ok(port));
+                }
+            }
+            let mut error = String::new();
+            let _ = BufReader::new(stderr).read_to_string(&mut error);
+            let _ = ready_tx.send(Err(error));
+        });
+        let port = match ready_rx.recv_timeout(Duration::from_secs(120)) {
+            Ok(Ok(port)) => port,
+            Ok(Err(error)) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(error);
+            }
+            Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                panic!("the server did not listen within two minutes");
+            }
+        };
+        Ok(Self { child, port })
+    }
+}
+
+impl Drop for Mockserve {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+/// A request as an HTTP client sends it, over a connection that is closed
+/// after the answer. Returns the status and the body as text.
+fn asked(port: u16, request: impl AsRef<[u8]>) -> (u16, String) {
+    let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    stream.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+    stream.write_all(request.as_ref()).unwrap();
+    let mut answer = Vec::new();
+    let _ = stream.read_to_end(&mut answer);
+    let text = String::from_utf8_lossy(&answer).to_string();
+    let status = text
+        .split_whitespace()
+        .nth(1)
+        .and_then(|status| status.parse().ok())
+        .unwrap_or(0);
+    let (head, body) = text.split_once("\r\n\r\n").unwrap_or(("", ""));
+    let body = if head.to_ascii_lowercase().contains("transfer-encoding: chunked") {
+        unchunked(body)
+    } else {
+        body.to_string()
+    };
+    (status, body)
+}
+
+/// What a body sent in chunks holds.
+fn unchunked(body: &str) -> String {
+    let mut text = String::new();
+    let mut rest = body;
+    while let Some((size, after)) = rest.split_once("\r\n") {
+        let Ok(size) = usize::from_str_radix(size.trim(), 16) else {
+            break;
+        };
+        if size == 0 {
+            break;
+        }
+        text.push_str(&after[..size.min(after.len())]);
+        rest = after.get(size + 2..).unwrap_or("");
+    }
+    text
+}
+
+/// A request to `path` of the mock's control plane, with the token or without.
+fn management(method: &str, path: &str, token: bool) -> Vec<u8> {
+    let mut request =
+        format!("{method} {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n");
+    if token {
+        request.push_str(&format!("X-MockForge-Management-Token: {TOKEN}\r\n"));
+    }
+    request.push_str("\r\n");
+    request.into_bytes()
+}
+
+/// The application under test: it takes a webhook, checks the signature as
+/// the provider says to, writes it down, and, for a payment, asks the
+/// provider's API for the event.
+struct Application {
+    /// Where it listens, `http://127.0.0.1:<port>`.
+    url: String,
+    /// What it took: the event's id in the body, and whether the signature held.
+    taken: Arc<Mutex<Vec<(String, bool)>>>,
+    /// The mock's port, once it listens.
+    mock: Arc<Mutex<Option<u16>>>,
+}
+
+impl Application {
+    fn start(webhooks: &Path) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let taken = Arc::new(Mutex::new(Vec::new()));
+        let mock = Arc::new(Mutex::new(None));
+        let (record, provider, file) = (taken.clone(), mock.clone(), webhooks.to_path_buf());
+        std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                let (record, provider, file) = (record.clone(), provider.clone(), file.clone());
+                std::thread::spawn(move || {
+                    let mut stream = stream;
+                    take(&mut stream, &file, &record, &provider);
+                });
+            }
+        });
+        Self { url, taken, mock }
+    }
+
+    fn taken(&self) -> Vec<(String, bool)> {
+        self.taken.lock().unwrap().clone()
+    }
+}
+
+/// Read one webhook, answer it, and react to it.
+fn take(
+    stream: &mut TcpStream,
+    webhooks: &Path,
+    record: &Mutex<Vec<(String, bool)>>,
+    provider: &Mutex<Option<u16>>,
+) {
+    let (headers, body) = read_request(stream);
+    let Ok(text) = fs::read_to_string(webhooks) else {
+        return;
+    };
+    let Ok(webhooks) = Webhooks::from_json(&text, "stripe.webhooks.json") else {
+        return;
+    };
+    let Ok(event) = serde_json::from_slice::<Value>(&body) else {
+        return;
+    };
+    let Some(named) = webhooks.events.iter().find(|event_of| event_of.body["id"] == event["id"])
+    else {
+        return;
+    };
+    // Stripe's header carries the time of signing: `t=<time>,v1=<hex>`.
+    let at = headers["stripe-signature"]
+        .split(',')
+        .next()
+        .and_then(|first| first.strip_prefix("t="))
+        .and_then(|time| time.parse().ok())
+        .unwrap_or_default();
+    let sending = Sending {
+        body,
+        headers,
+        form: None,
+    };
+    let signed = sending.is_signed_as_the_provider(&webhooks, named, at).unwrap_or(false);
+    record
+        .lock()
+        .unwrap()
+        .push((event["id"].as_str().unwrap_or_default().to_string(), signed));
+    answer(stream, 200, "{\"received\":true}");
+    if event["type"] == "payment_intent.succeeded" {
+        if let Some(port) = *provider.lock().unwrap() {
+            let _ = asked(
+                port,
+                "GET /v1/events/evt_1 HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
+            );
+        }
+    }
+}
+
+/// A request's headers, in lower case, and its body.
+fn read_request(stream: &mut TcpStream) -> (BTreeMap<String, String>, Vec<u8>) {
+    let mut bytes = Vec::new();
+    let mut buffer = [0_u8; 4096];
+    let head_end = loop {
+        if let Some(at) = bytes.windows(4).position(|window| window == b"\r\n\r\n") {
+            break at;
+        }
+        let read = stream.read(&mut buffer).unwrap_or(0);
+        if read == 0 {
+            return (BTreeMap::new(), Vec::new());
+        }
+        bytes.extend_from_slice(&buffer[..read]);
+    };
+    let head = String::from_utf8_lossy(&bytes[..head_end]).to_string();
+    let mut headers = BTreeMap::new();
+    for line in head.lines().skip(1) {
+        if let Some((name, value)) = line.split_once(':') {
+            headers.insert(name.trim().to_ascii_lowercase(), value.trim().to_string());
+        }
+    }
+    let length: usize = headers
+        .get("content-length")
+        .and_then(|length| length.parse().ok())
+        .unwrap_or(0);
+    while bytes.len() < head_end + 4 + length {
+        let read = stream.read(&mut buffer).unwrap_or(0);
+        if read == 0 {
+            break;
+        }
+        bytes.extend_from_slice(&buffer[..read]);
+    }
+    let body = bytes.get(head_end + 4..head_end + 4 + length).unwrap_or_default().to_vec();
+    (headers, body)
+}
+
+/// Answer a request and close the connection.
+fn answer(stream: &mut TcpStream, status: u16, body: &str) {
+    let text = format!(
+        "HTTP/1.1 {status} Answer\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    let _ = stream.write_all(text.as_bytes());
+    let _ = stream.flush();
+}
+
+/// The provider's API, as the mock serves it.
+fn provider_api() -> Value {
+    json!({
+        "openapi": "3.0.3", "info": { "title": "A payment provider", "version": "1" },
+        "paths": {
+            "/v1/payment_intents": { "post": { "responses": { "200": {
+                "description": "A payment intent",
+                "content": { "application/json": { "example": { "id": "pi_1", "status": "requires_confirmation" } } }
+            } } } },
+            "/v1/events/{id}": { "get": { "responses": { "200": {
+                "description": "An event",
+                "content": { "application/json": { "example": { "id": "evt_1", "type": "payment_intent.succeeded" } } }
+            } } } }
+        }
+    })
+}
+
+/// A file of webhooks for Stripe, sent to `to`: a payment that a request of
+/// the API fires and the application is to react to, and a payout fired by
+/// the mock's start.
+fn webhooks_of(to: &str) -> Value {
+    json!({
+        "kind": "mockforge-webhooks", "schema_version": 1, "id": "stripe", "title": "A shop's payments",
+        "provider": "stripe", "to": to, "secret": "whsec_demo",
+        "retry": { "attempts": 3, "first": "100ms", "multiplier": 2, "max": "400ms" },
+        "events": [{
+            "id": "payment-intent-succeeded", "title": "A payment succeeded",
+            "body": { "id": "evt_1", "type": "payment_intent.succeeded", "data": { "object": { "id": "pi_1" } } },
+            "on": { "after": "100ms", "when": { "method": "POST", "path": "/v1/payment_intents", "answered": 200 } },
+            "reacts": { "method": "GET", "path": "/v1/events/evt_1", "within": "5s" }
+        }, {
+            "id": "payout-paid", "body": { "id": "evt_2", "type": "payout.paid" }, "on": { "after": "0s" }
+        }]
+    })
+}
+
+#[test]
+fn the_mock_sends_a_providers_webhooks_and_the_judge_reads_what_became_of_them() {
+    let workspace = tempfile::tempdir().unwrap();
+    let root = workspace.path();
+    fs::write(root.join(".env"), "").unwrap();
+    let webhooks = root.join("stripe.webhooks.json");
+    let application = Application::start(&webhooks);
+    let api = root.join("provider.json");
+    fs::write(&api, provider_api().to_string()).unwrap();
+    fs::write(
+        &webhooks,
+        webhooks_of(&format!("{}/webhooks/stripe", application.url)).to_string(),
+    )
+    .unwrap();
+    let (deliveries, exchanges) = (root.join("deliveries.jsonl"), root.join("exchanges.jsonl"));
+    let mock = Mockserve::start(
+        root,
+        &[
+            "--spec",
+            &shown(&api),
+            "--webhooks",
+            &shown(&webhooks),
+            "--webhook-log",
+            &shown(&deliveries),
+            "--exchange-log",
+            &shown(&exchanges),
+        ],
+    )
+    .unwrap();
+    *application.mock.lock().unwrap() = Some(mock.port);
+
+    // The application asks the provider's API for a payment. The mock's
+    // answer fires the event, and the mock's start has fired the payout.
+    let (status, body) = asked(
+        mock.port,
+        "POST /v1/payment_intents HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}",
+    );
+    assert_eq!(
+        (status, body.as_str()),
+        (200, "{\"id\":\"pi_1\",\"status\":\"requires_confirmation\"}")
+    );
+    wait_until(|| application.taken().len() == 2);
+
+    // The inbox is the control plane's: closed without the token.
+    let (status, _) =
+        asked(mock.port, management("GET", "/__mockforge/api/webhooks/deliveries", false));
+    assert_eq!(status, 401);
+    let (status, body) =
+        asked(mock.port, management("GET", "/__mockforge/api/webhooks/deliveries", true));
+    assert_eq!(status, 200, "{body}");
+    let listed: Vec<Value> =
+        serde_json::from_str(&body).unwrap_or_else(|error| panic!("{error}: {body}"));
+    let mut held: Vec<(String, String, String)> = listed
+        .iter()
+        .map(|delivery| {
+            (
+                delivery["event"].as_str().unwrap().to_string(),
+                delivery["outcome"].as_str().unwrap().to_string(),
+                delivery["fired_by"].as_str().unwrap().to_string(),
+            )
+        })
+        .collect();
+    held.sort();
+    let mut both = vec![
+        ("payout-paid".to_string(), "taken".to_string(), "start".to_string()),
+        (
+            "payment-intent-succeeded".to_string(),
+            "taken".to_string(),
+            "request".to_string(),
+        ),
+    ];
+    both.sort();
+    assert_eq!(held, both, "{body}");
+    // The first sending goes again, as it was recorded.
+    let (status, body) = asked(
+        mock.port,
+        management("POST", "/__mockforge/api/webhooks/deliveries/1/replay", true),
+    );
+    assert_eq!((status, body.as_str()), (202, "{\"replay_of\":1,\"sent\":\"now\"}"));
+    wait_until(|| application.taken().len() == 3);
+    drop(mock);
+
+    // Each was taken with a signature that holds.
+    assert!(
+        application.taken().iter().all(|(_, signed)| *signed),
+        "{:?}",
+        application.taken()
+    );
+    let (webhooks, deliveries, exchanges) =
+        (shown(&webhooks), shown(&deliveries), shown(&exchanges));
+    let (code, stdout, stderr) = run(&[
+        "webhooks",
+        "judge",
+        "--webhooks",
+        &webhooks,
+        "--deliveries",
+        &deliveries,
+        "--exchanges",
+        &exchanges,
+    ]);
+    assert_eq!((code, stderr.as_str()), (0, ""), "{stdout}");
+    let lines: Vec<&str> = stdout.lines().collect();
+    let said = |label: &str, id: &str, why: &str| format!("  {label:<11} {id:<26} {why}");
+    assert_eq!(lines[0], "webhooks `stripe`: A shop's payments");
+    assert_eq!(lines[1], format!("deliveries {deliveries}, with {exchanges}"));
+    assert_eq!(lines[2], "events");
+    let payment = lines[3]
+        .strip_prefix(&said("taken", "payment-intent-succeeded", ""))
+        .unwrap_or("");
+    assert!(
+        payment.starts_with("attempt 1 answered 200; exchange 2 asked for it ")
+            && payment.ends_with(" after"),
+        "{}",
+        lines[3]
+    );
+    assert_eq!(lines[4], said("taken", "payout-paid", "attempt 1 answered 200"));
+    assert_eq!(
+        lines[5],
+        "2 of 2 event(s) taken by the application; reacted: 1 of 1 named; 1 replay(s) left out"
+    );
+    assert_eq!(lines.len(), 6);
+
+    // As one JSON document.
+    let (code, judged) = document(&[
+        "webhooks",
+        "judge",
+        "--webhooks",
+        &webhooks,
+        "--deliveries",
+        &deliveries,
+        "--exchanges",
+        &exchanges,
+        "--format",
+        "json",
+    ]);
+    assert_eq!(code, 0);
+    assert_eq!(
+        (
+            judged["kind"].as_str(),
+            judged["webhooks"].as_str(),
+            judged["deliveries"].as_str()
+        ),
+        (Some("mockforge-webhooks-judgement"), Some("stripe"), Some(deliveries.as_str()))
+    );
+    assert_eq!(judged["replays"], json!(1));
+    let payment = &judged["events"][0];
+    assert_eq!(
+        (
+            payment["outcome"].as_str(),
+            payment["reacted"].clone(),
+            payment["reaction"].clone(),
+            payment["delivery"].clone(),
+        ),
+        (Some("taken"), json!(true), json!(2), json!(2))
+    );
+    assert_eq!(judged["events"][1]["outcome"], "taken");
+
+    // The secret is nowhere in what was written.
+    let written = fs::read_to_string(&deliveries).unwrap();
+    assert!(!written.contains("whsec_demo"));
+}
+
+#[test]
+fn a_file_the_provider_cannot_send_from_stops_the_mock_before_it_listens() {
+    let workspace = tempfile::tempdir().unwrap();
+    let root = workspace.path();
+    fs::write(root.join(".env"), "").unwrap();
+    let bad = root.join("bad.webhooks.json");
+    fs::write(
+        &bad,
+        json!({
+            "kind": "mockforge-webhooks", "schema_version": 1, "id": "visa", "provider": "visa",
+            "to": "http://127.0.0.1:1/webhooks", "secret": "s",
+            "events": [{ "id": "paid", "body": {}, "on": { "after": "0s" } }]
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let error = Mockserve::start(root, &["--webhooks", &shown(&bad)]).err().unwrap();
+    assert!(
+        error.contains("--webhooks") && error.contains("no provider of the table"),
+        "{error}"
+    );
+    // A log is for webhooks alone.
+    let (code, _, stderr) = run(&["serve", "--no-config", "--webhook-log", "x.jsonl"]);
+    assert_eq!(code, 2);
+    assert!(stderr.contains("--webhooks"), "{stderr}");
+}
+
+#[test]
+fn the_judge_refuses_what_it_cannot_read_and_names_what_was_not_taken() {
+    let workspace = tempfile::tempdir().unwrap();
+    let root = workspace.path();
+    let webhooks = root.join("stripe.webhooks.json");
+    fs::write(
+        &webhooks,
+        json!({
+            "kind": "mockforge-webhooks", "schema_version": 1, "id": "stripe", "provider": "stripe",
+            "to": "http://127.0.0.1:1/webhooks", "secret": "whsec_demo",
+            "events": [{ "id": "payout-paid", "body": { "id": "evt_2", "type": "payout.paid" }, "on": { "after": "0s" } }]
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let judge = |deliveries: &Path| {
+        run(&[
+            "webhooks",
+            "judge",
+            "--webhooks",
+            &shown(&webhooks),
+            "--deliveries",
+            &shown(deliveries),
+        ])
+    };
+
+    let missing = root.join("no-such.jsonl");
+    let (code, stdout, stderr) = judge(&missing);
+    assert_eq!((code, stdout.as_str()), (2, ""));
+    assert!(stderr.contains("no-such.jsonl"), "{stderr}");
+
+    let empty = root.join("empty.jsonl");
+    fs::write(&empty, "").unwrap();
+    let (code, _, stderr) = judge(&empty);
+    assert_eq!(code, 2);
+    assert!(stderr.contains("holds no sending"), "{stderr}");
+
+    let broken = root.join("broken.jsonl");
+    fs::write(&broken, "{\"seq\": 1}\n").unwrap();
+    let (code, _, stderr) = judge(&broken);
+    assert_eq!(code, 2);
+    assert!(stderr.contains("broken.jsonl: line 1: not a delivery"), "{stderr}");
+
+    // A sending the application refused, three times.
+    let refused = root.join("refused.jsonl");
+    let mut text = String::new();
+    for (seq, status) in [(1_i64, Some(400)), (2, Some(400)), (3, None)] {
+        text.push_str(
+            &json!({
+                "seq": seq, "at": format!("2026-11-28T12:00:0{seq}.000000Z"), "event": "payout-paid",
+                "attempt": seq, "provider": "stripe", "method": "POST", "url": "http://127.0.0.1:1/webhooks",
+                "headers": {}, "body": "{}", "status": status, "duration_ms": 2,
+                "outcome": if status == Some(400) { "refused" } else { "unreachable" }, "fired_by": "start"
+            })
+            .to_string(),
+        );
+        text.push('\n');
+    }
+    fs::write(&refused, text).unwrap();
+    let (code, stdout, stderr) = judge(&refused);
+    assert_eq!((code, stderr.as_str()), (1, ""), "{stdout}");
+    assert_eq!(
+        stdout,
+        format!(
+            "webhooks `stripe`\ndeliveries {}\nevents\n  {:<11} {:<26} {}\n0 of 1 event(s) taken by the application\n",
+            shown(&refused),
+            "unreachable",
+            "payout-paid",
+            "3 attempt(s), answered 400, 400, nothing"
+        )
+    );
+}

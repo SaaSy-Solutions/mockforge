@@ -72,5 +72,6 @@ pub mod range;
 pub mod response_validation;
 pub mod schema_diff;
 pub mod webhook_signatures;
+pub mod webhooks;
 
 pub use error::{ContractError, Result};

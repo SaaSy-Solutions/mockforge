@@ -60,6 +60,7 @@
 - [MCP Contract Pinning](user-guide/mcp-contract.md)
 - [Red-Team an Agent](user-guide/agent-redteam.md)
 - [Range: a Safe Target for an Agent](user-guide/range.md)
+- [Webhooks: the Provider's Side](user-guide/webhooks.md)
 - [Load Testing](user-guide/load-testing.md)
   - [Security Rule Test Packs](user-guide/security-rule-test-packs.md)
   - [Per-CVE Rule Packs](user-guide/cve-packs.md)

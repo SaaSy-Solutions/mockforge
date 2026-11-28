@@ -1150,6 +1150,43 @@ Capture databases are opened read-only and must already exist. An empty HTTP cap
 
 Capture databases are opened read-only and must already exist. Empty HTTP captures fail rather than report a passing check. Unknown endpoints, missing responses, undeclared statuses and JSON-schema violations count as drift. Exact status declarations take precedence over status ranges and the default response; local response references are resolved before schema validation.
 
+### `webhooks` - The Mock as a Webhook Provider
+
+`serve --webhooks FILE` has the mock play a webhook provider beside the API it
+serves. Each event of the file is signed as the provider signs it, from the
+table of signatures, and sent to the application under test; what is not taken
+is sent again on the schedule the file names; and every sending is one line of
+`--webhook-log FILE`, the headers as sent and the secret nowhere. A request of
+the provider's API can fire an event, and the inbox, the `webhooks` routes of
+the management API, lists the sendings, sends an event now, and replays a
+sending as it was recorded. The [user
+guide](../user-guide/webhooks.md) shows a run end to end.
+
+```bash
+mockforge serve --spec provider.json --webhooks stripe.webhooks.json --webhook-log deliveries.jsonl --exchange-log run.jsonl --http-port 8080
+mockforge webhooks judge --webhooks stripe.webhooks.json --deliveries deliveries.jsonl --exchanges run.jsonl
+```
+
+#### Options
+
+`serve`:
+
+- `--webhooks FILE`: the file of webhooks to send. It is read before anything
+  listens, and one the mock cannot send from stops the server with the reason.
+- `--webhook-log FILE`: where every sending is written, one JSON line per
+  sending. It needs `--webhooks`.
+
+`webhooks judge`:
+
+- `--webhooks FILE`: the file the delivery log was written for.
+- `--deliveries FILE`: what `--webhook-log` wrote.
+- `--exchanges FILE`: what `--exchange-log` wrote in the same run. With it the
+  judge says whether the application made the request each event names.
+- `--format text|json`: `json` prints one document and nothing else on stdout.
+
+The exit code is `0` when every event was taken and every named request came
+in time, `1` otherwise, and `2` when a file cannot be read.
+
 ### `sync` - Workspace Synchronization Daemon
 
 Start a background daemon that monitors a workspace directory for file changes and automatically syncs them to MockForge workspaces.
