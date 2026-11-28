@@ -1731,8 +1731,8 @@ mod tests {
     /// 404 at `/gone`.
     fn an_api() -> Router {
         async fn asked(
-            method: axum::http::Method,
-            uri: axum::http::Uri,
+            method: http::Method,
+            uri: http::Uri,
             headers: HeaderMap,
             body: String,
         ) -> Json<Value> {
@@ -1751,7 +1751,7 @@ mod tests {
         }
         Router::new()
             .route("/orders/{id}", axum::routing::any(asked))
-            .route("/pay", axum::routing::post(asked))
+            .route("/pay", post(asked))
             .route("/gone", axum::routing::get(|| async { (StatusCode::NOT_FOUND, "no more") }))
     }
 
