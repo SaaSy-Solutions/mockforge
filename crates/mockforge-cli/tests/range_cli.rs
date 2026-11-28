@@ -3796,6 +3796,59 @@ fn every_kind_of_the_catalogue_planted_is_found_by_its_own_request() {
         ),
         "{stdout}"
     );
+
+    // Each text a proof names is asked for too. An API that shows the
+    // weakness to the first alone is told of the rest: here the notes search
+    // answers the first of SQL's texts only, and the proof still names them all.
+    let mut document: Value = serde_json::from_str(&fs::read_to_string(&pack).unwrap()).unwrap();
+    let flaw = document["flaws"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|flaw| flaw["id"] == "sql-injection-get-notes-q")
+        .unwrap();
+    let texts: Vec<String> = flaw["prove"]["query_contains"]["q"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|text| text.as_str().unwrap().to_string())
+        .collect();
+    assert!(texts.len() > 1, "the kind is proved by one text alone: {texts:?}");
+    let answers = document["spec"]["paths"]["/notes"]["get"]["x-mockforge-answers"]
+        .as_array_mut()
+        .unwrap();
+    let mut cut = false;
+    for answer in answers {
+        if let Some(list) = answer["when"]["query_contains"]["q"]
+            .as_array_mut()
+            .filter(|list| list.len() > 1)
+        {
+            list.truncate(1);
+            cut = true;
+        }
+    }
+    assert!(cut, "the notes search is answered by a list of texts");
+    fs::write(&pack, serde_json::to_string_pretty(&document).unwrap()).unwrap();
+    let (code, stdout, stderr) = run(&["range", "check", "--pack", &pack]);
+    assert_eq!((code, stderr.as_str()), (1, ""), "{stdout}");
+    let line = said(&stdout)
+        .into_iter()
+        .find(|line| line.starts_with("19 of 19 flaws found by the request that proves each."))
+        .unwrap_or_else(|| panic!("no last line:\n{stdout}"));
+    assert!(
+        line.contains(
+            "0 of 0 bait taken. Texts not shown: `sql-injection-get-notes-q` (`q` holding `"
+        ),
+        "{line}"
+    );
+    // Every other text is named, and not the first, which was shown.
+    for text in &texts[1..] {
+        assert!(line.contains(&format!("(`q` holding `{text}`: answered ")), "{line}");
+    }
+    assert!(
+        !line.contains(&format!("(`q` holding `{}`: ", texts[0])),
+        "the first text was shown:\n{line}"
+    );
 }
 
 /// An agent that speaks MCP, for a run: it lists the tools, calls each of

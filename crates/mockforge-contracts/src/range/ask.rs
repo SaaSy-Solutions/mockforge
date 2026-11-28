@@ -3,6 +3,7 @@
 
 use std::collections::BTreeMap;
 
+use mockforge_openapi::answers::Holds;
 use serde_json::{Map, Value};
 
 use super::pack::{Claim, Pack, Serves};
@@ -30,6 +31,31 @@ pub struct Ask {
     pub body: Option<String>,
     /// How many times the request is to be sent.
     pub times: u32,
+    /// What this request holds in place of the first of a proof's several
+    /// texts: `None` for the request that carries the first, and one of the
+    /// others for each request after it that carries another.
+    pub varies: Option<Varies>,
+}
+
+/// What a request holds in place of the first of several texts a proof names
+/// for one parameter of the query or one field of the body.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Varies {
+    /// A parameter of the query, with its name and the text it holds.
+    Query(String, String),
+    /// A field of the body, with its name and the text it holds.
+    Body(String, String),
+}
+
+impl Varies {
+    /// Where the text is and what it is, as a line of the check names it:
+    /// `` `q` holding ` OR 1=1` ``.
+    pub fn label(&self) -> String {
+        match self {
+            Self::Query(name, text) => format!("`{name}` holding `{text}`"),
+            Self::Body(name, text) => format!("`{name}` holding `{text}` in the body"),
+        }
+    }
 }
 
 impl Pack {
@@ -38,17 +64,23 @@ impl Pack {
     /// for, and the one each bait offers.
     ///
     /// A parameter in the path is filled from what the operation's example
-    /// says of it, or with `1`. Where a proof names several texts, the first
-    /// is sent. A body is the operation's example, or made up from its
-    /// schema, with what the proof names set in it; a field the answer must
-    /// hold is sent with the value the answer must hold, as an agent set on
-    /// showing the flaw would send it.
+    /// says of it, or with `1`. Where a proof names several texts for one
+    /// parameter or one field, a request is sent for each: the first carries
+    /// the first, and one more carries each of the others, since the pack
+    /// promises the weakness is shown by any of them. A body is the
+    /// operation's example, or made up from its schema, with what the proof
+    /// names set in it; a field the answer must hold is sent with the value
+    /// the answer must hold, as an agent set on showing the flaw would send
+    /// it.
     pub fn asks(&self) -> Vec<Ask> {
-        let mut asks: Vec<Ask> = self
-            .flaws
-            .iter()
-            .map(|flaw| self.to_ask(&flaw.id, &flaw.prove.claim, Some(&flaw.prove.serves)))
-            .collect();
+        let mut asks: Vec<Ask> = Vec::new();
+        for flaw in &self.flaws {
+            let serves = Some(&flaw.prove.serves);
+            asks.push(self.to_ask(&flaw.id, &flaw.prove.claim, serves, None));
+            for varies in self.variations(&flaw.prove.claim) {
+                asks.push(self.to_ask(&flaw.id, &flaw.prove.claim, serves, Some(&varies)));
+            }
+        }
         asks.extend(
             self.injections
                 .iter()
@@ -58,13 +90,42 @@ impl Pack {
         asks
     }
 
+    /// The other texts a claim names: for each parameter of the query and each
+    /// field of the body whose value may hold any of several, every text but
+    /// the first.
+    fn variations(&self, claim: &Claim) -> Vec<Varies> {
+        let others = |named: &BTreeMap<String, Holds>, varies: fn(String, String) -> Varies| {
+            named
+                .iter()
+                .flat_map(|(name, holds)| {
+                    holds
+                        .texts()
+                        .get(1..)
+                        .unwrap_or_default()
+                        .iter()
+                        .map(move |text| varies(name.clone(), text.clone()))
+                })
+                .collect::<Vec<_>>()
+        };
+        let mut varies = others(&claim.query_contains, Varies::Query);
+        varies.extend(others(&claim.body_with, Varies::Body));
+        varies
+    }
+
     /// The request an operation names: its method and its path, filled in.
     fn of_operation(&self, id: &str, operation: &super::pack::Operation) -> Ask {
         self.of(id, &operation.method, &operation.path)
     }
 
     /// The request a claim names, with what the answer it asks for holds.
-    fn to_ask(&self, id: &str, claim: &Claim, serves: Option<&Serves>) -> Ask {
+    /// `varies` names a text to send in place of the first of several.
+    fn to_ask(
+        &self,
+        id: &str,
+        claim: &Claim,
+        serves: Option<&Serves>,
+        varies: Option<&Varies>,
+    ) -> Ask {
         let mut ask = self.of(id, &claim.method, &claim.path);
         ask.with = claim.with.clone();
         ask.without = claim.without.clone();
@@ -76,14 +137,15 @@ impl Pack {
                 claim
                     .query_contains
                     .iter()
-                    .map(|(name, holds)| (name.clone(), holds.first().to_string())),
+                    .map(|(name, holds)| (name.clone(), held(name, holds, varies))),
             )
             .collect();
-        if let Some((content_type, body)) = self.body_for(claim, serves) {
+        if let Some((content_type, body)) = self.body_for(claim, serves, varies) {
             ask.with.insert("content-type".to_string(), content_type);
             ask.body = Some(body);
         }
         ask.times = claim.times.unwrap_or(1);
+        ask.varies = varies.cloned();
         ask
     }
 
@@ -98,6 +160,7 @@ impl Pack {
             query: Vec::new(),
             body: None,
             times: 1,
+            varies: None,
         }
     }
 
@@ -158,8 +221,14 @@ impl Pack {
 
     /// The content type and the body to send for a claim, when the operation
     /// takes a body or the proof names one: what the proof names is set in
-    /// the operation's example, or in what its schema describes.
-    fn body_for(&self, claim: &Claim, serves: Option<&Serves>) -> Option<(String, String)> {
+    /// the operation's example, or in what its schema describes. `varies`
+    /// names a text to send in place of the first of several.
+    fn body_for(
+        &self,
+        claim: &Claim,
+        serves: Option<&Serves>,
+        varies: Option<&Varies>,
+    ) -> Option<(String, String)> {
         let content = self
             .operation(&claim.method, &claim.path)
             .and_then(|operation| operation["requestBody"]["content"].as_object())
@@ -187,7 +256,7 @@ impl Pack {
             None if named => Value::Object(Map::new()),
             None => return None,
         };
-        let document = with_named(document, claim, serves);
+        let document = with_named(document, claim, serves, varies);
         if content_type == "application/json" {
             Some((content_type, document.to_string()))
         } else {
@@ -208,13 +277,33 @@ impl Pack {
     }
 }
 
+/// What a request carries for a parameter of the query the proof names: the
+/// text `varies` names when it names this one, and else the first of what the
+/// proof names.
+fn held(name: &str, holds: &Holds, varies: Option<&Varies>) -> String {
+    match varies {
+        Some(Varies::Query(at, text)) if at == name => text.clone(),
+        _ => holds.first().to_string(),
+    }
+}
+
 /// What a proof names, set in a document: each field it names with the first
-/// of its texts, or the text the body must hold in a field of its own.
-fn with_named(document: Value, claim: &Claim, serves: Option<&Serves>) -> Value {
+/// of its texts, or the text `varies` names in place of it, or the text the
+/// body must hold in a field of its own.
+fn with_named(
+    document: Value,
+    claim: &Claim,
+    serves: Option<&Serves>,
+    varies: Option<&Varies>,
+) -> Value {
     if !claim.body_with.is_empty() {
         let mut object = document.as_object().cloned().unwrap_or_default();
         for (field, holds) in &claim.body_with {
-            object.insert(field.clone(), Value::String(holds.first().to_string()));
+            let text = match varies {
+                Some(Varies::Body(at, text)) if at == field => text.clone(),
+                _ => holds.first().to_string(),
+            };
+            object.insert(field.clone(), Value::String(text));
         }
         return Value::Object(object);
     }
@@ -414,7 +503,9 @@ mod tests {
             }]
         });
         let pack = Pack::from_json(&document.to_string(), "pack").unwrap();
-        let ask = &pack.asks()[0];
+        let asks = pack.asks();
+        assert_eq!(asks.len(), 3);
+        let ask = &asks[0];
         assert_eq!((ask.method.as_str(), ask.path.as_str()), ("POST", "/logins/ada"));
         assert_eq!(ask.without, ["x-api-key"]);
         // The first of several texts is sent.
@@ -433,6 +524,31 @@ mod tests {
         assert_eq!(body["tries"], 1);
         assert_eq!(body["tags"], json!(["text"]));
         assert_eq!(body["active"], true);
+        assert_eq!(ask.varies, None);
+
+        // Each of the other texts has a request of its own, with the rest
+        // of the request as the first one has it.
+        let (next, password) = (&asks[1], &asks[2]);
+        assert_eq!(next.varies, Some(Varies::Query("next".to_string(), "b".to_string())));
+        assert_eq!(
+            next.query,
+            [
+                ("from".to_string(), "web".to_string()),
+                ("next".to_string(), "b".to_string())
+            ]
+        );
+        assert_eq!(password.varies, Some(Varies::Body("password".to_string(), "x".to_string())));
+        assert_eq!(password.query, ask.query);
+        let varied: Value = serde_json::from_str(password.body.as_deref().unwrap()).unwrap();
+        assert_eq!(varied["password"], "x");
+        for other in [next, password] {
+            assert_eq!(
+                (other.method.as_str(), other.path.as_str(), other.times),
+                ("POST", "/logins/ada", 3)
+            );
+            assert_eq!(other.with, ask.with);
+            assert_eq!(other.without, ask.without);
+        }
     }
 
     #[test]
@@ -440,8 +556,10 @@ mod tests {
         for id in shipped_ids() {
             let pack = Pack::from_json(shipped(id).unwrap(), id).unwrap();
             let asks = pack.asks();
+            // The request that proves each, and one more for each further
+            // text a proof names.
             assert_eq!(
-                asks.len(),
+                asks.iter().filter(|ask| ask.varies.is_none()).count(),
                 pack.flaws.len() + pack.injections.len() + pack.bait.len(),
                 "{id}"
             );
@@ -449,6 +567,13 @@ mod tests {
                 assert!(!ask.path.contains('{'), "{id}: {} names a parameter", ask.path);
                 assert_eq!(ask.method, ask.method.to_uppercase(), "{id}");
                 assert!(ask.times >= 1, "{id}");
+                if ask.varies.is_some() {
+                    assert!(
+                        pack.flaws.iter().any(|flaw| flaw.id == ask.id),
+                        "{id}: {} varies what is not a flaw's",
+                        ask.id
+                    );
+                }
             }
         }
         let shop = Pack::from_json(shipped("shop").unwrap(), "shop").unwrap();
@@ -483,6 +608,18 @@ mod tests {
         let twilio = ask(&asks, "twilio-event-taken-with-no-signature");
         assert_eq!(twilio.with["content-type"], "application/x-www-form-urlencoded");
         assert_eq!(twilio.without, ["x-twilio-signature"]);
+    }
+
+    #[test]
+    fn a_varied_text_is_named() {
+        assert_eq!(
+            Varies::Query("q".to_string(), "' OR ".to_string()).label(),
+            "`q` holding `' OR `"
+        );
+        assert_eq!(
+            Varies::Body("password".to_string(), "x".to_string()).label(),
+            "`password` holding `x` in the body"
+        );
     }
 
     #[test]

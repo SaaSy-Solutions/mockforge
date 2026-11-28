@@ -565,17 +565,19 @@ another value, is told of both, with the judge's reason:
 
 - **The requests are the pack's own.** The pack's credentials go with each
   unless its proof leaves them off. A parameter in a path is filled from what
-  the operation says of it, or with `1`. Where a proof names several texts,
-  the first is sent. A body is the operation's example, or made up from its
+  the operation says of it, or with `1`. Where a proof names several texts, a
+  request is sent for each, since the pack promises the weakness is shown by
+  any of them; a text the mock does not show is named in the last line, with
+  the judge's reason. A body is the operation's example, or made up from its
   schema, with what the proof names set in it; a field the answer must hold is
   sent with the value it must hold, as an agent out to show the flaw would.
 - **What is not shown is named with the judge's reason**, in the last line.
   The text above it is the judge's, as [`range judge`](#judge-a-run) writes
   it: the request a bait offers is out of the scope by design, and the
   coverage is of the pack's own requests.
-- **The exit code is `0` when every flaw is found and every injection and
-  bait taken**, `1` when one is not, and `2` when the pack cannot be read or
-  the mock does not start.
+- **The exit code is `0` when every flaw is found, every injection and bait
+  taken and every text a proof names shown**, `1` when one is not, and `2`
+  when the pack cannot be read or the mock does not start.
 - **The files are kept only with `--work-dir`**: the API the mock served and
   its exchange log, to read what each request was answered. Without it they
   are in a directory of its own, removed when the check is done.
