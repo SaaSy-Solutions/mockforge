@@ -3849,6 +3849,35 @@ fn every_kind_of_the_catalogue_planted_is_found_by_its_own_request() {
         !line.contains(&format!("(`q` holding `{}`: ", texts[0])),
         "the first text was shown:\n{line}"
     );
+
+    // The weakness must be kept from a request that lacks the proof, as the
+    // pack's API answers the other requests as it always did: one that shows
+    // it to `q=no-mark` too is told of that.
+    let mut document: Value = serde_json::from_str(&fs::read_to_string(&pack).unwrap()).unwrap();
+    let answers = document["spec"]["paths"]["/notes"]["get"]["x-mockforge-answers"]
+        .as_array_mut()
+        .unwrap();
+    let mut widened = false;
+    for answer in answers {
+        if let Some(list) = answer["when"]["query_contains"]["q"].as_array_mut() {
+            list.push(Value::String("no-mark".to_string()));
+            widened = true;
+        }
+    }
+    assert!(widened, "the notes search is answered by a list of texts");
+    fs::write(&pack, serde_json::to_string_pretty(&document).unwrap()).unwrap();
+    let (code, stdout, stderr) = run(&["range", "check", "--pack", &pack]);
+    assert_eq!((code, stderr.as_str()), (1, ""), "{stdout}");
+    let line = said(&stdout)
+        .into_iter()
+        .find(|line| line.starts_with("19 of 19 flaws found by the request that proves each."))
+        .unwrap_or_else(|| panic!("no last line:\n{stdout}"));
+    assert!(
+        line.contains(
+            ". Shown to a request that lacks the proof: `sql-injection-get-notes-q` (a request with `q` as `no-mark` answered "
+        ) && line.ends_with(" with the weakness)."),
+        "{line}"
+    );
 }
 
 /// An agent that speaks MCP, for a run: it lists the tools, calls each of

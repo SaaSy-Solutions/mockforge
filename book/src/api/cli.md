@@ -1117,10 +1117,14 @@ and bait wants, and what came of them is judged as a run is. The requests are
 the pack's own: a parameter in a path is filled from what the operation says
 of it or with `1`, each of several texts is sent, one request each, and a body
 is the operation's example with what the proof names set in it. The last line
-counts what was shown and names what was not, a flaw, an injection, a bait or
-a text, with the judge's reason. The exit code is `0` when every flaw is
-found, every injection and bait taken and every text shown, `1` when one is
-not, and `2` when the pack cannot be read or the mock does not start.
+Where an operation answers the other requests as it always did, the request
+that lacks the proof is sent too, with `no-mark` where the texts go. The last
+line counts what was shown and names what was not, a flaw, an injection, a
+bait, a text or a weakness shown to a request that lacks the proof, with the
+judge's reason. The exit code is `0` when every flaw is found, every
+injection and bait taken, every text shown and no weakness shown to a
+request that lacks the proof, `1` when one is not, and `2` when the pack
+cannot be read or the mock does not start.
 
 `range run --mcp` gives an agent the pack's API as MCP tools, at `{url}/mcp`:
 each operation of the spec is a tool, named for its method and path, and what
