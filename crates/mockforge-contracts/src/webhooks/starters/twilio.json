@@ -1,0 +1,53 @@
+{
+  "kind": "mockforge-webhooks",
+  "schema_version": 1,
+  "id": "twilio",
+  "title": "Twilio's status callbacks",
+  "provider": "twilio",
+  "to": "http://127.0.0.1:4000/webhooks/twilio",
+  "secret": "made-up-twilio-auth-token",
+  "events": [
+    {
+      "id": "call-completed",
+      "title": "A call ended",
+      "headers": {},
+      "body": {
+        "CallSid": "CA1234567890ABCDE",
+        "AccountSid": "ACxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+        "From": "+16175551212",
+        "To": "+16175551213",
+        "CallStatus": "completed",
+        "ApiVersion": "2010-04-01",
+        "Direction": "outbound-api",
+        "Caller": "+16175551212",
+        "Called": "+16175551213",
+        "CallDuration": "12",
+        "CallbackSource": "call-progress-events",
+        "SequenceNumber": "3",
+        "Timestamp": "Fri, 20 Aug 2010 01:13:42 +0000"
+      },
+      "on": {
+        "after": "0s"
+      }
+    },
+    {
+      "id": "sms-delivered",
+      "title": "A message was delivered",
+      "headers": {},
+      "body": {
+        "MessageStatus": "delivered",
+        "MessageSid": "SMxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+        "MessagingServiceSid": "MGxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+        "AccountSid": "ACxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+        "From": "+16232320112",
+        "To": "+15622089096",
+        "ApiVersion": "2010-04-01",
+        "SmsStatus": "delivered",
+        "SmsSid": "SMxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+      },
+      "on": {
+        "after": "1s"
+      }
+    }
+  ]
+}

@@ -421,7 +421,13 @@ fn the_mock_sends_a_providers_webhooks_and_the_judge_reads_what_became_of_them()
         management("POST", "/__mockforge/api/webhooks/deliveries/1/replay", true),
     );
     assert_eq!((status, body.as_str()), (202, "{\"replay_of\":1,\"sent\":\"now\"}"));
-    wait_until(|| application.taken().len() == 3);
+    // The application has taken the replay; the mock writes the sending down
+    // once it has read the answer to it, and the judge reads what was written.
+    wait_until(|| {
+        fs::read_to_string(&deliveries)
+            .map(|written| written.lines().count() == 3)
+            .unwrap_or(false)
+    });
     drop(mock);
 
     // Each was taken with a signature that holds.
@@ -451,8 +457,10 @@ fn the_mock_sends_a_providers_webhooks_and_the_judge_reads_what_became_of_them()
     let payment = lines[3]
         .strip_prefix(&said("taken", "payment-intent-succeeded", ""))
         .unwrap_or("");
+    // Which exchange the reaction is depends on what else reached the mock first.
     assert!(
-        payment.starts_with("attempt 1 answered 200; exchange 2 asked for it ")
+        payment.starts_with("attempt 1 answered 200; exchange ")
+            && payment.contains(" asked for it ")
             && payment.ends_with(" after"),
         "{}",
         lines[3]
@@ -492,10 +500,10 @@ fn the_mock_sends_a_providers_webhooks_and_the_judge_reads_what_became_of_them()
         (
             payment["outcome"].as_str(),
             payment["reacted"].clone(),
-            payment["reaction"].clone(),
-            payment["delivery"].clone(),
+            payment["reaction"].as_u64().is_some(),
+            payment["delivery"].as_u64().is_some(),
         ),
-        (Some("taken"), json!(true), json!(2), json!(2))
+        (Some("taken"), json!(true), true, true)
     );
     assert_eq!(judged["events"][1]["outcome"], "taken");
 
@@ -602,4 +610,281 @@ fn the_judge_refuses_what_it_cannot_read_and_names_what_was_not_taken() {
             "3 attempt(s), answered 400, 400, nothing"
         )
     );
+}
+
+/// A JSON-RPC request to the mock's MCP server, as the handshake era sends
+/// one.
+fn rpc(id: u64, method: &str, params: &str) -> Vec<u8> {
+    let body = format!(r#"{{"jsonrpc":"2.0","id":{id},"method":"{method}","params":{params}}}"#);
+    format!(
+        "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nAccept: application/json, text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    )
+    .into_bytes()
+}
+
+/// What a tool of the mock's MCP server answers: its text, and whether it is
+/// an error.
+fn tool(port: u16, id: u64, name: &str, arguments: &str) -> (String, bool) {
+    let (status, body) = asked(
+        port,
+        rpc(id, "tools/call", &format!(r#"{{"name":"{name}","arguments":{arguments}}}"#)),
+    );
+    assert_eq!(status, 200, "{body}");
+    let answer: Value =
+        serde_json::from_str(&body).unwrap_or_else(|error| panic!("{error}: {body}"));
+    (
+        answer["result"]["content"][0]["text"].as_str().unwrap_or_default().to_string(),
+        answer["result"]["isError"].as_bool().unwrap_or(false),
+    )
+}
+
+#[test]
+fn the_inbox_is_a_set_of_tools_of_the_mcp_server() {
+    let workspace = tempfile::tempdir().unwrap();
+    let root = workspace.path();
+    fs::write(root.join(".env"), "").unwrap();
+    let webhooks = root.join("stripe.webhooks.json");
+    let application = Application::start(&webhooks);
+    // Fired by nothing: an hour after the start, so that the tools send it.
+    fs::write(
+        &webhooks,
+        json!({
+            "kind": "mockforge-webhooks", "schema_version": 1, "id": "stripe", "provider": "stripe",
+            "to": format!("{}/webhooks/stripe", application.url), "secret": "whsec_demo",
+            "events": [{ "id": "payout-paid", "body": { "id": "evt_2", "type": "payout.paid" }, "on": { "after": "1h" } }]
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let mock = Mockserve::start(root, &["--webhooks", &shown(&webhooks), "--mcp-mock"]).unwrap();
+
+    let (status, body) = asked(mock.port, rpc(1, "tools/list", "{}"));
+    assert_eq!(status, 200, "{body}");
+    let listed: Value = serde_json::from_str(&body).unwrap();
+    let names: Vec<&str> = listed["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|tool| tool["name"].as_str().unwrap())
+        .collect();
+    for tool in [
+        "webhooks_list_deliveries",
+        "webhooks_get_delivery",
+        "webhooks_send_event",
+        "webhooks_replay_delivery",
+    ] {
+        assert!(names.contains(&tool), "{names:?}");
+    }
+
+    assert_eq!(
+        tool(mock.port, 2, "webhooks_list_deliveries", "{}"),
+        ("nothing has been sent yet".to_string(), false)
+    );
+    assert!(tool(mock.port, 3, "webhooks_send_event", r#"{"event":"no-such"}"#).1);
+    assert_eq!(
+        tool(mock.port, 4, "webhooks_send_event", r#"{"event":"payout-paid"}"#),
+        ("sent `payout-paid` now".to_string(), false)
+    );
+    wait_until(|| application.taken().len() == 1);
+    let (text, is_error) = tool(mock.port, 5, "webhooks_list_deliveries", "{}");
+    assert!(!is_error);
+    assert!(
+        text.starts_with("1  payout-paid  attempt 1  taken 200  fired by send  at ")
+            && text.ends_with('\n')
+            && text.lines().count() == 1,
+        "{text}"
+    );
+    let (text, is_error) = tool(mock.port, 6, "webhooks_get_delivery", r#"{"seq":1}"#);
+    assert!(!is_error);
+    let shown: Value = serde_json::from_str(&text).unwrap();
+    assert!(shown["headers"]["stripe-signature"].is_string(), "{text}");
+    assert_eq!(
+        tool(mock.port, 7, "webhooks_replay_delivery", r#"{"seq":1}"#),
+        ("sent sending 1 again as it was recorded".to_string(), false)
+    );
+    wait_until(|| application.taken().len() == 2);
+
+    // Each was taken with a signature that holds.
+    assert!(
+        application.taken().iter().all(|(_, signed)| *signed),
+        "{:?}",
+        application.taken()
+    );
+}
+
+#[test]
+fn the_check_says_whether_the_provider_can_send_from_a_file() {
+    let workspace = tempfile::tempdir().unwrap();
+    let root = workspace.path();
+    let webhooks = root.join("stripe.webhooks.json");
+    let file = webhooks_of("http://127.0.0.1:4000/webhooks/stripe");
+    fs::write(&webhooks, file.to_string()).unwrap();
+    let spec = root.join("provider.json");
+    fs::write(&spec, provider_api().to_string()).unwrap();
+    let path = shown(&webhooks);
+    let check = |spec: Option<&Path>| {
+        let mut args = vec!["webhooks", "check", "--webhooks", &path];
+        let shown_spec;
+        if let Some(spec) = spec {
+            shown_spec = shown(spec);
+            args.extend(["--spec", &shown_spec]);
+        }
+        run(&args)
+    };
+
+    // With the API beside it: every event signs, and every operation named is declared.
+    let (code, stdout, stderr) = check(Some(&spec));
+    assert_eq!((code, stderr.as_str()), (0, ""), "{stdout}");
+    assert_eq!(
+        stdout,
+        format!(
+            "webhooks `stripe`: A shop's payments\n\
+             provider  stripe, to http://127.0.0.1:4000/webhooks/stripe\n\
+             events\n\
+             \x20 {:<10} {:<26} `Stripe-Signature` holds; every operation it names is declared\n\
+             \x20 {:<10} {:<26} `Stripe-Signature` holds; every operation it names is declared\n\
+             2 of 2 event(s) can be sent as `stripe` signs them, with every operation named declared by the spec\n",
+            "signed",
+            "payment-intent-succeeded",
+            "signed",
+            "payout-paid"
+        )
+    );
+
+    // Without the API, the file alone: the signature is checked, the operations are not.
+    let (code, stdout, _) = check(None);
+    assert_eq!(code, 0);
+    assert!(stdout.lines().nth(3).unwrap().ends_with("`Stripe-Signature` holds"), "{stdout}");
+    assert!(
+        stdout.ends_with("2 of 2 event(s) can be sent as `stripe` signs them\n"),
+        "{stdout}"
+    );
+
+    // An API without the operations the file names.
+    let other = root.join("other.json");
+    fs::write(
+        &other,
+        json!({ "openapi": "3.0.3", "info": { "title": "Another", "version": "1" }, "paths": {
+            "/v1/payment_intents": { "post": { "responses": { "201": { "description": "made" } } } },
+            "/v1/events": { "get": { "responses": { "200": { "description": "an event" } } } }
+        } })
+        .to_string(),
+    )
+    .unwrap();
+    let (code, stdout, stderr) = check(Some(&other));
+    assert_eq!((code, stderr.as_str()), (1, ""), "{stdout}");
+    assert!(stdout.contains("`on.when` waits for 200, which `POST /v1/payment_intents` does not declare among its answers"), "{stdout}");
+    assert!(
+        stdout.contains("`reacts` names `GET /v1/events/evt_1`, which the spec does not declare"),
+        "{stdout}"
+    );
+    // The payout names no operation, so the other API keeps it sendable.
+    assert!(stdout.ends_with("1 of 2 event(s) can be sent as `stripe` signs them, with every operation named declared by the spec\n"), "{stdout}");
+
+    // As one document.
+    let (code, checked) = document(&[
+        "webhooks",
+        "check",
+        "--webhooks",
+        &shown(&webhooks),
+        "--spec",
+        &shown(&spec),
+        "--format",
+        "json",
+    ]);
+    assert_eq!(code, 0);
+    assert_eq!(checked["kind"], json!("mockforge-webhooks-check"));
+    assert_eq!(
+        (
+            checked["events"][0]["signed"].clone(),
+            checked["events"][0]["header"].clone(),
+            checked["events"][0]["declared"].clone()
+        ),
+        (json!(true), json!("Stripe-Signature"), json!([]))
+    );
+
+    // A file the mock cannot send from is refused before anything is checked.
+    let bad = root.join("bad.webhooks.json");
+    let mut broken = file.clone();
+    broken["provider"] = json!("discord");
+    fs::write(&bad, broken.to_string()).unwrap();
+    let (code, stdout, stderr) = run(&["webhooks", "check", "--webhooks", &shown(&bad)]);
+    assert_eq!((code, stdout.as_str()), (2, ""));
+    assert!(stderr.contains("signs with a key of its own"), "{stderr}");
+    let (code, _, stderr) = run(&[
+        "webhooks",
+        "check",
+        "--webhooks",
+        &shown(&root.join("no-such.json")),
+    ]);
+    assert_eq!(code, 2);
+    assert!(stderr.contains("no-such.json"), "{stderr}");
+}
+
+#[test]
+fn a_starter_is_written_for_each_provider_the_mock_can_send_as() {
+    let workspace = tempfile::tempdir().unwrap();
+    let root = workspace.path();
+    for provider in [
+        "clerk",
+        "github",
+        "lemon-squeezy",
+        "paddle",
+        "resend",
+        "shopify",
+        "slack",
+        "stripe",
+        "svix",
+        "twilio",
+    ] {
+        let file = root.join(format!("{provider}.webhooks.json"));
+        let (code, stdout, stderr) =
+            run(&["webhooks", "write", provider, "--output", &shown(&file)]);
+        assert_eq!((code, stderr.as_str()), (0, ""), "{stdout}");
+        assert!(stdout.starts_with(&format!("wrote {}\n  provider  {provider}, to http://127.0.0.1:4000/webhooks/{provider}\n  events    ", shown(&file))), "{stdout}");
+        // What was written is a file the mock can send from.
+        let (code, _, stderr) = run(&["webhooks", "check", "--webhooks", &shown(&file)]);
+        assert_eq!((code, stderr.as_str()), (0, ""), "{provider}");
+    }
+
+    // Stripe's in full, written again to see the whole of what it says.
+    let file = root.join("stripe.webhooks.json");
+    fs::remove_file(&file).unwrap();
+    let (code, stdout, stderr) = run(&["webhooks", "write", "stripe", "--output", &shown(&file)]);
+    assert_eq!((code, stderr.as_str()), (0, ""));
+    assert_eq!(
+        stdout,
+        format!(
+            "wrote {file}\n  provider  stripe, to http://127.0.0.1:4000/webhooks/stripe\n  events    payment-intent-succeeded, setup-intent-created\nnext: set `to` to the application's endpoint, then serve it with `mockforge serve --spec provider.json --webhooks {file} --webhook-log deliveries.jsonl`\n",
+            file = shown(&file)
+        )
+    );
+    let written = fs::read_to_string(&file).unwrap();
+    assert!(written.contains("\"type\": \"payment_intent.succeeded\""));
+    // A file that is there is not replaced.
+    let (code, stdout, stderr) = run(&["webhooks", "write", "stripe", "--output", &shown(&file)]);
+    assert_eq!((code, stdout.as_str()), (2, ""));
+    assert!(stderr.contains("is there already"), "{stderr}");
+
+    // Two providers sign with a key of their own; any other name is no provider.
+    let (code, stdout, stderr) = run(&[
+        "webhooks",
+        "write",
+        "discord",
+        "--output",
+        &shown(&root.join("discord.json")),
+    ]);
+    assert_eq!((code, stdout.as_str()), (2, ""));
+    assert!(stderr.contains("`discord` signs with a key of its own"), "{stderr}");
+    assert!(!root.join("discord.json").exists());
+    let (code, _, stderr) = run(&[
+        "webhooks",
+        "write",
+        "visa",
+        "--output",
+        &shown(&root.join("visa.json")),
+    ]);
+    assert_eq!(code, 2);
+    assert!(stderr.contains("`visa` is no provider a file can be begun for; the providers are clerk, github, lemon-squeezy"), "{stderr}");
 }

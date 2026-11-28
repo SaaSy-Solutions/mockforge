@@ -453,6 +453,27 @@ impl Webhooks {
     }
 }
 
+/// The file MockForge begins a provider's webhooks with, as `webhooks
+/// write` writes it: two events, sent `0s` and `1s` after the mock starts,
+/// whose bodies are the provider's documented examples, trimmed where they
+/// run long. `None` for any other name, Discord and SendGrid among them:
+/// they sign with a key of their own, which the mock does not sign with.
+pub fn starter(provider: &str) -> Option<&'static str> {
+    match provider {
+        "clerk" => Some(include_str!("starters/clerk.json")),
+        "github" => Some(include_str!("starters/github.json")),
+        "lemon-squeezy" => Some(include_str!("starters/lemon-squeezy.json")),
+        "paddle" => Some(include_str!("starters/paddle.json")),
+        "resend" => Some(include_str!("starters/resend.json")),
+        "shopify" => Some(include_str!("starters/shopify.json")),
+        "slack" => Some(include_str!("starters/slack.json")),
+        "stripe" => Some(include_str!("starters/stripe.json")),
+        "svix" => Some(include_str!("starters/svix.json")),
+        "twilio" => Some(include_str!("starters/twilio.json")),
+        _ => None,
+    }
+}
+
 fn is_method(method: &str) -> bool {
     !method.is_empty() && method.bytes().all(|byte| byte.is_ascii_alphabetic())
 }
@@ -1249,6 +1270,37 @@ mod tests {
         assert!(!AgainOn::ServerError.sends_again(Some(400)));
         assert!(AgainOn::ServerError.sends_again(Some(503)));
         assert!(AgainOn::ServerError.sends_again(None));
+    }
+
+    #[test]
+    fn a_starter_is_a_file_the_mock_can_send_from() {
+        for provider in Provider::ALL {
+            let Some(text) = starter(provider.id()) else {
+                assert!(
+                    !provider.scheme().with_shared_secret(),
+                    "{} has no starter",
+                    provider.id()
+                );
+                continue;
+            };
+            let webhooks =
+                Webhooks::from_json(text, &format!("{}.webhooks.json", provider.id())).unwrap();
+            assert_eq!(webhooks.provider, provider.id());
+            assert_eq!(webhooks.events.len(), 2, "{}", provider.id());
+            assert!(webhooks
+                .events
+                .iter()
+                .all(|event| event.on.when.is_none() && event.reacts.is_none()));
+            for event in &webhooks.events {
+                let sending = signed(&webhooks, event, 1_764_300_000_u64).unwrap();
+                assert!(sending
+                    .is_signed_as_the_provider(&webhooks, event, 1_764_300_000_u64)
+                    .unwrap());
+                let written = serde_json::to_string_pretty(&event.body).unwrap();
+                assert!(written.len() > 40, "{}: {} holds nearly nothing", provider.id(), event.id);
+            }
+        }
+        assert!(starter("visa").is_none());
     }
 
     #[test]

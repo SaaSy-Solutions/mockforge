@@ -2340,6 +2340,27 @@ pub async fn handle_serve(
                 Some(path) => mockforge_http::mcp_mock::McpMockConfig::from_file(path)?,
                 None => mockforge_http::mcp_mock::McpMockConfig::default(),
             };
+            // With the mock playing a webhook provider, its inbox is a set of
+            // tools too. A tool of the catalog with the same name is kept over
+            // the one of the inbox.
+            if let Some(provider) = &webhooks {
+                let mut named: Vec<String> =
+                    catalog.tools.iter().map(|tool| tool.name().to_string()).collect();
+                let mut added = Vec::new();
+                for tool in mockforge_http::webhooks::mcp_tools() {
+                    if !named.iter().any(|name| name == tool.name()) {
+                        named.push(tool.name().to_string());
+                        added.push(tool.name().to_string());
+                        catalog.tools.push(tool);
+                    }
+                }
+                catalog.inbox = Some(provider.clone());
+                println!(
+                    "📧 The inbox of the webhooks is {} tool(s) of the MCP server: {}",
+                    added.len(),
+                    added.join(", ")
+                );
+            }
             // The log is opened before anything listens, so a file that cannot
             // be written stops startup with the reason.
             if let Some(path) = &serve_args.mcp_mock_record {

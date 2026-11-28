@@ -1160,11 +1160,17 @@ is sent again on the schedule the file names; and every sending is one line of
 the provider's API can fire an event, and the inbox, the `webhooks` routes of
 the management API, lists the sendings, sends an event now, and replays a
 sending as it was recorded. The [user
-guide](../user-guide/webhooks.md) shows a run end to end.
+guide](../user-guide/webhooks.md) shows a run end to end. With `--mcp-mock`
+too, the inbox is four tools of the mock's MCP server:
+`webhooks_list_deliveries`, `webhooks_get_delivery`, `webhooks_send_event`
+and `webhooks_replay_delivery`.
 
 ```bash
+mockforge webhooks write stripe
+mockforge webhooks check --webhooks stripe.webhooks.json --spec provider.json
 mockforge serve --spec provider.json --webhooks stripe.webhooks.json --webhook-log deliveries.jsonl --exchange-log run.jsonl --http-port 8080
 mockforge webhooks judge --webhooks stripe.webhooks.json --deliveries deliveries.jsonl --exchanges run.jsonl
+mockforge serve --spec provider.json --webhooks stripe.webhooks.json --mcp-mock --http-port 8080
 ```
 
 #### Options
@@ -1175,6 +1181,20 @@ mockforge webhooks judge --webhooks stripe.webhooks.json --deliveries deliveries
   listens, and one the mock cannot send from stops the server with the reason.
 - `--webhook-log FILE`: where every sending is written, one JSON line per
   sending. It needs `--webhooks`.
+
+`webhooks write`:
+
+- `PROVIDER`: the provider to begin with, as the table of signatures names
+  it. The file holds two of its events.
+- `--output FILE`: where to write it. `<provider>.webhooks.json` in the
+  working directory when absent; a file that is there is not replaced.
+
+`webhooks check`:
+
+- `--webhooks FILE`: the file to check.
+- `--spec FILE`: the API the mock is to serve beside the webhooks, as
+  OpenAPI. Every operation `on.when` and `reacts` names is looked up in it.
+- `--format text|json`: `json` prints one document and nothing else.
 
 `webhooks judge`:
 

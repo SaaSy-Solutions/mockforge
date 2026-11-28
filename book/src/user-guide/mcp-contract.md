@@ -216,7 +216,9 @@ tool carries what it declares, the fields of the protocol (`name`,
 
 - A tool's `result` is text; or an object with `text` and `isError: true`, for
   a tool that fails; or an object with `reflect`, the name of the argument
-  whose value is sent back.
+  whose value is sent back; or an object with `inbox`, for a tool that answers
+  from the webhooks the mock sends as a provider, `list`, `get`, `send` or
+  `replay` ([the inbox as MCP tools](webhooks.md#the-inbox-as-mcp-tools)).
 - A tool that needs one argument to act says so with `requires`. It answers
   its `text` when the call gives that argument, and `missing`, as an error,
   when the call leaves it out, sends it as null, or sends blank text. A mock

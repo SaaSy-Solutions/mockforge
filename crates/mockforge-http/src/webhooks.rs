@@ -17,6 +17,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use crate::mcp_mock::{InboxAsk, McpTool, McpToolResult};
 use axum::extract::{Path as AxumPath, Request, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::middleware::Next;
@@ -78,6 +79,18 @@ pub struct Provider {
     client: reqwest::Client,
 }
 
+impl std::fmt::Debug for Provider {
+    /// The file's id, the provider and the address, and never the secret.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Provider")
+            .field("webhooks", &self.webhooks.id)
+            .field("provider", &self.webhooks.provider)
+            .field("to", &self.webhooks.to)
+            .field("sent", &self.sequence.load(Ordering::Relaxed))
+            .finish()
+    }
+}
+
 impl Provider {
     /// Start playing the provider of `webhooks`, writing every sending to
     /// `log` where one is given. The events a request does not fire are
@@ -123,6 +136,33 @@ impl Provider {
     /// Every sending, in the order they ended.
     pub async fn deliveries(&self) -> Vec<Delivery> {
         self.inbox.lock().await.clone()
+    }
+
+    /// The sending with the number, if the inbox holds it.
+    async fn sending(&self, seq: u64) -> Option<Delivery> {
+        self.inbox.lock().await.iter().find(|delivery| delivery.seq == seq).cloned()
+    }
+
+    /// Send the sending with the number again, as it was recorded, or say
+    /// why it cannot be.
+    pub async fn replay(self: &Arc<Self>, seq: Option<u64>) -> Result<u64, String> {
+        let seq = seq.ok_or_else(|| "give the sending's number as `seq`".to_string())?;
+        let delivery = self
+            .sending(seq)
+            .await
+            .ok_or_else(|| format!("no sending has the number {seq}"))?;
+        if delivery.body_truncated {
+            return Err(format!(
+                "the body of sending {seq} was cut in the log; it cannot be sent again whole"
+            ));
+        }
+        let event = self
+            .webhooks
+            .event(&delivery.event)
+            .cloned()
+            .ok_or_else(|| format!("the file has no event `{}`", delivery.event))?;
+        self.send(event, "replay", Some(delivery));
+        Ok(seq)
     }
 
     /// The events of the file, with how each is fired.
@@ -281,6 +321,146 @@ impl Provider {
     }
 }
 
+/// The inbox as tools of the mock's MCP server, for `serve --mcp-mock` with
+/// `--webhooks`: what the mock has sent, one sending, an event sent now,
+/// and a sending sent again as it was recorded.
+pub fn mcp_tools() -> Vec<McpTool> {
+    let sending = |what: &str| {
+        json!({
+            "type": "object",
+            "properties": {
+                "seq": { "type": "integer", "description": what }
+            },
+            "required": ["seq"]
+        })
+    };
+    vec![
+        McpTool::new(
+            "webhooks_list_deliveries",
+            "Every webhook the mock has sent as the provider so far, earliest first: its number, \
+             the event, the attempt, what became of it, what fired it, and when. Give `event` to \
+             see one event's only.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "event": { "type": "string", "description": "An event's id in the file." }
+                }
+            }),
+            McpToolResult::Inbox(InboxAsk::List),
+        ),
+        McpTool::new(
+            "webhooks_get_delivery",
+            "One sending by its number: the event, the attempt, the headers as sent, the start \
+             of the body, and what the application answered.",
+            sending("The sending's number, as `webhooks_list_deliveries` gives it."),
+            McpToolResult::Inbox(InboxAsk::Get),
+        ),
+        McpTool::new(
+            "webhooks_send_event",
+            "Send an event of the file to the application now, signed as the provider signs it, \
+             and again until the application takes it.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "event": { "type": "string", "description": "The event's id in the file." }
+                },
+                "required": ["event"]
+            }),
+            McpToolResult::Inbox(InboxAsk::Send),
+        ),
+        McpTool::new(
+            "webhooks_replay_delivery",
+            "Send a sending again as it was recorded: the same bytes under the same signature, \
+             so the application sees a delivery it has had already.",
+            sending("The sending's number, as `webhooks_list_deliveries` gives it."),
+            McpToolResult::Inbox(InboxAsk::Replay),
+        ),
+    ]
+}
+
+/// What a tool of the inbox answers, and whether it is an error.
+pub(crate) async fn ask_inbox(
+    provider: Option<&Arc<Provider>>,
+    ask: InboxAsk,
+    args: Option<&Value>,
+) -> (String, bool) {
+    let Some(provider) = provider else {
+        return (
+            "the mock is not playing a webhook provider: start it with `serve --webhooks FILE`"
+                .to_string(),
+            true,
+        );
+    };
+    let argument =
+        |name: &str| args.and_then(|args| args.get(name)).filter(|value| !value.is_null()).cloned();
+    let named = |name: &str| argument(name).and_then(|value| value.as_str().map(str::to_string));
+    let numbered = || argument("seq").and_then(|value| value.as_u64());
+    match ask {
+        InboxAsk::List => {
+            let event = named("event");
+            let shown: Vec<String> = provider
+                .deliveries()
+                .await
+                .iter()
+                .filter(|delivery| event.as_deref().is_none_or(|event| delivery.event == event))
+                .map(|delivery| {
+                    format!(
+                        "{}  {}  attempt {}  {}{}  fired by {}  at {}\n",
+                        delivery.seq,
+                        delivery.event,
+                        delivery.attempt,
+                        said(delivery.outcome),
+                        delivery.status.map_or_else(String::new, |status| format!(" {status}")),
+                        delivery.fired_by,
+                        delivery.at
+                    )
+                })
+                .collect();
+            if shown.is_empty() {
+                ("nothing has been sent yet".to_string(), false)
+            } else {
+                (shown.concat(), false)
+            }
+        }
+        InboxAsk::Get => {
+            let Some(seq) = numbered() else {
+                return ("give the sending's number as `seq`".to_string(), true);
+            };
+            match provider.sending(seq).await {
+                Some(delivery) => {
+                    (serde_json::to_string_pretty(&delivery).unwrap_or_default(), false)
+                }
+                None => (format!("no sending has the number {seq}"), true),
+            }
+        }
+        InboxAsk::Send => {
+            let Some(id) = named("event") else {
+                return ("give the event's id as `event`".to_string(), true);
+            };
+            match provider.webhooks().event(&id) {
+                Some(event) => {
+                    provider.send(event.clone(), "send", None);
+                    (format!("sent `{id}` now"), false)
+                }
+                None => (format!("no event has the id `{id}`"), true),
+            }
+        }
+        InboxAsk::Replay => match provider.replay(numbered()).await {
+            Ok(seq) => (format!("sent sending {seq} again as it was recorded"), false),
+            Err(why) => (why, true),
+        },
+    }
+}
+
+/// What became of a sending, as the inbox names it.
+fn said(answer: Answer) -> &'static str {
+    match answer {
+        Answer::Taken => "taken",
+        Answer::Refused => "refused",
+        Answer::Unreachable => "unreachable",
+    }
+}
+
 /// Tell the provider of every request the mock answers, once it has answered
 /// it. The request itself is not read: the answer goes back as it was.
 pub async fn watch(provider: Arc<Provider>, request: Request, next: Next) -> Response {
@@ -295,7 +475,7 @@ pub async fn watch(provider: Arc<Provider>, request: Request, next: Next) -> Res
 ///
 /// - `GET /events`: the events of the file.
 /// - `POST /events/{id}/send`: send an event now.
-/// - `GET /deliveries`: every sending, the newest last.
+/// - `GET /deliveries`: every sending, the earliest first.
 /// - `GET /deliveries/{seq}`: one sending.
 /// - `POST /deliveries/{seq}/replay`: send a sending again as it was recorded.
 pub fn router(provider: Arc<Provider>) -> Router {
@@ -316,7 +496,7 @@ async fn send_event(
     State(provider): State<Arc<Provider>>,
     AxumPath(id): AxumPath<String>,
 ) -> impl IntoResponse {
-    match provider.webhooks.event(&id) {
+    match provider.webhooks().event(&id) {
         Some(event) => {
             provider.send(event.clone(), "send", None);
             (StatusCode::ACCEPTED, Json(json!({ "event": id, "sent": "now" })))
@@ -336,7 +516,7 @@ async fn one_delivery(
     State(provider): State<Arc<Provider>>,
     AxumPath(seq): AxumPath<u64>,
 ) -> impl IntoResponse {
-    match provider.deliveries().await.into_iter().find(|delivery| delivery.seq == seq) {
+    match provider.sending(seq).await {
         Some(delivery) => Json(delivery).into_response(),
         None => (
             StatusCode::NOT_FOUND,
@@ -350,32 +530,17 @@ async fn replay(
     State(provider): State<Arc<Provider>>,
     AxumPath(seq): AxumPath<u64>,
 ) -> impl IntoResponse {
-    let Some(delivery) =
-        provider.deliveries().await.into_iter().find(|delivery| delivery.seq == seq)
-    else {
-        return (
-            StatusCode::NOT_FOUND,
-            Json(json!({ "error": format!("no sending has the number {seq}") })),
-        );
-    };
-    if delivery.body_truncated {
-        return (
-            StatusCode::CONFLICT,
-            Json(
-                json!({ "error": format!("the body of sending {seq} was cut in the log; it cannot be sent again whole") }),
-            ),
-        );
+    match provider.replay(Some(seq)).await {
+        Ok(seq) => (StatusCode::ACCEPTED, Json(json!({ "replay_of": seq, "sent": "now" }))),
+        Err(error) => {
+            let status = if error.starts_with("the body of sending") {
+                StatusCode::CONFLICT
+            } else {
+                StatusCode::NOT_FOUND
+            };
+            (status, Json(json!({ "error": error })))
+        }
     }
-    let Some(event) = provider.webhooks.event(&delivery.event).cloned() else {
-        return (
-            StatusCode::NOT_FOUND,
-            Json(
-                json!({ "error": format!("the file has no event `{}` any more", delivery.event) }),
-            ),
-        );
-    };
-    provider.send(event, "replay", Some(delivery));
-    (StatusCode::ACCEPTED, Json(json!({ "replay_of": seq, "sent": "now" })))
 }
 
 #[cfg(test)]
@@ -774,5 +939,145 @@ mod tests {
         let written = read_deliveries(&text, "deliveries.jsonl").unwrap();
         assert_eq!(written.iter().map(|delivery| delivery.seq).collect::<Vec<_>>(), [1, 2]);
         assert!(!text.contains("whsec_demo"));
+    }
+    /// A JSON-RPC request to the mock's MCP server, as the handshake era
+    /// sends one.
+    fn rpc(id: u64, method: &str, params: Value) -> Request {
+        let body =
+            format!(r#"{{"jsonrpc":"2.0","id":{id},"method":"{method}","params":{}}}"#, params);
+        Request::builder()
+            .method("POST")
+            .uri("/mcp")
+            .header("content-type", "application/json")
+            .header("accept", "application/json, text/event-stream")
+            .body(Body::from(body))
+            .unwrap()
+    }
+
+    /// What a tool of the mock's MCP server answers: its text, and whether
+    /// it is an error.
+    async fn the_tool(server: &Router, id: u64, name: &str, arguments: Value) -> (String, bool) {
+        let answer = server
+            .clone()
+            .oneshot(rpc(id, "tools/call", json!({ "name": name, "arguments": arguments })))
+            .await
+            .unwrap();
+        assert_eq!(answer.status(), StatusCode::OK);
+        let text = to_bytes(answer.into_body(), usize::MAX).await.unwrap();
+        let answer: Value = serde_json::from_slice(&text).unwrap();
+        (
+            answer["result"]["content"][0]["text"].as_str().unwrap_or_default().to_string(),
+            answer["result"]["isError"].as_bool().unwrap_or(false),
+        )
+    }
+
+    #[tokio::test]
+    async fn the_inbox_is_a_set_of_tools_of_the_mcp_server() {
+        let (to, application, served) = an_application(vec![200, 200]).await;
+        let webhooks = webhooks(
+            &to,
+            json!([{ "id": "payment-succeeded", "body": payment_succeeded()["body"].clone(), "on": { "after": "1h" } }]),
+        );
+        let provider = Provider::start(webhooks, None).await.unwrap();
+
+        let mut config = crate::mcp_mock::McpMockConfig::default();
+        config.tools = mcp_tools();
+        let bare = crate::mcp_mock::router(config.clone());
+        config.inbox = Some(provider.clone());
+        let server = crate::mcp_mock::router(config);
+
+        // A server that plays no provider says so.
+        assert_eq!(
+            the_tool(&bare, 1, "webhooks_list_deliveries", json!({})).await,
+            (
+                "the mock is not playing a webhook provider: start it with `serve --webhooks FILE`"
+                    .to_string(),
+                true
+            )
+        );
+
+        let listed = server.clone().oneshot(rpc(2, "tools/list", json!({}))).await.unwrap();
+        let listed = to_bytes(listed.into_body(), usize::MAX).await.unwrap();
+        let listed: Value = serde_json::from_slice(&listed).unwrap();
+        let names: Vec<&str> = listed["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|tool| tool["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            names,
+            [
+                "webhooks_list_deliveries",
+                "webhooks_get_delivery",
+                "webhooks_send_event",
+                "webhooks_replay_delivery"
+            ]
+        );
+
+        assert_eq!(
+            the_tool(&server, 3, "webhooks_list_deliveries", json!({})).await,
+            ("nothing has been sent yet".to_string(), false)
+        );
+        assert!(
+            the_tool(&server, 4, "webhooks_send_event", json!({ "event": "no-such" }))
+                .await
+                .1
+        );
+        assert_eq!(
+            the_tool(&server, 5, "webhooks_send_event", json!({ "event": "payment-succeeded" }))
+                .await,
+            ("sent `payment-succeeded` now".to_string(), false)
+        );
+        let first = arrived(&provider, 1).await.remove(0);
+        assert_eq!(
+            the_tool(&server, 6, "webhooks_list_deliveries", json!({ "event": "payout-paid" }))
+                .await
+                .0,
+            "nothing has been sent yet"
+        );
+        assert_eq!(
+            the_tool(&server, 7, "webhooks_list_deliveries", json!({})).await,
+            (
+                format!(
+                    "1  payment-succeeded  attempt 1  taken 200  fired by send  at {}\n",
+                    first.at
+                ),
+                false
+            )
+        );
+        let (text, is_error) =
+            the_tool(&server, 8, "webhooks_get_delivery", json!({ "seq": 1 })).await;
+        assert!(!is_error);
+        assert_eq!(serde_json::from_str::<Value>(&text).unwrap()["event"], "payment-succeeded");
+        assert_eq!(
+            the_tool(&server, 9, "webhooks_get_delivery", json!({ "seq": 9 })).await,
+            ("no sending has the number 9".to_string(), true)
+        );
+        assert_eq!(
+            the_tool(&server, 10, "webhooks_replay_delivery", json!({ "seq": 1 })).await,
+            ("sent sending 1 again as it was recorded".to_string(), false)
+        );
+        arrived(&provider, 2).await;
+        served.abort();
+        let got = application.taken();
+        assert_eq!(got.len(), 2);
+        assert_eq!((lower(&got[0].0), &got[0].1), (lower(&got[1].0), &got[1].1));
+
+        // A catalog says a tool answers from the inbox too.
+        let catalog = crate::mcp_mock::McpMockConfig::from_json(
+            r#"{"kind":"mockforge-mcp-catalog","schema_version":1,"server":{"name":"s","version":"1"},
+                "tools":[{"name":"inbox","inputSchema":{"type":"object"},"result":{"inbox":"list"}}]}"#,
+            "catalog.json",
+        )
+        .unwrap();
+        assert!(matches!(catalog.tools[0].result, McpToolResult::Inbox(InboxAsk::List)));
+        let refused = crate::mcp_mock::McpMockConfig::from_json(
+            r#"{"kind":"mockforge-mcp-catalog","schema_version":1,"server":{"name":"s","version":"1"},
+                "tools":[{"name":"inbox","inputSchema":{"type":"object"},"result":{"inbox":"soon"}}]}"#,
+            "catalog.json",
+        )
+        .unwrap_err();
+        assert!(refused.to_string().contains("`result.inbox` is not one of"), "{refused}");
     }
 }

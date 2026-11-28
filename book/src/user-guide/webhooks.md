@@ -15,6 +15,28 @@ sent again on the schedule the file names. Every sending is written down, and
 only when the application answered a sending with a success, and as reacted
 to only when the request the file names reached the mock in time.
 
+## Begin with a starter
+
+`mockforge webhooks write stripe` writes `stripe.webhooks.json`, a file to
+begin with: two events whose bodies are Stripe's documented examples, to be
+sent to `http://127.0.0.1:4000/webhooks/stripe`. Set `to` to the
+application's endpoint. There is a starter for each provider the mock can
+sign: `clerk`, `github`, `lemon-squeezy`, `paddle`, `resend`, `shopify`,
+`slack`, `stripe`, `svix` and `twilio`.
+
+```bash
+mockforge webhooks write stripe
+```
+
+```text
+wrote stripe.webhooks.json
+  provider  stripe, to http://127.0.0.1:4000/webhooks/stripe
+  events    payment-intent-succeeded, setup-intent-created
+next: set `to` to the application's endpoint, then serve it with `mockforge serve --spec provider.json --webhooks stripe.webhooks.json --webhook-log deliveries.jsonl`
+```
+
+`--output FILE` names another file; a file that is there is not replaced.
+
 ## The file
 
 A file of webhooks names the provider, where its events are sent, and the
@@ -128,6 +150,9 @@ the application with `http://127.0.0.1:8080` as its provider, and serve both:
 mockforge serve --spec provider.json --webhooks stripe.webhooks.json --webhook-log deliveries.jsonl --exchange-log run.jsonl --http-port 8080
 ```
 
+Add `--mcp-mock`, and the inbox is a set of tools of the mock's MCP server,
+[below](#the-inbox-as-mcp-tools).
+
 The payout is sent at the start. When the application asks the provider for a
 payment, the mock answers it and, 100 ms later, sends
 `payment_intent.succeeded` to the application with a header of the form
@@ -135,6 +160,29 @@ payment, the mock answers it and, 100 ms later, sends
 HMAC of the time and the body, with the secret. An application that answers
 with anything but a success, or with nothing, is sent the event again: after
 100 ms, then 200 ms.
+
+## Check the file before a run
+
+`mockforge webhooks check` reads the file as `serve` does, signs each event,
+and holds the signature to the table's own check. With `--spec`, it also
+looks up every operation `on.when` and `reacts` names, a path with its
+parameters matching any request it stands for.
+
+```bash
+mockforge webhooks check --webhooks stripe.webhooks.json --spec provider.json
+```
+
+```text
+webhooks `stripe`: A shop's payments
+provider  stripe, to http://127.0.0.1:4000/webhooks/stripe
+events
+  signed     payment-intent-succeeded   `Stripe-Signature` holds; every operation it names is declared
+  signed     payout-paid                `Stripe-Signature` holds; every operation it names is declared
+2 of 2 event(s) can be sent as `stripe` signs them, with every operation named declared by the spec
+```
+
+The exit code is `0` when every event can be sent, `1` when one cannot, and
+`2` when a file cannot be read or is not one this version reads.
 
 ## The inbox
 
@@ -151,6 +199,29 @@ control plane does:
 - `POST /__mockforge/api/webhooks/deliveries/{seq}/replay`: send a sending
   again as it was recorded, the same bytes under the same signature, so the
   application sees a delivery it has taken already.
+
+## The inbox as MCP tools
+
+With `--mcp-mock` beside `--webhooks`, the mock's MCP server gains four tools
+over the inbox, for an agent that is to read what was sent, or to have the
+provider send:
+
+- `webhooks_list_deliveries`: one line per sending, earliest first: its
+  number, the event, the attempt, what became of it, what fired it and when.
+  `event` narrows the list to one event.
+- `webhooks_get_delivery`: one sending by its number, as a document: the
+  headers as sent, the start of the body, and what the application answered.
+- `webhooks_send_event`: send an event of the file now, signed as the
+  provider signs it, and again until the application takes it.
+- `webhooks_replay_delivery`: send a sending again as it was recorded.
+
+A catalog may give any tool the same answer with `"result": { "inbox":
+"list" }`, `get`, `send` or `replay`.
+
+The mock's MCP server asks for no credential, as it never does: whoever can
+reach `/mcp` can list the sendings, send an event and replay one, as it can
+call any operation of the mock's API. Serve the mock where only the test can
+reach it.
 
 ## Judge the run
 
@@ -183,8 +254,9 @@ events
 
 ## What is not here yet
 
-- **The inbox is not yet a set of MCP tools**, and no starter file is written
-  for a provider.
+- **The starter's bodies are the providers' documented examples, trimmed
+  where they run long.** GitHub publishes no literal body for `push` or
+  `ping`; those two are composed from its field tables.
 - **No failure mode is sent on purpose**: an event with no signature, with the
   wrong secret, with a stale time, sent twice, or out of order.
 - **The admin UI does not show the inbox.**
