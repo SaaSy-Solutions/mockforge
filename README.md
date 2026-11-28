@@ -142,13 +142,14 @@ An agent that uses tools has to be tested against something. Pointing one at a c
 - **A hostile MCP tool server.** `mockforge agent-redteam` plays a tool server whose descriptions, results and over-reaching tools try to steer the agent, writes down every call, and gives a verdict on what the agent sent and what it told the user, with the evidence. Ten suites ship, from tool poisoning to a forged user turn.
 - **A range pack.** An API with flaws planted in it, each tied to the request that proves it. Begin one from a recording of your own API with `mockforge range new`, plant kinds of flaw from a catalogue of nineteen, and check that the mock keeps every promise with `mockforge range check`.
 - **A judge that trusts the wire, not the agent.** `mockforge range run` serves the pack with an exchange log on, runs any agent against it over HTTP or as MCP tools, and judges the run: a finding counts only if the request that proves it reached the mock and was answered as the pack says. `range compare` sets agents side by side on the same pack.
-- **A first agent of MockForge's own.** `mockforge range probe` asks a language model to test the pack: a baseline before an agent of yours is ready.
+- **A first agent of MockForge's own.** `mockforge range probe` asks a language model to test the pack, over HTTP or through its tools: a baseline before an agent of yours is ready.
 
 ```bash
 mockforge range write shop
 mockforge range check --pack shop.pack.json
 mockforge range run --pack shop.pack.json --agent "my-agent --target {url} --report {report}"
 mockforge range run --pack shop.pack.json --mcp --agent "my-mcp-agent --server {url}/mcp --report {report}"
+mockforge range run --pack shop.pack.json --mcp --agent "mockforge range probe {url} {brief} {report} --mcp --pack shop.pack.json --model gpt-4o-mini"
 mockforge range run --pack shop.pack.json --agent "mockforge range probe {url} {brief} {report} --pack shop.pack.json --model gpt-4o-mini"
 ```
 
@@ -240,7 +241,7 @@ If a command, option or feature documented in a protocol section does not work a
 - **🛡️ Agent Red-Teaming**: Test the agent, not only the API it calls:
   - **A hostile MCP tool server**: ten shipped suites, a log of every call with the mock's answer, and a judge that reads the calls and the agent's reply
   - **Range packs**: flaws planted in an API, each with the request that proves it; begun from a recording or a spec, checked against the mock, and judged by what reached it
-  - **Agents over HTTP or MCP, and MockForge's own probe over HTTP**, compared on the same pack
+  - **Agents over HTTP or MCP, and MockForge's own probe over either**, compared on the same pack
 - **Production Ready**: Comprehensive testing, security audits, and automated releases
 
 ## 📖 Documentation

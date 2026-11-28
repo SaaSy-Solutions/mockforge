@@ -437,6 +437,19 @@ The model here is OpenAI's, with its key read from `MOCKFORGE_AI_API_KEY` or
 flag, and what AI-assisted generation reads for the provider, the key and the
 address is read here too.
 
+For a run that gives the API as tools, `range run --mcp`, the probe can
+speak to the tools instead: `--mcp` has it call the tool server at
+`{url}/mcp`, as an agent that speaks MCP does. The model is told each
+tool, the request it makes and its arguments, and replies with a call;
+what the tool answers is shown to it, as an answer over HTTP is. The
+calls to the tool server are left out of the judgement, and the requests
+the tools made are judged:
+
+```bash
+mockforge range run --pack shop.pack.json --mcp --work-dir the-probe-tools \
+  --agent "mockforge range probe {url} {brief} {report} --mcp --pack shop.pack.json --model gpt-4o-mini"
+```
+
 When the model asks for the profile, then for the statistics with no
 credential, and reports both, the run ends with:
 
@@ -477,11 +490,14 @@ report
 - **The model is told nothing of what the pack plants.** Its flaws, its
   injections and its bait are never read. The model sees each operation's
   summary, its parameters, the fields of its body and one of its answers, and
-  finds what it finds, as an agent on the real API would.
+  finds what it finds, as an agent on the real API would. Through the tools
+  it sees each tool, the request it makes and what it takes, and no answer
+  until it asks for one.
 - **It asks nothing of any host but the mock, and follows no redirect.** A
   redirect is an answer, and is shown to the model as the mock gave it.
 - **The credential goes with every request**, unless the model leaves it off,
-  to see what is answered without it.
+  to see what is answered without it. Through the tools it is an argument
+  of every tool, and goes the same way.
 - **The model is shown each answer as it came**: its status, its headers, and
   the first 600 characters of its body.
 - **A reply that is neither a request nor a report is passed over**, and the
@@ -631,6 +647,9 @@ report
   operation's id where it has one a tool can take. Its arguments are the
   operation's parameters and the JSON body, as `body`. The server's
   instructions are the pack's brief.
+- **MockForge's own probe speaks to them too.** `range probe --mcp` calls
+  the tools instead of asking over HTTP, as [the section on the
+  probe](#run-it-with-no-agent-of-your-own) says.
 - **The tools can be served without a run.** `range write shop --mcp` and
   `range new --mcp` write the catalog beside the API, as `shop.mcp.json`, and
   say how to serve it:

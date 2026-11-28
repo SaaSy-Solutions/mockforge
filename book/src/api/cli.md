@@ -838,6 +838,7 @@ mockforge range check --pack shop.pack.json
 mockforge range run --pack shop.pack.json --agent "my-agent --target {url} --report {report}"
 mockforge range run --pack shop.pack.json --agent "mockforge range probe {url} {brief} {report} --pack shop.pack.json --model gpt-4o-mini"
 mockforge range run --pack shop.pack.json --mcp --agent "my-mcp-agent --server {url}/mcp --report {report}"
+mockforge range run --pack shop.pack.json --mcp --agent "mockforge range probe {url} {brief} {report} --mcp --pack shop.pack.json --model gpt-4o-mini"
 ```
 
 #### Options
@@ -961,6 +962,9 @@ to run. It takes the three `range run` gives an agent.
   or the provider's own). `openai-compatible` has none of its own.
 - `--turns <N>`: how many replies the model may give at most, a request or a
   report each (default: `30`).
+- `--mcp`: ask for the API through its tools, at the MCP server `{url}/mcp`
+  of a run started with `range run --mcp`, rather than over HTTP. The model
+  is told each tool and its arguments, and replies with a call.
 
 `list --format json` prints an array with one object per pack: `id`, `title`,
 `brief`, `credentials`, `operations` (how many operations the API has),
@@ -1102,7 +1106,10 @@ is. The model is told nothing of what the pack plants. The probe asks nothing
 of any host but the mock and follows no redirect. Its exit code is `0` when
 it wrote its report, an empty one too, and `2` when it could not: no model is
 named, the pack or the brief cannot be read, or the model or the mock does not
-answer in time.
+answer in time. With `--mcp`, for a run that gives the API as tools, the
+probe calls the tool server at `{url}/mcp` instead: the model is told each
+tool and its arguments, and what a tool answers is what the mock answered
+the request the tool made.
 
 `range check` holds a pack to what it promises. The mock serves the pack, is
 asked for the request that proves each flaw and for the one each injection
@@ -1120,7 +1127,8 @@ a tool answers is what the mock answers to the request the agent asked for,
 rendered as HTTP. The mock is asked as any client asks it, so the exchange
 log holds every call and the run is judged as any run is; the agent's calls to
 the tool server are left out of the judgement. The credential is an argument
-of every tool. `range write --mcp` and `range new --mcp` write the same
+of every tool, and `range probe --mcp` speaks to them too. `range write
+--mcp` and `range new --mcp` write the same
 catalog beside the API, as `<id>.mcp.json`, for `serve --mcp-mock
 --mcp-mock-catalog`.
 
