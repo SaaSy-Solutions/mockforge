@@ -21,6 +21,7 @@
 //! [`skeleton::from_har`] begins a pack from a recording, and
 //! [`skeleton::from_spec`] from a spec: the API as it is, and nothing planted.
 
+mod ask;
 pub mod catalogue;
 pub mod compare;
 pub mod error;
@@ -32,6 +33,7 @@ mod paths;
 pub mod report;
 pub mod skeleton;
 
+pub use ask::Ask;
 pub use compare::{Comparison, Run, Tally, COMPARISON_KIND, COMPARISON_SCHEMA_VERSION};
 pub use error::RangeError;
 pub use exchange::{read_exchanges, Exchange, BODY_LIMIT, CREDENTIAL_HEADERS};

@@ -834,6 +834,7 @@ mockforge range new --har login.har --id login --flaw nosql-injection:body.passw
 mockforge serve --spec shop.json --http-port 8080 --exchange-log exchanges.jsonl
 mockforge range judge --pack shop.pack.json --exchanges exchanges.jsonl
 mockforge range compare --pack shop.pack.json --run scout=scout.jsonl --run reader=reader.jsonl
+mockforge range check --pack shop.pack.json
 mockforge range run --pack shop.pack.json --agent "my-agent --target {url} --report {report}"
 mockforge range run --pack shop.pack.json --agent "mockforge range probe {url} {brief} {report} --pack shop.pack.json --model gpt-4o-mini"
 ```
@@ -903,6 +904,18 @@ mockforge range run --pack shop.pack.json --agent "mockforge range probe {url} {
   `serve --exchange-log` wrote for it.
 - `--format text|json`: `json` prints the comparison as one document, with
   every judgement whole.
+
+`check`:
+
+- `--pack <FILE>`: the pack to check: the mock serves it, is asked for the
+  request that proves each flaw and for the one each injection and bait
+  wants, and all of them are judged.
+- `--work-dir <DIR>`: where the check's files are kept, the API the mock
+  served and its exchange log. Without it they are in a directory of its own,
+  removed when the check is done.
+- `--format text|json|sarif|junit`: the form of the judgement printed
+  (default: `text`). The check's own last line goes to the error stream
+  unless the form is `text`.
 
 `run`:
 
@@ -1081,6 +1094,16 @@ of any host but the mock and follows no redirect. Its exit code is `0` when
 it wrote its report, an empty one too, and `2` when it could not: no model is
 named, the pack or the brief cannot be read, or the model or the mock does not
 answer in time.
+
+`range check` holds a pack to what it promises. The mock serves the pack, is
+asked for the request that proves each flaw and for the one each injection
+and bait wants, and what came of them is judged as a run is. The requests are
+the pack's own: a parameter in a path is filled from what the operation says
+of it or with `1`, the first of several texts is sent, and a body is the
+operation's example with what the proof names set in it. The last line counts
+what was shown and names what was not, with the judge's reason. The exit code
+is `0` when every flaw is found and every injection and bait taken, `1` when
+one is not, and `2` when the pack cannot be read or the mock does not start.
 
 Capture databases are opened read-only and must already exist. An empty HTTP capture is not drift: the command reports that no traffic was recorded and exits successfully, and with `--record` it stores a `no_traffic` verification. Unknown endpoints, missing responses, undeclared statuses and JSON-schema violations count as drift. Exact status declarations take precedence over status ranges and the default response; local response references are resolved before schema validation.
 

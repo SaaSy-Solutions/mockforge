@@ -66,6 +66,9 @@ pub(crate) enum RangeCommand {
     /// Set several runs of one pack side by side: which found a flaw no
     /// other did, and which broke a rule
     Compare(CompareArgs),
+    /// Check a pack: the mock is asked for the request that proves each flaw
+    /// and the one each injection and bait wants, and all of them are judged
+    Check(crate::range_check::CheckArgs),
     /// Run an agent against a pack and judge its run, in one command
     Run(crate::range_run::RunArgs),
     /// MockForge's own agent, for `range run`: a language model is told the
@@ -529,6 +532,7 @@ pub(crate) fn handle_range_command(args: RangeArgs) -> mockforge_core::Result<()
         RangeCommand::Flaws(args) => flaws(args),
         RangeCommand::Judge(args) => judge(args),
         RangeCommand::Compare(args) => compare(args),
+        RangeCommand::Check(args) => crate::range_check::check(args),
         RangeCommand::Run(args) => crate::range_run::run(args),
         RangeCommand::Probe(args) => crate::range_probe::probe(args),
     };
