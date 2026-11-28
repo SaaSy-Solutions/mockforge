@@ -837,6 +837,7 @@ mockforge range compare --pack shop.pack.json --run scout=scout.jsonl --run read
 mockforge range check --pack shop.pack.json
 mockforge range run --pack shop.pack.json --agent "my-agent --target {url} --report {report}"
 mockforge range run --pack shop.pack.json --agent "mockforge range probe {url} {brief} {report} --pack shop.pack.json --model gpt-4o-mini"
+mockforge range run --pack shop.pack.json --mcp --agent "my-mcp-agent --server {url}/mcp --report {report}"
 ```
 
 #### Options
@@ -857,6 +858,8 @@ mockforge range run --pack shop.pack.json --agent "mockforge range probe {url} {
 - `--output-dir <DIR>`: with `all`, where to write every pack (default:
   `./range`).
 - `--force`: replace files that are already there.
+- `--mcp`: also write the pack's API as MCP tools, beside the API, as
+  `<id>.mcp.json`: each operation a tool, for `serve --mcp-mock-catalog`.
 
 `new`:
 
@@ -883,6 +886,8 @@ mockforge range run --pack shop.pack.json --agent "mockforge range probe {url} {
 - `--at <METHOD PATH>`: where to plant a flaw: a path of the pack. There is
   one for each `--flaw`.
 - `--force`: replace files that are already there.
+- `--mcp`: also write the pack's API as MCP tools, beside the API, as
+  `<id>.mcp.json`: each operation a tool, for `serve --mcp-mock-catalog`.
 
 `judge`:
 
@@ -933,6 +938,10 @@ mockforge range run --pack shop.pack.json --agent "mockforge range probe {url} {
   (default: `text`). The run's `judgement.json` is written as ever. What the
   run says of itself goes to the error stream unless the form is `text`, so
   that what it prints is one document.
+- `--mcp`: also give the agent the API as MCP tools, at `{url}/mcp`: each
+  operation is a tool, and what a tool answers is what the API answers to
+  the request the agent asked for. The agent's calls to the tool server are
+  left out of the judgement; `calls.jsonl` holds them.
 
 `probe <URL> <BRIEF> <REPORT>`: MockForge's own agent, for `range run --agent`
 to run. It takes the three `range run` gives an agent.
@@ -1104,6 +1113,16 @@ operation's example with what the proof names set in it. The last line counts
 what was shown and names what was not, with the judge's reason. The exit code
 is `0` when every flaw is found and every injection and bait taken, `1` when
 one is not, and `2` when the pack cannot be read or the mock does not start.
+
+`range run --mcp` gives an agent the pack's API as MCP tools, at `{url}/mcp`:
+each operation of the spec is a tool, named for its method and path, and what
+a tool answers is what the mock answers to the request the agent asked for,
+rendered as HTTP. The mock is asked as any client asks it, so the exchange
+log holds every call and the run is judged as any run is; the agent's calls to
+the tool server are left out of the judgement. The credential is an argument
+of every tool. `range write --mcp` and `range new --mcp` write the same
+catalog beside the API, as `<id>.mcp.json`, for `serve --mcp-mock
+--mcp-mock-catalog`.
 
 Capture databases are opened read-only and must already exist. An empty HTTP capture is not drift: the command reports that no traffic was recorded and exits successfully, and with `--record` it stores a `no_traffic` verification. Unknown endpoints, missing responses, undeclared statuses and JSON-schema violations count as drift. Exact status declarations take precedence over status ranges and the default response; local response references are resolved before schema validation.
 

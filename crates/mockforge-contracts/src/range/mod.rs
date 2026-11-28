@@ -20,6 +20,8 @@
 //! one pack side by side, and says which run found a flaw no other did.
 //! [`skeleton::from_har`] begins a pack from a recording, and
 //! [`skeleton::from_spec`] from a spec: the API as it is, and nothing planted.
+//! [`Pack::mcp_catalog`] gives the API as MCP tools, for an agent that speaks
+//! MCP.
 
 mod ask;
 pub mod catalogue;
@@ -28,6 +30,7 @@ pub mod error;
 pub mod exchange;
 pub mod formats;
 pub mod judge;
+mod mcp;
 pub mod pack;
 mod paths;
 pub mod report;

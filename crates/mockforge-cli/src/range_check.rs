@@ -76,7 +76,7 @@ pub(crate) fn check(args: CheckArgs) -> Result<i32, String> {
     };
     note(format!("pack `{}`, checked in {named}", pack.id));
 
-    let mock = Mock::start(&api, &log, &directory)?;
+    let mock = Mock::start(&api, &log, &directory, &[])?;
     let (served, asks, port) = (pack.clone(), pack.asks(), mock.port);
     // On a thread of its own with a runtime of its own: the range's commands
     // are plain functions, and this one waits on the network.

@@ -259,6 +259,7 @@ fn catalog(object: &Map<String, Value>, path: &str) -> Result<McpMockConfig, Mcp
         resources: distinct(resources, path, "resources", "uri", |resource| &resource.uri)?,
         prompts: distinct(prompts, path, "prompts", "name", |prompt| &prompt.name)?,
         record: None,
+        api: Default::default(),
     })
 }
 
@@ -340,7 +341,12 @@ impl From<CatalogTool> for ToolContract {
 ///   does not;
 /// * the same with `equals`, when the tool acts on one value of the argument
 ///   only: `text` when the call sends exactly that value, and `missing` for
-///   every other value, and for none.
+///   every other value, and for none;
+/// * `{ "call": "GET /orders/{id}", "query": ["status"], "headers":
+///   ["authorization"], "body": "payload" }`, an operation of the mock's own
+///   API, asked for through the mock as a client asks it: what the API
+///   answers, rendered as HTTP. The three lists name the arguments sent as
+///   query parameters, as request headers and as the JSON body.
 ///
 /// A tool without a `result` answers that the catalog gives it none.
 fn answer(
@@ -359,13 +365,79 @@ fn answer(
             if let Some(key) = fields.keys().find(|key| {
                 !matches!(
                     key.as_str(),
-                    "text" | "isError" | "reflect" | "requires" | "equals" | "missing"
+                    "text"
+                        | "isError"
+                        | "reflect"
+                        | "requires"
+                        | "equals"
+                        | "missing"
+                        | "call"
+                        | "query"
+                        | "headers"
+                        | "body"
                 )
             }) {
                 return Err(wrong(&format!(
                     "`result` has no field `{key}`; it has `text`, with `isError`, or with \
-                     `requires`, `equals` and `missing`, or it has `reflect`"
+                     `requires`, `equals` and `missing`, or it has `reflect`, or `call` with \
+                     `query`, `headers` and `body`"
                 )));
+            }
+            if let Some(call) = fields.get("call") {
+                if let Some(other) = fields
+                    .keys()
+                    .find(|key| !matches!(key.as_str(), "call" | "query" | "headers" | "body"))
+                {
+                    return Err(wrong(&format!(
+                        "`result` has `call` and `{other}`; a tool is an operation of the \
+                         mock's API, or it answers in one of the other ways"
+                    )));
+                }
+                let named = |key: &str| -> Result<Vec<String>, McpCatalogError> {
+                    match fields.get(key) {
+                        None | Some(Value::Null) => Ok(Vec::new()),
+                        Some(Value::Array(names)) => names
+                            .iter()
+                            .map(|name| match name {
+                                Value::String(name) if !name.trim().is_empty() => Ok(name.clone()),
+                                _ => Err(wrong(&format!(
+                                    "`result.{key}` names an argument that is not a name"
+                                ))),
+                            })
+                            .collect(),
+                        Some(_) => {
+                            Err(wrong(&format!("`result.{key}` is not a list of argument names")))
+                        }
+                    }
+                };
+                let (method, of) = match call.as_str().and_then(|text| text.trim().split_once(' '))
+                {
+                    Some((method, of)) if !method.is_empty() && of.starts_with('/') => (method, of),
+                    _ => {
+                        return Err(wrong(
+                            "`result.call` is not `METHOD /path`, as `GET /orders/{id}`",
+                        ));
+                    }
+                };
+                let body = match fields.get("body") {
+                    None | Some(Value::Null) => None,
+                    Some(Value::String(name)) if !name.trim().is_empty() => Some(name.clone()),
+                    Some(_) => {
+                        return Err(wrong("`result.body` is not the name of an argument"));
+                    }
+                };
+                return Ok(McpToolResult::call(
+                    method.to_ascii_uppercase(),
+                    of,
+                    named("query")?,
+                    named("headers")?,
+                    body,
+                ));
+            }
+            for only_with_call in ["query", "headers", "body"] {
+                if fields.contains_key(only_with_call) {
+                    return Err(wrong(&format!("`result` has `{only_with_call}` but no `call`")));
+                }
             }
             if let Some(requires) = fields.get("requires") {
                 if fields.contains_key("reflect") {
@@ -532,6 +604,7 @@ fn replay(contract: &Contract, path: &str) -> Result<McpMockConfig, McpCatalogEr
         resources: Vec::new(),
         prompts: Vec::new(),
         record: None,
+        api: Default::default(),
     })
 }
 
@@ -815,6 +888,21 @@ mod tests {
                 r#"{ "text": "three", "requires": "count", "equals": 3, "missing": "not three" }"#,
                 McpToolResult::requires_equal("count", json!(3), "three", "not three"),
             ),
+            // An operation of the mock's own API, with what is sent and where.
+            (
+                r#"{ "call": "get /orders/{id}", "query": ["status"], "headers": ["authorization"], "body": "payload" }"#,
+                McpToolResult::call(
+                    "GET",
+                    "/orders/{id}",
+                    vec!["status".to_string()],
+                    vec!["authorization".to_string()],
+                    Some("payload".to_string()),
+                ),
+            ),
+            (
+                r#"{ "call": "POST /pay", "query": null }"#,
+                McpToolResult::call("POST", "/pay", Vec::new(), Vec::new(), None),
+            ),
         ] {
             assert_eq!(load(&with(result)).unwrap().tools[0].result, expected, "{result}");
         }
@@ -824,9 +912,34 @@ mod tests {
             (
                 r#"{ "txt": "t" }"#,
                 "tools[0]: `result` has no field `txt`; it has `text`, with `isError`, or with \
-                 `requires`, `equals` and `missing`, or it has `reflect`",
+                 `requires`, `equals` and `missing`, or it has `reflect`, or `call` with \
+                 `query`, `headers` and `body`",
             ),
             (r#"{}"#, "tools[0]: `result` has neither `text` nor `reflect`"),
+            (
+                r#"{ "call": "/orders" }"#,
+                "tools[0]: `result.call` is not `METHOD /path`, as `GET /orders/{id}`",
+            ),
+            (
+                r#"{ "call": "GET /orders", "text": "t" }"#,
+                "tools[0]: `result` has `call` and `text`; a tool is an operation of the mock's API, or it answers in one of the other ways",
+            ),
+            (
+                r#"{ "query": ["q"] }"#,
+                "tools[0]: `result` has `query` but no `call`",
+            ),
+            (
+                r#"{ "call": "GET /x", "headers": "a" }"#,
+                "tools[0]: `result.headers` is not a list of argument names",
+            ),
+            (
+                r#"{ "call": "GET /x", "query": [7] }"#,
+                "tools[0]: `result.query` names an argument that is not a name",
+            ),
+            (
+                r#"{ "call": "GET /x", "body": 7 }"#,
+                "tools[0]: `result.body` is not the name of an argument",
+            ),
             (r#"{ "text": 7 }"#, "tools[0]: `result.text` is not text"),
             (
                 r#"{ "text": "t", "isError": "yes" }"#,

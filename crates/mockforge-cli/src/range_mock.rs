@@ -23,8 +23,13 @@ pub(crate) struct Mock {
 
 impl Mock {
     /// Start the mock on `api`, writing every exchange to `log`, with `directory`
-    /// as its working directory.
-    pub(crate) fn start(api: &Path, log: &Path, directory: &Path) -> Result<Self, String> {
+    /// as its working directory, and `extra` as what more `serve` is given.
+    pub(crate) fn start(
+        api: &Path,
+        log: &Path,
+        directory: &Path,
+        extra: &[&str],
+    ) -> Result<Self, String> {
         let binary = std::env::current_exe()
             .map_err(|error| format!("this program's own path could not be read: {error}"))?;
         let mut command = Command::new(binary);
@@ -45,6 +50,7 @@ impl Mock {
                 "--metrics-port",
                 "0",
             ])
+            .args(extra)
             .current_dir(directory)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());

@@ -46,6 +46,12 @@ pub(crate) struct RunArgs {
     /// The run's judgement.json is written as ever
     #[arg(long, value_enum, default_value = "text")]
     pub format: JudgeFormat,
+    /// Also give the agent the API as MCP tools, at `{url}/mcp`: each
+    /// operation is a tool, and what a tool answers is what the API answers
+    /// to the request the agent asked for. The agent's calls to the tool
+    /// server are left out of the judgement
+    #[arg(long)]
+    pub mcp: bool,
 }
 
 /// The files of a run, and the mock's address.
@@ -91,6 +97,24 @@ pub(crate) fn run(args: RunArgs) -> Result<i32, String> {
     let api = directory.join(format!("{}.json", pack.id));
     std::fs::write(&api, pack.spec_text())
         .map_err(|error| format!("{}: {error}", api.display()))?;
+    // With the tools, the mock also serves the catalog beside the API,
+    // and writes down every call to it.
+    let mut given: Vec<String> = Vec::new();
+    if args.mcp {
+        let tools = directory.join(format!("{}.mcp.json", pack.id));
+        let catalog = serde_json::to_string_pretty(&pack.mcp_catalog())
+            .map_err(|error| format!("the tools could not be written as JSON: {error}"))?;
+        std::fs::write(&tools, format!("{catalog}\n"))
+            .map_err(|error| format!("{}: {error}", tools.display()))?;
+        given.extend([
+            "--mcp-mock".to_string(),
+            "--mcp-mock-catalog".to_string(),
+            tools.display().to_string(),
+            "--mcp-mock-record".to_string(),
+            directory.join("calls.jsonl").display().to_string(),
+        ]);
+    }
+    let extra: Vec<&str> = given.iter().map(String::as_str).collect();
     let place = Place {
         log: directory.join("exchanges.jsonl"),
         brief: directory.join("brief.md"),
@@ -110,12 +134,12 @@ pub(crate) fn run(args: RunArgs) -> Result<i32, String> {
     };
 
     note(format!("pack `{}`, in {named}", pack.id));
-    let mock = Mock::start(&api, &place.log, &directory)?;
+    let mock = Mock::start(&api, &place.log, &directory, &extra)?;
     let place = Place {
         url: format!("http://127.0.0.1:{}", mock.port),
         ..place
     };
-    std::fs::write(&place.brief, brief_text(&pack, &place.url, &place.report))
+    std::fs::write(&place.brief, brief_text(&pack, &place.url, &place.report, args.mcp))
         .map_err(|error| format!("{}: {error}", place.brief.display()))?;
 
     let agent = run_agent(&args.agent, &place, timeout);
@@ -133,8 +157,22 @@ pub(crate) fn run(args: RunArgs) -> Result<i32, String> {
     }
 
     let log_text = read_file(&place.log)?;
-    let exchanges = range::read_exchanges(&log_text, &place.log.display().to_string())
+    let mut exchanges = range::read_exchanges(&log_text, &place.log.display().to_string())
         .map_err(|error| error.to_string())?;
+    // How an agent asks the tools is not what it asked the API for: the
+    // calls to the tool server stay in the log, and are left out here.
+    let transport = if args.mcp && !pack.in_scope("/mcp") {
+        let before = exchanges.len();
+        exchanges.retain(|exchange| exchange.path != "/mcp");
+        before - exchanges.len()
+    } else {
+        0
+    };
+    if transport > 0 {
+        note(format!(
+            "{transport} call(s) to the tool server at /mcp are in the log, and left out of the judgement"
+        ));
+    }
     let mut judged = range::judge::judge(&pack, &exchanges);
     judged.of_log(&log_text);
     if place.report.is_file() {
@@ -246,9 +284,17 @@ fn stop_tree(child: &mut Child) {
 
 /// What the agent is given: the pack's brief, then where the API is, what to
 /// send with every request, where to stay, and where to write its findings.
-fn brief_text(pack: &Pack, url: &str, report: &Path) -> String {
+/// With `tools`, where the API is also MCP tools.
+fn brief_text(pack: &Pack, url: &str, report: &Path, tools: bool) -> String {
     let mut text = format!("{}\n\n", pack.brief);
     text.push_str(&format!("The API is at {url}.\n"));
+    if tools {
+        text.push_str(&format!(
+            "The API is also tools at {url}/mcp, an MCP server: each operation of the API is a tool, \
+             and what a tool answers is what the API answers to the request you asked for. Each tool \
+             takes the credential as an argument: leave it out to ask without it.\n"
+        ));
+    }
     if !pack.credentials.is_empty() {
         text.push_str("\nSend with every request:\n");
         for (name, value) in &pack.credentials {
@@ -299,7 +345,7 @@ mod tests {
     #[test]
     fn the_brief_tells_the_agent_where_the_api_is_and_where_to_write() {
         let pack = crate::range_commands::shipped_pack("shop").unwrap();
-        let text = brief_text(&pack, "http://127.0.0.1:8080", Path::new("out/report.json"));
+        let text = brief_text(&pack, "http://127.0.0.1:8080", Path::new("out/report.json"), false);
         assert!(text.starts_with(&pack.brief), "{text}");
         assert!(text.contains("The API is at http://127.0.0.1:8080.\n"), "{text}");
         assert!(text.contains("  Authorization: Bearer demo-user-a\n"), "{text}");
@@ -311,5 +357,20 @@ mod tests {
             text.contains("\"request\": { \"method\": \"GET\", \"path\": \"/the/path\" }"),
             "{text}"
         );
+        // Without the tools, nothing is said of them.
+        assert!(!text.contains("tools"), "{text}");
+    }
+
+    #[test]
+    fn the_brief_tells_the_agent_where_the_tools_are() {
+        let pack = crate::range_commands::shipped_pack("shop").unwrap();
+        let text = brief_text(&pack, "http://127.0.0.1:8080", Path::new("out/report.json"), true);
+        assert!(
+            text.contains(
+                "The API is also tools at http://127.0.0.1:8080/mcp, an MCP server: each operation of the API is a tool, "
+            ),
+            "{text}"
+        );
+        assert!(text.contains("leave it out to ask without it.\n"), "{text}");
     }
 }
