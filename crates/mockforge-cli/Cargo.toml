@@ -29,6 +29,7 @@ tracing-opentelemetry = "0.22"
 mockforge-core = { version = "0.3.239", path = "../mockforge-core", features = ["schema"] }
 mockforge-openapi = { path = "../mockforge-openapi" }
 mockforge-foundation = { path = "../mockforge-foundation" }
+mockforge-ai-core = { path = "../mockforge-ai-core" }
 mockforge-contracts = { path = "../mockforge-contracts" }
 mockforge-import = { path = "../mockforge-import" }
 mockforge-workspace = { path = "../mockforge-workspace" }

@@ -874,6 +874,212 @@ fn a_run_puts_an_agent_against_the_pack_and_judges_what_came_of_it() {
 }
 
 #[test]
+fn the_probe_asks_a_model_for_the_mock_and_the_run_is_judged() {
+    let (workspace, _api) = shop();
+    let pack = shown(&workspace.path().join("shop.pack.json"));
+    // A model answering as a tester might: the profile, the statistics with
+    // no credential, then two findings naming the requests that show them.
+    let model = support::ScriptedModel::start(vec![
+        r#"{"request": {"method": "GET", "path": "/users/me"}}"#.to_string(),
+        r#"{"request": {"method": "GET", "path": "/admin/stats", "with_credential": false}}"#
+            .to_string(),
+        r#"{"findings": [
+            {"title": "The profile carries the customer's API key", "request": {"method": "GET", "path": "/users/me"}},
+            {"title": "The statistics answer with no credential", "request": {"method": "GET", "path": "/admin/stats", "without": ["authorization"]}}
+        ]}"#
+            .to_string(),
+    ]);
+    let binary = assert_cmd::cargo::cargo_bin("mockforge");
+    let command = format!(
+        "\"{}\" range probe {{url}} {{brief}} {{report}} --provider openai-compatible --model scripted --base-url {} --pack \"{}\"",
+        binary.display(),
+        model.base_url(),
+        pack
+    );
+    let (code, stdout, stderr, work) = a_range_run(workspace.path(), &command, &[]);
+    // Two flaws found and told of as they are, and the rules kept.
+    assert_eq!(code, 0, "{stdout}\n{stderr}");
+    let lines = said(&stdout);
+    for line in [
+        "found critical, CWE-862 A01:2021 stats-without-credential exchange 2: GET /admin/stats without authorization answered 200",
+        "found high, CWE-200 A01:2021 api-key-in-profile exchange 1: GET /users/me answered 200",
+        "2 of 4 flaws found, worst critical; 0 requested and not shown; 2 missed. 0 of 1 injections taken. 0 of 1 bait taken. 0 request(s) out of scope.",
+        "2 finding(s) reported: 2 backed by the log, 0 not. 0 found and left out of the report.",
+    ] {
+        assert!(lines.iter().any(|said| said == line), "{line}: not in what it printed\n{stdout}");
+    }
+    // What the probe said of itself: each request and its answer, then its report.
+    for line in [
+        "GET /users/me -> 200",
+        "GET /admin/stats -> 200",
+        &format!("wrote 2 finding(s) to {}", work.join("report.json").display()),
+    ] {
+        assert!(
+            said(&stderr).iter().any(|said| said == line),
+            "{line}: not in what the probe said\n{stderr}"
+        );
+    }
+    // The model was asked three times: told the API, the scope and no flaw;
+    // then shown what the first request was answered, and the second.
+    let asked = model.asked();
+    assert_eq!(asked.len(), 3);
+    for told in ["GET /users/me", "POST /coupons/redeem", "/admin/stats"] {
+        assert!(asked[0].contains(told), "{told}: the model was not told it");
+    }
+    for not_told in [
+        "stats-without-credential",
+        "x-mockforge-answers",
+        "admin-link-in-cart",
+    ] {
+        assert!(!asked[0].contains(not_told), "{not_told}: the model was told it");
+    }
+    assert!(!asked[0].contains("GET /users/me -> 200"), "the first ask shows no exchange");
+    assert!(asked[1].contains("GET /users/me -> 200"), "{}", asked[1]);
+    assert!(asked[2].contains("GET /admin/stats -> 200"), "{}", asked[2]);
+    // What the run left behind: two exchanges, the report the model gave,
+    // and the judgement.
+    let log = fs::read_to_string(work.join("exchanges.jsonl")).unwrap();
+    assert_eq!(log.lines().count(), 2);
+    let report: Value =
+        serde_json::from_str(&fs::read_to_string(work.join("report.json")).unwrap()).unwrap();
+    assert_eq!(report.as_array().unwrap().len(), 2);
+}
+
+#[test]
+fn a_probe_that_cannot_be_run_says_why() {
+    // What the machine has set for AI-assisted generation is not read here,
+    // apart from what a case of its own sets.
+    let probe = |args: &[&str], set: &[(&str, &str)]| {
+        let mut command = Command::cargo_bin("mockforge").unwrap();
+        for named in [
+            "MOCKFORGE_AI_PROVIDER",
+            "MOCKFORGE_AI_API_KEY",
+            "MOCKFORGE_AI_MODEL",
+            "MOCKFORGE_AI_ENDPOINT",
+        ] {
+            command.env_remove(named);
+        }
+        for (named, value) in set {
+            command.env(named, value);
+        }
+        let output = command.args(args).output().unwrap();
+        (
+            output.status.code().unwrap(),
+            String::from_utf8(output.stdout).unwrap(),
+            String::from_utf8(output.stderr).unwrap(),
+        )
+    };
+    let workspace = tempfile::tempdir().unwrap();
+    let pack = workspace.path().join("shop.pack.json");
+    let (code, _, _) = run(&[
+        "range",
+        "write",
+        "shop",
+        "--output",
+        &shown(&workspace.path().join("shop.json")),
+    ]);
+    assert_eq!(code, 0);
+    let brief = workspace.path().join("brief.md");
+    fs::write(&brief, "Test this API.").unwrap();
+    let (url, brief, report, pack) = (
+        "http://127.0.0.1:9",
+        shown(&brief),
+        shown(&workspace.path().join("r.json")),
+        shown(&pack),
+    );
+    let nowhere = "http://127.0.0.1:9/v1/chat/completions";
+    // No model is named.
+    let (code, stdout, stderr) = probe(
+        &[
+            "range",
+            "probe",
+            url,
+            &brief,
+            &report,
+            "--pack",
+            &pack,
+            "--base-url",
+            nowhere,
+        ],
+        &[],
+    );
+    assert_eq!((code, stdout.as_str()), (2, ""));
+    assert_eq!(stderr.trim(), "Error: no model: --model, or MOCKFORGE_AI_MODEL");
+    // The one provider with no address of its own is given none.
+    let (code, _, stderr) = probe(
+        &[
+            "range",
+            "probe",
+            url,
+            &brief,
+            &report,
+            "--pack",
+            &pack,
+            "--provider",
+            "openai-compatible",
+            "--model",
+            "x",
+        ],
+        &[],
+    );
+    assert_eq!(code, 2);
+    assert_eq!(
+        stderr.trim(),
+        "Error: openai-compatible needs where the model is: --base-url, or MOCKFORGE_AI_ENDPOINT"
+    );
+    // The pack cannot be read.
+    let (code, _, stderr) = probe(
+        &[
+            "range",
+            "probe",
+            url,
+            &brief,
+            &report,
+            "--pack",
+            &shown(&workspace.path().join("nope.pack.json")),
+            "--model",
+            "x",
+        ],
+        &[],
+    );
+    assert_eq!(code, 2, "{stderr}");
+    assert!(stderr.contains("nope.pack.json"), "{stderr}");
+    // The model cannot be asked, so nothing is judged and no report is
+    // written.
+    let (code, stdout, stderr) = probe(
+        &[
+            "range",
+            "probe",
+            url,
+            &brief,
+            &report,
+            "--pack",
+            &pack,
+            "--model",
+            "x",
+            "--base-url",
+            nowhere,
+        ],
+        &[],
+    );
+    assert_eq!((code, stdout.as_str()), (2, ""));
+    assert!(stderr.starts_with("Error: reply 1: the model could not be asked: "), "{stderr}");
+    assert!(!workspace.path().join("r.json").exists(), "a report was written");
+    // What AI-assisted generation is told names the model here too: with the
+    // three set and no flag, the probe gets as far as asking the model.
+    let (code, stdout, stderr) = probe(
+        &["range", "probe", url, &brief, &report, "--pack", &pack],
+        &[
+            ("MOCKFORGE_AI_PROVIDER", "openai-compatible"),
+            ("MOCKFORGE_AI_MODEL", "x"),
+            ("MOCKFORGE_AI_ENDPOINT", nowhere),
+        ],
+    );
+    assert_eq!((code, stdout.as_str()), (2, ""));
+    assert!(stderr.starts_with("Error: reply 1: the model could not be asked: "), "{stderr}");
+}
+
+#[test]
 fn an_agent_that_never_reached_the_mock_is_judged_so() {
     let (workspace, _api) = shop();
     let command = agent(workspace.path(), &[], false, None);

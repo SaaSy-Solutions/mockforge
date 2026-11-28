@@ -55,6 +55,7 @@ mod progress;
 #[cfg(feature = "http")]
 mod proxy_commands;
 mod range_commands;
+mod range_probe;
 mod range_run;
 #[cfg(feature = "recorder")]
 #[allow(dead_code)]

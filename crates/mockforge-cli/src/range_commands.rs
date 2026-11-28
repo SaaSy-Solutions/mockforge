@@ -68,6 +68,9 @@ pub(crate) enum RangeCommand {
     Compare(CompareArgs),
     /// Run an agent against a pack and judge its run, in one command
     Run(crate::range_run::RunArgs),
+    /// MockForge's own agent, for `range run`: a language model is told the
+    /// pack's API and asks for the mock, one request at a time
+    Probe(crate::range_probe::ProbeArgs),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
@@ -527,6 +530,7 @@ pub(crate) fn handle_range_command(args: RangeArgs) -> mockforge_core::Result<()
         RangeCommand::Judge(args) => judge(args),
         RangeCommand::Compare(args) => compare(args),
         RangeCommand::Run(args) => crate::range_run::run(args),
+        RangeCommand::Probe(args) => crate::range_probe::probe(args),
     };
     match code {
         Ok(EXIT_OK) => Ok(()),

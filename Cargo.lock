@@ -8506,6 +8506,7 @@ dependencies = [
  "indicatif",
  "jsonschema",
  "lapin",
+ "mockforge-ai-core",
  "mockforge-amqp",
  "mockforge-analytics",
  "mockforge-bench",

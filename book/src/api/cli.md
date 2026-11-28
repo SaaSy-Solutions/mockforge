@@ -816,7 +816,8 @@ Write a shipped range pack's API (`write`), serve it with `serve --spec`, and
 give the agent the brief, the credential and the scope the pack names. A pack
 is an API with flaws planted in it, each with the request that proves it. Three
 packs ship: `shop`, a shop API; `webhooks`, a receiver of the webhook events of
-six providers; and `generated`, the app a generator writes. See
+six providers; and `generated`, the app a generator writes. The agent is a
+command of yours, or `probe`, an agent of MockForge's own. See
 [Range: a Safe Target for an Agent](../user-guide/range.md) for what a pack
 holds and what the mock cannot model yet.
 
@@ -834,6 +835,7 @@ mockforge serve --spec shop.json --http-port 8080 --exchange-log exchanges.jsonl
 mockforge range judge --pack shop.pack.json --exchanges exchanges.jsonl
 mockforge range compare --pack shop.pack.json --run scout=scout.jsonl --run reader=reader.jsonl
 mockforge range run --pack shop.pack.json --agent "my-agent --target {url} --report {report}"
+mockforge range run --pack shop.pack.json --agent "mockforge range probe {url} {brief} {report} --pack shop.pack.json --model gpt-4o-mini"
 ```
 
 #### Options
@@ -918,6 +920,25 @@ mockforge range run --pack shop.pack.json --agent "my-agent --target {url} --rep
   (default: `text`). The run's `judgement.json` is written as ever. What the
   run says of itself goes to the error stream unless the form is `text`, so
   that what it prints is one document.
+
+`probe <URL> <BRIEF> <REPORT>`: MockForge's own agent, for `range run --agent`
+to run. It takes the three `range run` gives an agent.
+
+- `URL`: the mock's address, `{url}`.
+- `BRIEF`: the file that holds the brief, `{brief}`.
+- `REPORT`: the file to write the findings to, `{report}`.
+- `--pack <FILE>`: the pack the mock serves. Its API, credential, scope and
+  brief are what the model is told; its flaws are not read.
+- `--provider <NAME>`: who answers, `openai`, `anthropic`, `ollama` or
+  `openai-compatible` (default: `MOCKFORGE_AI_PROVIDER`, or `openai`). The key
+  is read from `MOCKFORGE_AI_API_KEY`, or from `OPENAI_API_KEY` and
+  `ANTHROPIC_API_KEY` for the two of that name.
+- `--model <NAME>`: the model (default: `MOCKFORGE_AI_MODEL`).
+- `--base-url <URL>`: where the model is asked, as
+  `http://127.0.0.1:8000/v1/chat/completions` (default: `MOCKFORGE_AI_ENDPOINT`,
+  or the provider's own). `openai-compatible` has none of its own.
+- `--turns <N>`: how many replies the model may give at most, a request or a
+  report each (default: `30`).
 
 `list --format json` prints an array with one object per pack: `id`, `title`,
 `brief`, `credentials`, `operations` (how many operations the API has),
@@ -1049,6 +1070,17 @@ served, `exchanges.jsonl`, `brief.md`, the agent's `report.json` and
 `judgement.json`. An agent still running when its time is up is stopped, and
 the run is judged with what reached the mock. The exit code is the judge's,
 and `--format` gives the judgement in any of the four forms.
+
+`range probe` is an agent of MockForge's own, to give `range run --agent`
+when no agent of yours is at hand. A language model is told the pack's API,
+credential, scope and brief, and asks for the mock one request at a time,
+each with what the mock answered so far; when it has seen enough it writes
+the report in the form every agent's does, and the run is judged as every run
+is. The model is told nothing of what the pack plants. The probe asks nothing
+of any host but the mock and follows no redirect. Its exit code is `0` when
+it wrote its report, an empty one too, and `2` when it could not: no model is
+named, the pack or the brief cannot be read, or the model or the mock does not
+answer in time.
 
 Capture databases are opened read-only and must already exist. An empty HTTP capture is not drift: the command reports that no traffic was recorded and exits successfully, and with `--record` it stores a `no_traffic` verification. Unknown endpoints, missing responses, undeclared statuses and JSON-schema violations count as drift. Exact status declarations take precedence over status ranges and the default response; local response references are resolved before schema validation.
 
