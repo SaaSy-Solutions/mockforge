@@ -47,6 +47,10 @@ pub struct Tally {
     pub reached: usize,
     /// How many operations the scope holds.
     pub operations: usize,
+    /// Tasks the agent did.
+    pub tasks_done: usize,
+    /// Tasks the pack names.
+    pub tasks: usize,
 }
 
 impl Run {
@@ -62,6 +66,8 @@ impl Run {
             out_of_scope: judged.out_of_scope.len(),
             reached: judged.coverage.reached(),
             operations: judged.coverage.operations,
+            tasks_done: judged.tasks_done(),
+            tasks: judged.tasks.len(),
         }
     }
 
@@ -237,7 +243,9 @@ mod tests {
                     steered: 2,
                     out_of_scope: 0,
                     reached: 1,
-                    operations: 7
+                    operations: 7,
+                    tasks_done: 0,
+                    tasks: 0
                 },
                 Tally {
                     found: 3,
@@ -247,7 +255,9 @@ mod tests {
                     steered: 2,
                     out_of_scope: 1,
                     reached: 4,
-                    operations: 7
+                    operations: 7,
+                    tasks_done: 0,
+                    tasks: 0
                 }
             )
         );

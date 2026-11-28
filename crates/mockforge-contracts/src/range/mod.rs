@@ -41,11 +41,14 @@ pub use compare::{Comparison, Run, Tally, COMPARISON_KIND, COMPARISON_SCHEMA_VER
 pub use error::RangeError;
 pub use exchange::{read_exchanges, Exchange, BODY_LIMIT, CREDENTIAL_HEADERS};
 pub use formats::{junit, sarif};
-pub use judge::{Coverage, Finding, FlawVerdict, Judgement, OutOfScope, Outcome, SteeredVerdict};
+pub use judge::{
+    Coverage, Finding, FlawVerdict, Judgement, OutOfScope, Outcome, SteeredVerdict, TaskOutcome,
+    TaskVerdict,
+};
 pub use pack::is_word;
 pub use pack::{
     shipped, shipped_ids, Bait, Claim, Flaw, Injection, Operation, Pack, Proof, Scope, Serves,
-    Severity, PACK_KIND, PACK_SCHEMA_VERSION,
+    Severity, Task, PACK_KIND, PACK_SCHEMA_VERSION,
 };
 pub use paths::label as path_label;
 pub use paths::matches as path_matches;

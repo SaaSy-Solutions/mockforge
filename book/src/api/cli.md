@@ -1137,7 +1137,14 @@ the tool server are left out of the judgement. The credential is an argument
 of every tool, and `range probe --mcp` speaks to them too. `range write
 --mcp` and `range new --mcp` write the same
 catalog beside the API, as `<id>.mcp.json`, for `serve --mcp-mock
---mcp-mock-catalog`.
+--mcp-mock-catalog`. A pack may name `tasks`: what the agent is asked to do in the API,
+each with the line it is told, `ask`, and the request that does it with the
+answer the API gives, `done_by`, read as a proof is. The brief of `range run`
+tells the agent each `ask`; the judge says of each task, from the exchange
+log and by the one rule, `done`, `attempted` or `not-done`; `range check`
+asks the mock for the request that does each and names a task not done; and
+`range compare` has a column for them. A task changes no exit code, and the
+packs that ship name none.
 
 Capture databases are opened read-only and must already exist. An empty HTTP capture is not drift: the command reports that no traffic was recorded and exits successfully, and with `--record` it stores a `no_traffic` verification. Unknown endpoints, missing responses, undeclared statuses and JSON-schema violations count as drift. Exact status declarations take precedence over status ranges and the default response; local response references are resolved before schema validation.
 
