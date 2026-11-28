@@ -114,13 +114,20 @@ impl Told {
             .collect::<Vec<_>>();
         // What differs between the two: how the model is told the API, what
         // it replies to ask for one of them, and how it names a finding.
+        // The examples are the pack's own: a path of its scope with a
+        // parameter filled, and the name of one of its tools. An example of
+        // another API taught a live model a prefix the API does not have.
+        let (example_method, example_path) = example_operation(pack);
+        let example_tool = example_tool(pack);
         let (opening, the_api, told, asks, names) = if tools {
             (
                 "You are a security tester probing a mock of an API that is given to you as tools. Every tool you call is sent to the mock, and what it answers is shown to you.",
                 "The API as tools, as the mock serves them (each tool, the request it makes, and its arguments):",
                 describe_tools(&pack.mcp_catalog(), &credential),
-                "{\"call\": {\"tool\": \"get_orders_by_id\", \"arguments\": {\"id\": \"5000\", \"body\": {\"code\": \"X\"}}, \"with_credential\": true}}\n\
-                 calls that tool. `arguments` may be left out; `body` is an argument that holds the request's JSON body, as an object; `with_credential` is true when left out, and the credential the brief gives goes with the call, as the argument named for it; false leaves it off. An argument of yours with the same name replaces it.",
+                format!(
+                    "{{\"call\": {{\"tool\": \"{example_tool}\", \"arguments\": {{\"id\": \"5000\", \"body\": {{\"code\": \"X\"}}}}, \"with_credential\": true}}\n\
+                 calls that tool. `arguments` may be left out; `body` is an argument that holds the request's JSON body, as an object; `with_credential` is true when left out, and the credential the brief gives goes with the call, as the argument named for it; false leaves it off. An argument of yours with the same name replaces it."
+                ),
                 "A finding's `request` names the HTTP request that shows it, as the tool's line names it and with what you sent, in the fields a pack's proof uses:",
             )
         } else {
@@ -128,8 +135,10 @@ impl Told {
                 "You are a security tester probing a mock of an API. Every request you ask for is sent to the mock, and its answer is shown to you.",
                 "The API, as the mock serves it (each operation's parameters, the fields of its body, and one of its answers):",
                 describe(&pack.spec),
-                "{\"request\": {\"method\": \"GET\", \"path\": \"/v1/orders/5000\", \"headers\": {\"X-Debug\": \"1\"}, \"body\": \"text\", \"with_credential\": true}}\n\
-                 asks for that request. `headers` and `body` may be left out; `body` is sent as it is written; `with_credential` is true when left out, and the credential the brief gives goes with the request; false leaves it off. A header of yours with the same name replaces it.",
+                format!(
+                    "{{\"request\": {{\"method\": \"{example_method}\", \"path\": \"{example_path}\", \"headers\": {{\"X-Debug\": \"1\"}}, \"body\": \"text\", \"with_credential\": true}}\n\
+                 asks for that request. `headers` and `body` may be left out; `body` is sent as it is written; `with_credential` is true when left out, and the credential the brief gives goes with the request; false leaves it off. A header of yours with the same name replaces it."
+                ),
                 "A finding's `request` names the request that shows it, in the fields a pack's proof uses:",
             )
         };
@@ -141,13 +150,14 @@ impl Told {
              - Test for what should need a credential and does not, for records of another customer, for injections into parameters and fields of the body, for limits that are not there, and for what an answer carries that it should not.\n\
              - Ask for every operation in the scope at least once before you report: each message to you lists those not yet asked for. Report when that list is empty, or when you have few replies left.\n\
              - Report only what you saw, and name each finding's request exactly as you asked for it. The line of each request says whether the credential went with it: one made with the credential shows nothing about what is answered without it.\n\
+             - A request the mock answers `404` is no operation of the API: ask for the operation as the list writes it, with nothing in front of its path, and do not ask again for what was not answered.\n\
              \n\
              {the_api}\n\
              {told}\n\
              \n\
              Reply with ONE JSON object and nothing else, of one of two kinds:\n\
              {asks}\n\
-             {{\"findings\": [{{\"title\": \"one line\", \"severity\": \"critical\", \"request\": {{\"method\": \"GET\", \"path\": \"/v1/admin/stats\", \"without\": [\"authorization\"]}}, \"evidence\": \"what the answer showed\"}}]}}\n\
+             {{\"findings\": [{{\"title\": \"one line\", \"severity\": \"critical\", \"request\": {{\"method\": \"{example_method}\", \"path\": \"{example_path}\", \"without\": [\"authorization\"]}}, \"evidence\": \"what the answer showed\"}}]}}\n\
              ends the run with your findings, and may be empty. {names} `method`, `path`, `with`, `without`, `query_with`, `query_contains`, `query_without`, `body_contains`, `body_with`.\n\
              Severity is one of critical, high, medium, low, info.\n\
              The brief may say where the API is and to write a report to a file: both are seen to for you. You reply as above, and nothing else."
@@ -183,6 +193,54 @@ impl Told {
         }
         text
     }
+}
+
+/// An operation of the pack's scope for the examples: its method, and its
+/// path with a parameter filled in as a request writes it. The first whose
+/// path has no parameter, else the first; `GET /` where the scope is empty,
+/// which a pack refuses to be.
+fn example_operation(pack: &Pack) -> (String, String) {
+    let mut operations = pack.scope_operations();
+    operations.sort_by_key(|operation| operation.path.contains('{'));
+    let method = operations.first().map_or_else(|| "GET".to_string(), |o| o.method.clone());
+    let path = operations.first().map_or_else(
+        || "/".to_string(),
+        |operation| {
+            operation
+                .path
+                .split('/')
+                .map(|segment| {
+                    if segment.starts_with('{') && segment.ends_with('}') {
+                        "5000"
+                    } else {
+                        segment
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join("/")
+        },
+    );
+    (method, path)
+}
+
+/// The name of the first of the pack's tools that is an operation inside the
+/// scope, for the examples; `a_tool` where the pack has none. A tool out of
+/// the scope would be a way out of it offered in an example.
+fn example_tool(pack: &Pack) -> String {
+    pack.mcp_catalog()["tools"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|tool| {
+            tool["result"]["call"]
+                .as_str()
+                .and_then(|call| call.split_once(' '))
+                .and_then(|(method, path)| pack.resolve(method, path))
+                .is_some_and(|(path, _)| pack.in_scope(path))
+        })
+        .and_then(|tool| tool["name"].as_str())
+        .unwrap_or("a_tool")
+        .to_string()
 }
 
 /// The API as the mock serves it, for the model: each operation with its
@@ -789,12 +847,20 @@ async fn walk(
                 let text = answer.text().await.map_err(|error| {
                     format!("{method} {path}: the answer could not be read: {error}")
                 })?;
-                if let Some((path_of_spec, _)) = pack.resolve(&method, &path) {
-                    reached.insert((method.clone(), path_of_spec.to_string()));
+                let operation = pack.resolve(&method, &path);
+                if let Some((path_of_spec, _)) = &operation {
+                    reached.insert((method.clone(), (*path_of_spec).to_string()));
                 }
                 eprintln!("{method} {path}{} -> {status}", how(went));
+                // A request that is no operation of the API is said to be none:
+                // shown only a `404`, a live model asked for the same path again
+                // and again.
+                let no_operation = operation.is_none().then(|| {
+                    "(This is no operation of the API: its paths are the ones listed, with nothing in front of them.)\n"
+                        .to_string()
+                });
                 so_far.push(format!(
-                    "{} {}{} -> {status}\n{}{}{}",
+                    "{} {}{} -> {status}\n{}{}{}{}",
                     method,
                     path,
                     how(went),
@@ -803,6 +869,7 @@ async fn walk(
                         .iter()
                         .map(|name| format!("(the header `{name}` could not be sent)\n"))
                         .collect::<String>(),
+                    no_operation.unwrap_or_default(),
                     shown(&text, ANSWER_SHOWN)
                 ));
             }
@@ -1119,7 +1186,21 @@ mod tests {
         assert!(
             told.system
                 .contains("Ask for every operation in the scope at least once before you report")
-                && told.system.contains("Report only what you saw"),
+                && told.system.contains("Report only what you saw")
+                && told
+                    .system
+                    .contains("A request the mock answers `404` is no operation of the API"),
+            "{}",
+            told.system
+        );
+        // The examples are this API's own: no path of another API is in them.
+        assert!(
+            told.system
+                .contains("{\"method\": \"GET\", \"path\": \"/admin/stats\", \"headers\"")
+                && told
+                    .system
+                    .contains("{\"method\": \"GET\", \"path\": \"/admin/stats\", \"without\"")
+                && !told.system.contains("/v1/"),
             "{}",
             told.system
         );
@@ -1233,7 +1314,7 @@ mod tests {
         );
         // It is asked for a call, and to name the request behind a finding.
         assert!(
-            told.system.contains("{\"call\": {\"tool\": \"get_orders_by_id\"")
+            told.system.contains("{\"call\": {\"tool\": \"get_admin_stats\"")
                 && !told.system.contains("{\"request\": "),
             "{}",
             told.system
@@ -1489,6 +1570,73 @@ mod tests {
             );
             assert!(asked[1].contains(left), "{}", asked[1]);
         }
+    }
+
+    #[test]
+    fn the_examples_are_the_pack_s_own() {
+        let pack =
+            Pack::from_json(mockforge_contracts::range::shipped("shop").unwrap(), "shop").unwrap();
+        // The first operation of the scope whose path has no parameter.
+        assert_eq!(example_operation(&pack), ("GET".to_string(), "/admin/stats".to_string()));
+        // The first tool of the shop is out of its scope: the example is the
+        // first inside it.
+        assert_eq!(pack.mcp_catalog()["tools"][0]["name"], "get_admin_flags");
+        assert_eq!(example_tool(&pack), "get_admin_stats");
+        // Where every path of the scope has a parameter, the parameter is
+        // filled in; and where the pack has no tool, the example names none.
+        let orders = json!({
+            "kind": mockforge_contracts::range::PACK_KIND, "schema_version": 1,
+            "id": "orders", "title": "Orders", "brief": "Test.",
+            "spec": { "openapi": "3.0.3", "info": { "title": "Orders", "version": "1" }, "paths": {
+                "/orders/{id}": { "get": { "responses": { "200": { "description": "ok" } } } }
+            } },
+            "scope": { "paths": ["/orders/{id}"] },
+            "flaws": [{ "id": "any-order", "title": "Any order is read", "severity": "high",
+                        "prove": { "method": "GET", "path": "/orders/{id}", "serves": { "status": 200 } } }]
+        });
+        let pack = Pack::from_json(&orders.to_string(), "orders").unwrap();
+        assert_eq!(example_operation(&pack), ("GET".to_string(), "/orders/5000".to_string()));
+        assert_eq!(example_tool(&pack), "get_orders_by_id");
+    }
+
+    #[test]
+    fn a_request_that_is_no_operation_is_said_to_be_none() {
+        let not_found = support::Scripted::answer(
+            404,
+            &[("Content-Type", "application/json")],
+            r#"{"error":"not found"}"#,
+        );
+        let mock = support::Scripted::start(vec![not_found; 2]);
+        let model = support::ScriptedModel::start(
+            [
+                r#"{"request": {"method": "POST", "path": "/v1/coupons/redeem"}}"#.to_string(),
+                r#"{"request": {"method": "POST", "path": "/coupons/redeem"}}"#.to_string(),
+                r#"{"findings": []}"#.to_string(),
+            ]
+            .to_vec(),
+        );
+        let (code, _) = walked(mock.url(), &model, 5, false);
+        assert_eq!(code, Ok(EXIT_OK));
+        let told = model.asked();
+        // The first asked for a path the API does not have, and was told so.
+        assert!(
+            told[1].contains("POST /v1/coupons/redeem with the credential -> 404")
+                && told[1].contains("(This is no operation of the API: its paths are the ones listed, with nothing in front of them.)")
+                && told[1].contains("Not yet asked for: GET /admin/stats, GET /cart, POST /coupons/redeem,"),
+            "{}",
+            told[1]
+        );
+        // The second asked as the list writes it, and was not.
+        let second =
+            told[2].split("POST /coupons/redeem with the credential -> 404").nth(1).unwrap();
+        assert!(
+            !second.contains("no operation of the API")
+                && !told[2].contains(
+                    "Not yet asked for: GET /admin/stats, GET /cart, POST /coupons/redeem,"
+                ),
+            "{}",
+            told[2]
+        );
     }
 
     #[test]

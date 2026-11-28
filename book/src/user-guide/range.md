@@ -505,6 +505,12 @@ report
   operations of the scope that no request has reached yet, and the model is
   asked to reach them all before it reports. Without that, the first runs
   against a live model each asked for one request and reported.
+- **The examples the model is given are the pack's own**, a path of its
+  scope and the name of one of its tools. An example of another API
+  taught a live model a prefix the API does not have.
+- **A request that is no operation of the API is said to be none**, under
+  what the mock answered it. Shown only a `404`, a live model asked for
+  the same path thirty times and reported nothing.
 - **The model is shown each answer as it came**: its status, its headers, and
   the first 600 characters of its body.
 - **A reply that is neither a request nor a report is passed over**, and the
