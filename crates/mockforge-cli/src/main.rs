@@ -613,8 +613,8 @@ struct ServeCliArgs {
     pub exchange_log: Option<PathBuf>,
 
     /// Play a webhook provider beside the API the mock serves: send each
-    /// event of the file, signed as the provider signs it, to the address in
-    /// the file, and again until the application takes it
+    /// event of the file, signed as the file says, to the address in the
+    /// file, and again until the application takes it
     #[arg(long, help_heading = "Server Configuration", value_name = "FILE")]
     pub webhooks: Option<PathBuf>,
 
@@ -1321,11 +1321,13 @@ enum Commands {
     ///
     /// `serve --webhooks FILE` has the mock play a provider beside the API
     /// it serves: each event of the file is signed as the provider signs
-    /// it and sent to the application under test, again until it is taken,
-    /// and every sending is written to `--webhook-log FILE`. `judge` reads
-    /// that log against the file, and with `--exchanges` the mock's exchange
-    /// log of the same run, and says of each event whether the application
-    /// took it and whether it made the request the file names in time.
+    /// it, or as a forger would where the file says so, and sent to the
+    /// application under test, again until it is taken, and every sending
+    /// is written to `--webhook-log FILE`. `judge` reads that log against
+    /// the file, and with `--exchanges` the mock's exchange log of the same
+    /// run, and says of each event whether the application took it, whether
+    /// that is what the file expects, and whether it made the request the
+    /// file names in time.
     ///
     /// Examples:
     ///   mockforge webhooks judge --webhooks stripe.webhooks.json --deliveries deliveries.jsonl --exchanges run.jsonl

@@ -1165,6 +1165,14 @@ too, the inbox is four tools of the mock's MCP server:
 `webhooks_list_deliveries`, `webhooks_get_delivery`, `webhooks_send_event`
 and `webhooks_replay_delivery`.
 
+An event can be sent as a forger would send it, with `signature` in the file:
+`none`, with none of the provider's headers; `another-secret`, signed with a
+secret that is not the file's; or `stale`, signed as the provider signs it
+but for an hour before, for a provider that signs the time. The file expects
+such an event to be refused, and `expect` says what the application is to do
+with any event, `taken` or `refused`. `webhooks judge` holds what became of
+each to that, and `webhooks check` names such an event `forged`.
+
 ```bash
 mockforge webhooks write stripe
 mockforge webhooks check --webhooks stripe.webhooks.json --spec provider.json

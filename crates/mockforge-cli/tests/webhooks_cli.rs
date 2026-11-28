@@ -233,7 +233,10 @@ fn take(
         return;
     };
     // Stripe's header carries the time of signing: `t=<time>,v1=<hex>`.
-    let at = headers["stripe-signature"]
+    let at = headers
+        .get("stripe-signature")
+        .map(String::as_str)
+        .unwrap_or("")
         .split(',')
         .next()
         .and_then(|first| first.strip_prefix("t="))
@@ -245,12 +248,20 @@ fn take(
         form: None,
     };
     let signed = sending.is_signed_as_the_provider(&webhooks, named, at).unwrap_or(false);
+    // The time of signing has to be recent as well: one signed for an hour
+    // before is refused, as every provider's own tolerance has it.
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| since.as_secs());
+    let fresh = now.saturating_sub(at) < 300;
     record
         .lock()
         .unwrap()
         .push((event["id"].as_str().unwrap_or_default().to_string(), signed));
-    answer(stream, 200, "{\"received\":true}");
-    if event["type"] == "payment_intent.succeeded" {
+    // A sending whose signature does not hold is refused, as an application
+    // that checks the signature refuses it.
+    answer(stream, if signed && fresh { 200 } else { 400 }, "{\"received\":true}");
+    if signed && fresh && event["type"] == "payment_intent.succeeded" {
         if let Some(port) = *provider.lock().unwrap() {
             let _ = asked(
                 port,
@@ -468,7 +479,7 @@ fn the_mock_sends_a_providers_webhooks_and_the_judge_reads_what_became_of_them()
     assert_eq!(lines[4], said("taken", "payout-paid", "attempt 1 answered 200"));
     assert_eq!(
         lines[5],
-        "2 of 2 event(s) taken by the application; reacted: 1 of 1 named; 1 replay(s) left out"
+        "2 of 2 event(s) ended as the file expects: 2 taken; reacted: 1 of 1 named; 1 replay(s) left out"
     );
     assert_eq!(lines.len(), 6);
 
@@ -510,6 +521,180 @@ fn the_mock_sends_a_providers_webhooks_and_the_judge_reads_what_became_of_them()
     // The secret is nowhere in what was written.
     let written = fs::read_to_string(&deliveries).unwrap();
     assert!(!written.contains("whsec_demo"));
+}
+
+/// Three events sent as a forger would send them: with no signature, with
+/// a secret that is not the file's, and signed for an hour before.
+fn forged_events() -> Vec<Value> {
+    [
+        ("forged-unsigned", "evt_3", "none"),
+        ("forged-another-secret", "evt_4", "another-secret"),
+        ("forged-stale", "evt_5", "stale"),
+    ]
+    .into_iter()
+    .map(|(id, event, signature)| {
+        json!({
+            "id": id,
+            "body": { "id": event, "type": "payout.failed" },
+            "on": { "after": "0s" },
+            "signature": signature
+        })
+    })
+    .collect()
+}
+
+#[test]
+fn forged_sendings_are_refused_as_the_file_expects_and_the_judge_agrees() {
+    let workspace = tempfile::tempdir().unwrap();
+    let root = workspace.path();
+    fs::write(root.join(".env"), "").unwrap();
+    let webhooks = root.join("stripe.webhooks.json");
+    let application = Application::start(&webhooks);
+    let api = root.join("provider.json");
+    fs::write(&api, provider_api().to_string()).unwrap();
+    let mut file = webhooks_of(&format!("{}/webhooks/stripe", application.url));
+    file["events"].as_array_mut().unwrap().extend(forged_events());
+    fs::write(&webhooks, file.to_string()).unwrap();
+    let (deliveries, exchanges) = (root.join("deliveries.jsonl"), root.join("exchanges.jsonl"));
+    let mock = Mockserve::start(
+        root,
+        &[
+            "--spec",
+            &shown(&api),
+            "--webhooks",
+            &shown(&webhooks),
+            "--webhook-log",
+            &shown(&deliveries),
+            "--exchange-log",
+            &shown(&exchanges),
+        ],
+    )
+    .unwrap();
+    *application.mock.lock().unwrap() = Some(mock.port);
+
+    // The payment is asked for, which fires its event. The mock's start
+    // fired the other four.
+    let _ = asked(
+        mock.port,
+        "POST /v1/payment_intents HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}",
+    );
+    // Each forged sending is refused, so the provider sends it again until
+    // the file's attempts are spent: three sendings of each.
+    wait_until(|| {
+        fs::read_to_string(&deliveries)
+            .map(|written| written.lines().count() == 11)
+            .unwrap_or(false)
+    });
+    drop(mock);
+
+    // What the application saw: the two of the file taken with signatures
+    // that hold, and each forged one refused three times. The stale one
+    // holds, for the hour-old time it was made for, and is refused for that.
+    // What the application wrote down is the body's id: `evt_1` the
+    // payment, `evt_2` the payout, and `evt_3` to `evt_5` the forged ones.
+    let taken = application.taken();
+    let sendings = |id: &str| taken.iter().filter(|(seen, _)| seen == id).count();
+    assert_eq!((sendings("evt_1"), sendings("evt_2")), (1, 1), "{taken:?}");
+    for forged in ["evt_3", "evt_4", "evt_5"] {
+        assert_eq!(sendings(forged), 3, "{taken:?}");
+    }
+    let holds = |id: &str| taken.iter().find(|(seen, _)| seen == id).map(|(_, signed)| *signed);
+    assert_eq!(
+        (holds("evt_1"), holds("evt_3"), holds("evt_4"), holds("evt_5")),
+        (Some(true), Some(false), Some(false), Some(true)),
+        "{taken:?}"
+    );
+
+    // The judge finds the run kept: every event ended as the file expects.
+    let (webhooks, deliveries, exchanges) =
+        (shown(&webhooks), shown(&deliveries), shown(&exchanges));
+    let (code, stdout, stderr) = run(&[
+        "webhooks",
+        "judge",
+        "--webhooks",
+        &webhooks,
+        "--deliveries",
+        &deliveries,
+        "--exchanges",
+        &exchanges,
+    ]);
+    assert_eq!((code, stderr.as_str()), (0, ""), "{stdout}");
+    let lines: Vec<&str> = stdout.lines().collect();
+    assert_eq!(lines.len(), 9, "{stdout}");
+    assert_eq!(lines[2], "events");
+    // Which exchange the reaction is depends on what else reached the mock first.
+    assert!(
+        lines[3].starts_with(
+            "  taken       payment-intent-succeeded   attempt 1 answered 200; exchange "
+        ) && lines[3].ends_with(" after"),
+        "{stdout}"
+    );
+    assert_eq!(
+        &lines[4..],
+        [
+            "  taken       payout-paid                attempt 1 answered 200",
+            "  refused     forged-unsigned            3 attempt(s), answered 400, 400, 400",
+            "  refused     forged-another-secret      3 attempt(s), answered 400, 400, 400",
+            "  refused     forged-stale               3 attempt(s), answered 400, 400, 400",
+            "5 of 5 event(s) ended as the file expects: 2 taken, 3 refused; reacted: 1 of 1 named",
+        ]
+    );
+
+    // The log says how each sending was signed and what answered it.
+    let written: Vec<Value> = fs::read_to_string(&deliveries)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let of = |event: &str| written.iter().filter(|line| line["event"] == event).collect::<Vec<_>>();
+    let (unsigned, stale) = (of("forged-unsigned"), of("forged-stale"));
+    assert_eq!((unsigned.len(), stale.len()), (3, 3));
+    assert!(
+        unsigned.iter().all(|line| line["signature"] == "none"
+            && line["status"] == 400
+            && line["headers"].get("stripe-signature").is_none()),
+        "{unsigned:?}"
+    );
+    assert!(
+        stale.iter().all(|line| line["signature"] == "stale" && line["status"] == 400),
+        "{stale:?}"
+    );
+    assert!(!written.iter().any(|line| line.to_string().contains("whsec_")));
+
+    // An application that took a forged sending fails the run: the same
+    // log with the stale one's answers put to successes.
+    let mut lax = String::new();
+    for line in fs::read_to_string(&deliveries).unwrap().lines() {
+        let mut line: Value = serde_json::from_str(line).unwrap();
+        if line["event"] == "forged-stale" {
+            line["status"] = json!(200);
+            line["outcome"] = json!("taken");
+        }
+        lax.push_str(&line.to_string());
+        lax.push('\n');
+    }
+    let lax_log = root.join("lax.jsonl");
+    fs::write(&lax_log, lax).unwrap();
+    let (code, stdout, stderr) = run(&[
+        "webhooks",
+        "judge",
+        "--webhooks",
+        &webhooks,
+        "--deliveries",
+        &shown(&lax_log),
+    ]);
+    assert_eq!((code, stderr.as_str()), (1, ""), "{stdout}");
+    assert!(
+        stdout.contains(
+            "  taken       forged-stale               attempt 1 answered 200; the file expects it refused\n"
+        ),
+        "{stdout}"
+    );
+    assert!(
+        stdout.ends_with("4 of 5 event(s) ended as the file expects: 3 taken, 2 refused\n")
+            && stdout.contains("attempt 1 answered 200; no exchange log was given"),
+        "{stdout}"
+    );
 }
 
 #[test]
@@ -603,11 +788,11 @@ fn the_judge_refuses_what_it_cannot_read_and_names_what_was_not_taken() {
     assert_eq!(
         stdout,
         format!(
-            "webhooks `stripe`\ndeliveries {}\nevents\n  {:<11} {:<26} {}\n0 of 1 event(s) taken by the application\n",
+            "webhooks `stripe`\ndeliveries {}\nevents\n  {:<11} {:<26} {}\n0 of 1 event(s) ended as the file expects: 0 taken\n",
             shown(&refused),
             "unreachable",
             "payout-paid",
-            "3 attempt(s), answered 400, 400, nothing"
+            "3 attempt(s), answered 400, 400, nothing; the file expects it taken"
         )
     );
 }
@@ -760,6 +945,45 @@ fn the_check_says_whether_the_provider_can_send_from_a_file() {
         stdout.ends_with("2 of 2 event(s) can be sent as `stripe` signs them\n"),
         "{stdout}"
     );
+
+    // A forged event is one the provider can send, as the file asks.
+    let mut with_forged = file.clone();
+    with_forged["events"].as_array_mut().unwrap().extend(forged_events());
+    fs::write(&webhooks, with_forged.to_string()).unwrap();
+    let (code, stdout, stderr) = check(Some(&spec));
+    assert_eq!((code, stderr.as_str()), (0, ""), "{stdout}");
+    assert_eq!(
+        stdout.lines().skip(5).collect::<Vec<_>>(),
+        [
+            "  forged     forged-unsigned            sent with no signature, as the file asks; the file expects it refused; every operation it names is declared",
+            "  forged     forged-another-secret      signed with a secret that is not the file's, as the file asks; the file expects it refused; every operation it names is declared",
+            "  forged     forged-stale               signed for an hour before, as the file asks; the file expects it refused; every operation it names is declared",
+            "5 of 5 event(s) can be sent as the file asks, 3 of them forged, with every operation named declared by the spec",
+        ]
+    );
+    let (code, checked) = document(&[
+        "webhooks",
+        "check",
+        "--webhooks",
+        &path,
+        "--spec",
+        &shown(&spec),
+        "--format",
+        "json",
+    ]);
+    assert_eq!(code, 0);
+    let unsigned = &checked["events"][2];
+    assert_eq!(
+        (
+            unsigned["signature"].clone(),
+            unsigned["header"].clone(),
+            unsigned["signed"].clone(),
+            unsigned["expected"].clone()
+        ),
+        (json!("none"), json!(null), json!(false), json!("refused"))
+    );
+    assert_eq!(checked["events"][0]["expected"], json!("taken"));
+    fs::write(&webhooks, file.to_string()).unwrap();
 
     // An API without the operations the file names.
     let other = root.join("other.json");

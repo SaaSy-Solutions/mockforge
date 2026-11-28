@@ -6,7 +6,9 @@
 //! against the file, and with `--exchanges` the mock's exchange log of the
 //! same run, and says of each event whether the application took it, and
 //! whether it made the request the file names in time. A verdict is by what
-//! reached the application and what reached the mock, as every verdict is.
+//! reached the application and what reached the mock, as every verdict is,
+//! and what became of an event is held to what the file expects of it: to be
+//! taken, or, for an event the file has sent as a forger would, to be refused.
 
 use std::path::{Path, PathBuf};
 
@@ -14,14 +16,15 @@ use clap::{Args, Subcommand, ValueEnum};
 use mockforge_contracts::range::exchange::read_exchanges;
 use mockforge_contracts::range::path_matches;
 use mockforge_contracts::webhooks::{
-    judge, read_deliveries, starter, Judgement, Outcome, Webhooks,
+    judge, read_deliveries, starter, Expect, Judgement, Outcome, Signing, Webhooks,
 };
 
 use crate::range_mock::read_file;
 
 /// Every event was taken, and every request the file names came in time.
 const EXIT_OK: i32 = 0;
-/// An event was not taken, or a request the file names did not come in time.
+/// An event did not end as the file expects, or a request the file names
+/// did not come in time.
 const EXIT_NOT_TAKEN: i32 = 1;
 /// A file cannot be read, or is not one this version reads.
 const EXIT_NOT_RUN: i32 = 2;
@@ -38,9 +41,9 @@ pub(crate) enum WebhooksCommand {
     /// Judge what became of the webhooks the mock sent: a delivery log
     /// against the file it was written for, and an exchange log beside it
     Judge(JudgeArgs),
-    /// Check a file of webhooks before a run: the provider can sign each
-    /// event, and every operation `on.when` and `reacts` names is one the
-    /// API declares where `--spec` is given
+    /// Check a file of webhooks before a run: each event can be sent as
+    /// the file says, and every operation `on.when` and `reacts` names is
+    /// one the API declares where `--spec` is given
     Check(CheckArgs),
     /// Begin with a file for a provider: two events whose bodies are the
     /// provider's documented examples
@@ -143,10 +146,14 @@ pub(crate) fn text(judged: &Judgement) -> String {
         text.push_str(&format!("  {:<11} {:<26} {}\n", label(event.outcome), event.id, event.why));
     }
     let mut last = format!(
-        "{} of {} event(s) taken by the application",
-        judged.taken(),
-        judged.events.len()
+        "{} of {} event(s) ended as the file expects: {} taken",
+        judged.as_expected(),
+        judged.events.len(),
+        judged.taken()
     );
+    if judged.refused() > 0 {
+        last.push_str(&format!(", {} refused", judged.refused()));
+    }
     if judged.named() > 0 {
         if judged.log.is_some() {
             last.push_str(&format!("; reacted: {} of {} named", judged.reacted(), judged.named()));
@@ -194,6 +201,10 @@ struct CheckedEvent {
     id: String,
     /// Whether the event's signature holds under the table's own check.
     signed: bool,
+    /// How the file has the event signed: the provider's own way, or forged.
+    signature: Signing,
+    /// What the file expects the application to do with the event.
+    expected: Expect,
     /// The header that carries the signature, as the provider writes it.
     header: Option<String>,
     /// Why the provider cannot sign it.
@@ -225,6 +236,11 @@ fn check_command(args: CheckArgs) -> Result<i32, String> {
                 }
                 Err(reason) => (false, Some(provider_header(&webhooks)), Some(reason.to_string())),
             };
+        // An event sent with no signature has no header that carries one.
+        let header = match event.signature {
+            Signing::None => None,
+            _ => header,
+        };
         let declared = spec.as_ref().map(|spec| {
             let mut problems = Vec::new();
             if let Some(when) = &event.on.when {
@@ -252,14 +268,20 @@ fn check_command(args: CheckArgs) -> Result<i32, String> {
         events.push(CheckedEvent {
             id: event.id.clone(),
             signed,
+            signature: event.signature,
+            expected: event.expected(),
             header,
             why,
             declared: declared.clone(),
         });
     }
+    // A forged event is sent as the file asks, so it can be sent.
     let good = events
         .iter()
-        .filter(|event| event.signed && event.declared.as_ref().is_none_or(Vec::is_empty))
+        .filter(|event| {
+            (event.signed || event.signature != Signing::AsProvider)
+                && event.declared.as_ref().is_none_or(Vec::is_empty)
+        })
         .count();
     let document = serde_json::json!({
         "kind": "mockforge-webhooks-check",
@@ -341,8 +363,19 @@ fn check_text(webhooks: &Webhooks, events: &[CheckedEvent], good: usize) -> Stri
     text.push_str(&format!("provider  {}, to {}\n", webhooks.provider, webhooks.to));
     text.push_str("events\n");
     for event in events {
+        let forged = event.signature != Signing::AsProvider;
         let said = if let Some(why) = &event.why {
             format!("cannot be signed: {why}")
+        } else if forged {
+            match event.signature {
+                Signing::None => "sent with no signature, as the file asks",
+                Signing::AnotherSecret => {
+                    "signed with a secret that is not the file's, as the file asks"
+                }
+                Signing::Stale => "signed for an hour before, as the file asks",
+                Signing::AsProvider => unreachable!("not forged"),
+            }
+            .to_string()
         } else if !event.signed {
             "its signature does not hold under the table's own check".to_string()
         } else {
@@ -350,9 +383,16 @@ fn check_text(webhooks: &Webhooks, events: &[CheckedEvent], good: usize) -> Stri
         };
         let mut line = format!(
             "  {:<10} {:<26} {said}",
-            if event.signed { "signed" } else { "unsigned" },
+            match (forged, event.signed) {
+                (true, _) => "forged",
+                (false, true) => "signed",
+                (false, false) => "unsigned",
+            },
             event.id
         );
+        if event.expected == Expect::Refused {
+            line.push_str("; the file expects it refused");
+        }
         if let Some(problems) = &event.declared {
             if problems.is_empty() {
                 line.push_str("; every operation it names is declared");
@@ -364,11 +404,19 @@ fn check_text(webhooks: &Webhooks, events: &[CheckedEvent], good: usize) -> Stri
         text.push_str(&line);
         text.push('\n');
     }
-    let mut last = format!(
-        "{good} of {} event(s) can be sent as `{}` signs them",
-        events.len(),
-        webhooks.provider
-    );
+    let forged = events.iter().filter(|event| event.signature != Signing::AsProvider).count();
+    let mut last = if forged > 0 {
+        format!(
+            "{good} of {} event(s) can be sent as the file asks, {forged} of them forged",
+            events.len()
+        )
+    } else {
+        format!(
+            "{good} of {} event(s) can be sent as `{}` signs them",
+            events.len(),
+            webhooks.provider
+        )
+    };
     if events.iter().any(|event| event.declared.is_some()) {
         last.push_str(", with every operation named declared by the spec");
     }

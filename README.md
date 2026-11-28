@@ -169,7 +169,7 @@ If a command, option or feature documented in a protocol section does not work a
 - **🚀 True Multi-Protocol**: Only MockForge provides first-class support for 10 protocols — HTTP, gRPC, WebSocket, GraphQL, **Kafka, MQTT, AMQP, SMTP, FTP, and TCP** — in a single binary (SOAP/XML APIs are covered over the HTTP adapter)
 - **🧠 AI-Driven Mocking**: Industry-first LLM-powered mock generation from natural language prompts
 - **🛡️ Agent Red-Teaming**: A hostile MCP tool server with a verdict on what the agent sent and what it said, and range packs, APIs with planted flaws judged from the exchange log: a finding counts only if the request that proves it reached the mock
-- **📨 Provider Webhooks**: The mock plays a webhook provider: events signed as the provider signs them, sent again until the application takes them, every sending written down and judged by what reached the application
+- **📨 Provider Webhooks**: The mock plays a webhook provider: events signed as the provider signs them, or sent as a forger would to try the application's refusal; sent again until the application takes them; every sending written down and judged by what reached the application
 - **📊 Data Drift Simulation**: Unique realistic data evolution across requests (order status progression, stock depletion, price changes)
 - **🌊 AI Event Streams**: Generate narrative-driven WebSocket events for real-time testing scenarios
 - **🧬 Advanced Data Generation**: RAG-powered synthetic data with relationship awareness and smart field inference

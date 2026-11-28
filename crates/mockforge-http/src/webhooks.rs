@@ -357,8 +357,8 @@ pub fn mcp_tools() -> Vec<McpTool> {
         ),
         McpTool::new(
             "webhooks_send_event",
-            "Send an event of the file to the application now, signed as the provider signs it, \
-             and again until the application takes it.",
+            "Send an event of the file to the application now, signed as the file says, and \
+             again until the application takes it.",
             json!({
                 "type": "object",
                 "properties": {

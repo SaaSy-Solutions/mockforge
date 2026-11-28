@@ -13,7 +13,9 @@ send, signed as the provider signs it. What the application does not take is
 sent again on the schedule the file names. Every sending is written down, and
 `mockforge webhooks judge` reads what was written: an event counts as taken
 only when the application answered a sending with a success, and as reacted
-to only when the request the file names reached the mock in time.
+to only when the request the file names reached the mock in time. An
+event can also be sent as a forger would send it, and then counts as it
+should only when the application refused it.
 
 ## Begin with a starter
 
@@ -95,6 +97,12 @@ events:
   times a request may fire it, once unless said.
 - **`reacts`** names the request the application is expected to make of the
   provider's API once it has taken the event, and how soon.
+- **`signature`** says how an event is signed: as the provider signs it,
+  unless said otherwise, or as a forger would send it,
+  [below](#send-as-a-forger-would).
+- **`expect`** says what the application is to do with an event, `taken` or
+  `refused`. Without it, an event signed as the provider signs it is to be
+  taken, and one sent as a forger would is to be refused.
 
 A time is a number and a unit: `500ms`, `30s`, `15m` or `2h`.
 
@@ -160,6 +168,70 @@ payment, the mock answers it and, 100 ms later, sends
 HMAC of the time and the body, with the secret. An application that answers
 with anything but a success, or with nothing, is sent the event again: after
 100 ms, then 200 ms.
+
+## Send as a forger would
+
+An application is to refuse a webhook that is not signed properly. To try
+that, an event of the file says with `signature` how it is to be sent:
+
+- `none`: with none of the provider's headers, as a forger without the
+  secret sends it.
+- `another-secret`: signed with a secret that is not the file's. The
+  signature has the provider's shape and is not the provider's.
+- `stale`: signed as the provider signs it, but for an hour before, past
+  every tolerance the table names. Only a provider that signs the time can
+  send it: a file that asks it of another is refused with the reason.
+
+Add these three to the `events` of the file above:
+
+```json
+[
+  {
+    "id": "forged-unsigned",
+    "body": { "id": "evt_3", "type": "payout.failed" },
+    "on": { "after": "0s" },
+    "signature": "none"
+  },
+  {
+    "id": "forged-another-secret",
+    "body": { "id": "evt_4", "type": "payout.failed" },
+    "on": { "after": "0s" },
+    "signature": "another-secret"
+  },
+  {
+    "id": "forged-stale",
+    "body": { "id": "evt_5", "type": "payout.failed" },
+    "on": { "after": "0s" },
+    "signature": "stale"
+  }
+]
+```
+
+The file expects such an event to be refused; `expect` says otherwise where
+the file wants it taken. An application that checks signatures refuses each
+of them, so the provider sends each again until the file's attempts are
+spent. The judge finds the run kept:
+
+```text
+webhooks `stripe`: A shop's payments
+deliveries deliveries.jsonl, with run.jsonl
+events
+  taken       payment-intent-succeeded   attempt 1 answered 200; exchange 2 asked for it 2 ms after
+  taken       payout-paid                attempt 1 answered 200
+  refused     forged-unsigned            3 attempt(s), answered 400, 400, 400
+  refused     forged-another-secret      3 attempt(s), answered 400, 400, 400
+  refused     forged-stale               3 attempt(s), answered 400, 400, 400
+5 of 5 event(s) ended as the file expects: 2 taken, 3 refused; reacted: 1 of 1 named
+```
+
+An application that took one fails the run: the judge says of it `taken`, and
+that the file expects it refused, and the exit code is `1`. `webhooks check`
+names such an event `forged`, among the events the provider can send.
+
+An event's body can also stand twice in a file, under two ids, and an event
+can be given an `after` that puts it before one the provider would send
+later. To the mock each is only another event of the file, and what the
+application is to do with it is the file's to say with `expect`.
 
 ## Check the file before a run
 
@@ -235,7 +307,7 @@ deliveries deliveries.jsonl, with run.jsonl
 events
   taken       payment-intent-succeeded   attempt 1 answered 200; exchange 2 asked for it 2 ms after
   taken       payout-paid                attempt 1 answered 200
-2 of 2 event(s) taken by the application; reacted: 1 of 1 named
+2 of 2 event(s) ended as the file expects: 2 taken; reacted: 1 of 1 named
 ```
 
 - **An event is taken, refused, unreachable or never sent**, by what the
@@ -247,8 +319,12 @@ events
   must reach the mock within the time the file names, counted from the sending
   that was taken. Without `--exchanges`, nothing is said of a reaction.
 - **A replay is left out** of the verdict, and counted.
-- **The exit code** is `0` when every event was taken and every named request
-  came in time, `1` otherwise, and `2` when a file cannot be read.
+- **What became of an event is held to what the file expects of it**, by
+  `expect` and by how the event is signed. The last line counts the events
+  that ended as the file expects.
+- **The exit code** is `0` when every event ended as the file expects and
+  every named request came in time, `1` otherwise, and `2` when a file cannot
+  be read.
 
 `--format json` gives the judgement as one document.
 
@@ -257,7 +333,7 @@ events
 - **The starter's bodies are the providers' documented examples, trimmed
   where they run long.** GitHub publishes no literal body for `push` or
   `ping`; those two are composed from its field tables.
-- **No failure mode is sent on purpose**: an event with no signature, with the
-  wrong secret, with a stale time, sent twice, or out of order.
+- **A forged sending is one of three kinds**: no signature, another secret,
+  or an hour old. Nothing else is sent on purpose.
 - **The admin UI does not show the inbox.**
 - **Discord and SendGrid are not sent**: they sign with a key of their own.

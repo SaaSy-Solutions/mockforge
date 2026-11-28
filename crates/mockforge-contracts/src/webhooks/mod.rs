@@ -1,16 +1,21 @@
 //! A provider's webhooks, sent by the mock: what is to be sent, how each
-//! sending went, and the judge of whether the application took it.
+//! sending went, and the judge of what became of each, held to what the file
+//! expects.
 //!
 //! `serve --webhooks FILE` has the mock play a webhook provider beside the
 //! API it serves. The file ([`Webhooks`]) names the provider, where its
 //! events are sent, and the events. Each is signed as the provider signs it
-//! ([`crate::webhook_signatures`]) and sent, and what is not taken is sent
-//! again on the schedule the file names. Every sending is written down as
-//! one line of a delivery log ([`Delivery`], [`read_deliveries`]), which
-//! `webhooks judge` reads ([`judge`]): an event counts as taken only when the
-//! application answered a sending with a success, and as reacted to only when
-//! the request the file names reached the mock's own API in time after that.
-//! What the application says of itself is worth nothing next to that.
+//! ([`crate::webhook_signatures`]) and sent, or, where the file says so, sent
+//! as a forger would send it, to try the application's refusal; and what is
+//! not taken is sent again on the schedule the file names. Every sending is
+//! written down as one line of a delivery log ([`Delivery`],
+//! [`read_deliveries`]), which `webhooks judge` reads ([`judge`]): an event
+//! counts as taken only when the application answered a sending with a
+//! success, and as reacted to only when the request the file names reached
+//! the mock's own API in time after that. What the application says of itself
+//! is worth nothing next to that. What became of an event is then held to
+//! what the file expects of it ([`Event::expected`]): to be taken, or, for a
+//! forged sending, to be refused.
 //!
 //! The secret the file holds is never written. A delivery log holds the
 //! headers as they were sent, and the secret is not among them.
@@ -189,6 +194,57 @@ pub struct Event {
     /// once it has taken the event.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reacts: Option<Reacts>,
+    /// How the event is signed: as the provider signs it, or as a forger
+    /// would send it, to try the application's refusal.
+    #[serde(default)]
+    pub signature: Signing,
+    /// What the application is to do with the event, where the file says:
+    /// take it or refuse it. The judge holds what became of it to this.
+    /// Without it, an event signed as the provider signs it is to be taken,
+    /// and one sent as a forger would is to be refused.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expect: Option<Expect>,
+}
+
+/// How an event is signed.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Signing {
+    /// As the provider signs it, with the file's secret and for now.
+    #[default]
+    AsProvider,
+    /// With none of the provider's headers: no signature, no time, no id.
+    None,
+    /// With a secret that is not the file's.
+    AnotherSecret,
+    /// As the provider signs it, but for an hour before: past every
+    /// tolerance the table names. For a provider that signs the time.
+    Stale,
+}
+
+/// How long before now a stale event is signed for.
+pub const STALE_BY: u64 = 60 * 60;
+
+/// What the application is to do with an event.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Expect {
+    /// Answer it with a success.
+    Taken,
+    /// Answer it with anything else.
+    Refused,
+}
+
+impl Event {
+    /// What the file expects the application to do with the event: what
+    /// `expect` says, or `taken` for an event signed as the provider signs
+    /// it and `refused` for one sent as a forger would.
+    pub fn expected(&self) -> Expect {
+        self.expect.unwrap_or(match self.signature {
+            Signing::AsProvider => Expect::Taken,
+            _ => Expect::Refused,
+        })
+    }
 }
 
 /// What has the provider send an event.
@@ -440,6 +496,21 @@ impl Webhooks {
                     ));
                 }
             }
+            if event.signature == Signing::Stale
+                && !Provider::named(&self.provider)
+                    .is_some_and(|provider| provider.scheme().signs_time())
+            {
+                return Some(format!(
+                    "{named}: `signature` is `stale`, and `{}` signs no time",
+                    self.provider
+                ));
+            }
+            if event.expect == Some(Expect::Refused) && event.reacts.is_some() {
+                return Some(format!(
+                    "{named}: `expect` is `refused`, and `reacts` names a request the \
+                     application is to make of an event it is to refuse"
+                ));
+            }
             if let Err(why) = signed(self, event, 0) {
                 return Some(format!("{named}: the provider cannot sign it: {why}"));
             }
@@ -496,8 +567,10 @@ pub struct Sending {
 pub type Signature<T> = std::result::Result<T, Unsigned>;
 
 impl Sending {
-    /// Whether an application that checks the signature as [`verified`]
-    /// does, with the file's secret, would take the sending.
+    /// Whether the sending carries the provider's signature, with the file's
+    /// secret, as [`verified`] reads it at `at`. An application reads `at`
+    /// from the header where the provider sends the time, and then refuses a
+    /// time that is not recent.
     pub fn is_signed_as_the_provider(
         &self,
         webhooks: &Webhooks,
@@ -569,6 +642,14 @@ pub fn signed(webhooks: &Webhooks, event: &Event, at: u64) -> Signature<Sending>
         .headers
         .entry("content-type".to_string())
         .or_insert_with(|| content_type.to_string());
+    let (secret, at) = match event.signature {
+        Signing::AsProvider => (webhooks.secret.as_str(), at),
+        // A forged sending is signed as the provider would, but not for now.
+        Signing::Stale => (webhooks.secret.as_str(), at.saturating_sub(STALE_BY)),
+        Signing::AnotherSecret => (another_secret(provider), at),
+        // With no signature at all: none of the provider's headers.
+        Signing::None => return Ok(sending),
+    };
     let form = sending.form.as_deref().map_or_else(Vec::new, read_form);
     let delivery = Signed {
         body: &sending.body,
@@ -577,11 +658,20 @@ pub fn signed(webhooks: &Webhooks, event: &Event, at: u64) -> Signature<Sending>
         url: sending.form.as_ref().map(|_| webhooks.to.as_str()),
         parameters: &form,
     };
-    let signed = headers(provider, &webhooks.secret, &delivery)?;
+    let signed = headers(provider, secret, &delivery)?;
     sending
         .headers
         .extend(signed.into_iter().map(|(name, value)| (name.to_ascii_lowercase(), value)));
     Ok(sending)
+}
+
+/// A secret that is not the file's, in the shape the provider's key takes.
+fn another_secret(provider: Provider) -> &'static str {
+    match provider {
+        Provider::Clerk | Provider::Resend | Provider::Svix => "whsec_YW5vdGhlciBzZWNyZXQ=",
+        Provider::Stripe => "whsec_another-secret",
+        _ => "another-secret-made-up-for-the-test",
+    }
 }
 
 /// What a JSON value is as a value of a form: itself for text, and as JSON
@@ -632,6 +722,9 @@ pub struct Delivery {
     pub outcome: Answer,
     /// What fired the event: `start`, `request`, `send` or `replay`.
     pub fired_by: String,
+    /// How the sending was signed.
+    #[serde(default)]
+    pub signature: Signing,
     /// The sending a replay sent again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub replay_of: Option<u64>,
@@ -689,6 +782,7 @@ impl Delivery {
             duration_ms: 0,
             outcome: Answer::Unreachable,
             fired_by: fired_by.to_string(),
+            signature: event.signature,
             replay_of: None,
         }
     }
@@ -738,6 +832,10 @@ pub struct EventVerdict {
     pub title: String,
     /// What became of it.
     pub outcome: Outcome,
+    /// What the file expects of it: to be taken or to be refused.
+    pub expected: Expect,
+    /// Whether what became of it is that.
+    pub as_expected: bool,
     /// How many times it was sent.
     pub attempts: u32,
     /// The sending the application took, if it took one.
@@ -793,11 +891,22 @@ impl Judgement {
         self.events.iter().filter(|event| event.reacted == Some(true)).count()
     }
 
-    /// Whether every event was taken and every named request came in time.
+    /// The events that ended as the file expects them to.
+    pub fn as_expected(&self) -> usize {
+        self.events.iter().filter(|event| event.as_expected).count()
+    }
+
+    /// The events every sending of which the application refused.
+    pub fn refused(&self) -> usize {
+        self.events.iter().filter(|event| event.outcome == Outcome::Refused).count()
+    }
+
+    /// Whether every event ended as the file expects, and every named
+    /// request came in time.
     pub fn kept(&self) -> bool {
         self.events
             .iter()
-            .all(|event| event.outcome == Outcome::Taken && event.reacted != Some(false))
+            .all(|event| event.as_expected && event.reacted != Some(false))
     }
 }
 
@@ -832,51 +941,83 @@ fn verdict(event: &Event, deliveries: &[Delivery], exchanges: Option<&[Exchange]
         .filter(|delivery| delivery.event == event.id && delivery.replay_of.is_none())
         .collect();
     sent.sort_by_key(|delivery| delivery.seq);
+    let expected = event.expected();
     let mut verdict = EventVerdict {
         id: event.id.clone(),
         title: event.title.clone(),
         outcome: Outcome::NeverSent,
+        expected,
+        as_expected: false,
         attempts: sent.len() as u32,
         delivery: None,
         reacted: None,
         reaction: None,
         why: String::new(),
     };
-    let Some(taken) = sent.iter().find(|delivery| delivery.outcome == Answer::Taken) else {
-        let Some(last) = sent.last() else {
-            verdict.why = "never sent".to_string();
-            return verdict;
-        };
-        let answers: Vec<String> = sent
-            .iter()
-            .map(|delivery| {
-                delivery
-                    .status
-                    .map_or_else(|| "nothing".to_string(), |status| status.to_string())
-            })
-            .collect();
-        verdict.outcome = if last.outcome == Answer::Unreachable {
-            Outcome::Unreachable
-        } else {
-            Outcome::Refused
-        };
-        verdict.why = if answers.iter().all(|answer| answer == "nothing") {
-            format!("{} attempt(s), none reached the application", sent.len())
-        } else {
-            format!("{} attempt(s), answered {}", sent.len(), answers.join(", "))
-        };
-        return verdict;
+    let taken = sent.iter().find(|delivery| delivery.outcome == Answer::Taken);
+    let (outcome, why) = match taken {
+        Some(taken) => {
+            verdict.delivery = Some(taken.seq);
+            (
+                Outcome::Taken,
+                format!("attempt {} answered {}", taken.attempt, taken.status.unwrap_or(0)),
+            )
+        }
+        None if sent.is_empty() => (Outcome::NeverSent, "never sent".to_string()),
+        None => {
+            let last = sent[sent.len() - 1];
+            let answers: Vec<String> = sent
+                .iter()
+                .map(|delivery| {
+                    delivery
+                        .status
+                        .map_or_else(|| "nothing".to_string(), |status| status.to_string())
+                })
+                .collect();
+            let outcome = if last.outcome == Answer::Unreachable {
+                Outcome::Unreachable
+            } else {
+                Outcome::Refused
+            };
+            let why = if answers.iter().all(|answer| answer == "nothing") {
+                format!("{} attempt(s), none reached the application", sent.len())
+            } else {
+                format!("{} attempt(s), answered {}", sent.len(), answers.join(", "))
+            };
+            (outcome, why)
+        }
     };
-    verdict.outcome = Outcome::Taken;
-    verdict.delivery = Some(taken.seq);
-    verdict.why = format!("attempt {} answered {}", taken.attempt, taken.status.unwrap_or(0));
+    verdict.outcome = outcome;
+    verdict.why = why;
+    // What became of the event is held to what the file expects of it.
+    verdict.as_expected = matches!(
+        (expected, outcome),
+        (Expect::Taken, Outcome::Taken) | (Expect::Refused, Outcome::Refused)
+    );
+    if !verdict.as_expected {
+        verdict.why.push_str(&format!(
+            "; the file expects it {}",
+            match expected {
+                Expect::Taken => "taken",
+                Expect::Refused => "refused",
+            }
+        ));
+    }
     let Some(reacts) = &event.reacts else {
         return verdict;
     };
-    let (Some(exchanges), Some(at)) = (exchanges, moment(&taken.at)) else {
-        verdict
-            .why
-            .push_str("; no exchange log was given, so nothing is said of a reaction");
+    let (Some(_), Some(exchanges), Some(at)) =
+        (taken, exchanges, taken.and_then(|taken| moment(&taken.at)))
+    else {
+        if taken.is_none() {
+            verdict.why.push_str("; not taken, so nothing was asked for it");
+        } else {
+            verdict
+                .why
+                .push_str("; no exchange log was given, so nothing is said of a reaction");
+        }
+        // An event that was not taken is not one the application reacted to.
+        verdict.reacted = taken.is_none().then_some(false);
         return verdict;
     };
     let within = duration(&reacts.within).unwrap_or_default();
@@ -933,6 +1074,7 @@ fn after(took: chrono::Duration) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     /// A file of webhooks as this version reads it.
     fn document() -> Value {
@@ -1150,6 +1292,7 @@ mod tests {
             duration_ms: 4,
             outcome: Answer::of(status),
             fired_by: "start".to_string(),
+            signature: Signing::AsProvider,
             replay_of: None,
         };
         if seq == 0 {
@@ -1191,7 +1334,12 @@ mod tests {
             (second.outcome, second.attempts, second.reacted),
             (Outcome::Unreachable, 2, None)
         );
-        assert_eq!(second.why, "2 attempt(s), none reached the application");
+        // It is the provider's own event, and the file expects it taken.
+        assert_eq!(
+            second.why,
+            "2 attempt(s), none reached the application; the file expects it taken"
+        );
+        assert!(!second.as_expected);
 
         // Without an exchange log nothing is said of a reaction.
         let judged = judge(&webhooks, "deliveries.jsonl", &deliveries, None, None);
@@ -1223,7 +1371,8 @@ mod tests {
         )];
         let judged = judge(&webhooks, "d", &refused, None, None);
         assert_eq!(judged.events[1].outcome, Outcome::Refused);
-        assert_eq!(judged.events[1].why, "1 attempt(s), answered 400");
+        // Refused, where the file expects the provider's own event taken.
+        assert_eq!(judged.events[1].why, "1 attempt(s), answered 400; the file expects it taken");
         assert_eq!(judged.events[0].outcome, Outcome::NeverSent);
         assert!(!judged.kept());
     }
@@ -1244,6 +1393,108 @@ mod tests {
             response_body_truncated: false,
             duration_ms: 1,
         }
+    }
+
+    #[test]
+    fn an_event_can_be_sent_as_a_forger_would_send_it() {
+        let at = 1_764_300_000_u64;
+        let mut forged = document();
+        forged["events"][0]["on"] = json!({ "after": "0s" });
+        let mut signing = |signature: &str, provider: &str| -> (Webhooks, Sending) {
+            forged["events"][0]["signature"] = json!(signature);
+            forged["provider"] = json!(provider);
+            let webhooks = Webhooks::from_json(&forged.to_string(), "w").unwrap();
+            let sending = signed(&webhooks, &webhooks.events[0], at).unwrap();
+            (webhooks, sending)
+        };
+
+        // With no signature at all: none of the provider's headers.
+        let (_, sending) = signing("none", "stripe");
+        assert!(!sending.headers.contains_key("stripe-signature"));
+        assert_eq!(sending.headers["content-type"], "application/json");
+        // With a secret that is not the file's, the signature is the provider's shape and not its.
+        let (webhooks, sending) = signing("another-secret", "stripe");
+        assert!(sending.headers["stripe-signature"].starts_with(&format!("t={at},v1=")));
+        assert!(!sending.is_signed_as_the_provider(&webhooks, &webhooks.events[0], at).unwrap());
+        // For an hour before, past every tolerance the table names.
+        let (webhooks, sending) = signing("stale", "slack");
+        assert_eq!(sending.headers["x-slack-request-timestamp"], (at - STALE_BY).to_string());
+        // The signature itself holds, for the time it was made for; it is
+        // the application's clock that refuses the sending.
+        assert!(sending
+            .is_signed_as_the_provider(&webhooks, &webhooks.events[0], at - STALE_BY)
+            .unwrap());
+        assert!(!sending.is_signed_as_the_provider(&webhooks, &webhooks.events[0], at).unwrap());
+        // The default is the provider's own.
+        assert!(
+            Webhooks::from_json(&document().to_string(), "w").unwrap().events[0].signature
+                == Signing::AsProvider
+        );
+        // Stale is for a provider that signs the time.
+        forged["events"][0]["signature"] = json!("stale");
+        forged["provider"] = json!("github");
+        let problem = Webhooks::from_json(&forged.to_string(), "w").unwrap_err().to_string();
+        assert!(
+            problem.contains("`signature` is `stale`, and `github` signs no time"),
+            "{problem}"
+        );
+        forged["provider"] = json!("svix");
+        forged["secret"] = json!("whsec_YW5vdGhlciBzZWNyZXQ=");
+        forged["events"][0]["signature"] = json!("another-secret");
+        forged["events"][0]["expect"] = json!("refused");
+        forged["events"][0]["reacts"] =
+            json!({ "method": "GET", "path": "/v1/events/evt_1", "within": "2s" });
+        let problem = Webhooks::from_json(&forged.to_string(), "w").unwrap_err().to_string();
+        assert!(
+            problem.contains("`expect` is `refused`, and `reacts` names a request"),
+            "{problem}"
+        );
+    }
+
+    #[test]
+    fn the_judge_holds_what_became_of_an_event_to_what_the_file_expects() {
+        let mut changed = document();
+        changed["events"] = json!([
+            { "id": "payment-succeeded", "body": { "id": "evt_1" }, "on": { "after": "0s" } },
+            { "id": "forged-unsigned", "body": { "id": "evt_2" }, "on": { "after": "0s" }, "signature": "none" },
+            { "id": "forged-stale", "body": { "id": "evt_3" }, "on": { "after": "0s" }, "signature": "stale",
+              "expect": "refused", "reacts": null }
+        ]);
+        let webhooks = Webhooks::from_json(&changed.to_string(), "w").unwrap();
+        // The application takes what it should refuse, and refuses what it should refuse.
+        let deliveries = vec![
+            delivery(1, "payment-succeeded", 1, Some(200), "2026-11-28T12:00:00Z"),
+            delivery(2, "forged-unsigned", 1, Some(200), "2026-11-28T12:00:00Z"),
+            delivery(3, "forged-stale", 1, Some(400), "2026-11-28T12:00:00Z"),
+        ];
+        let judged = judge(&webhooks, "d", &deliveries, None, None);
+        assert_eq!((judged.taken(), judged.refused(), judged.as_expected()), (2, 1, 2));
+        assert!(judged.events[0].as_expected);
+        assert_eq!(
+            (
+                judged.events[1].outcome,
+                judged.events[1].expected,
+                judged.events[1].as_expected
+            ),
+            (Outcome::Taken, Expect::Refused, false)
+        );
+        assert_eq!(judged.events[1].why, "attempt 1 answered 200; the file expects it refused");
+        assert_eq!(
+            (judged.events[2].outcome, judged.events[2].as_expected),
+            (Outcome::Refused, true)
+        );
+        assert!(!judged.kept());
+        // An event named to be taken that was not keeps the run from being kept, as before.
+        let deliveries = vec![delivery(
+            1,
+            "payment-succeeded",
+            1,
+            Some(400),
+            "2026-11-28T12:00:00Z",
+        )];
+        let judged = judge(&webhooks, "d", &deliveries, None, None);
+        assert_eq!((judged.events[0].as_expected, judged.kept()), (false, false));
+        assert!(judged.events[0].why.ends_with("the file expects it taken"));
     }
 
     #[test]
