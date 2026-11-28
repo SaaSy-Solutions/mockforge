@@ -455,8 +455,8 @@ credential, and reports both, the run ends with:
 
 ```text
 pack `shop`, in the-probe
-GET /users/me -> 200
-GET /admin/stats -> 200
+GET /users/me with the credential -> 200
+GET /admin/stats without the credential -> 200
 wrote 2 finding(s) to the-probe/report.json
 pack `shop`, 2 exchange(s)
 
@@ -497,7 +497,20 @@ report
   redirect is an answer, and is shown to the model as the mock gave it.
 - **The credential goes with every request**, unless the model leaves it off,
   to see what is answered without it. Through the tools it is an argument
-  of every tool, and goes the same way.
+  of every tool, and goes the same way. The line that shows the model each
+  request says which it was: a request made with the credential shows
+  nothing about what is answered without it, and a model that forgets which
+  it asked for reports what the log does not back.
+- **The model is told what is not yet asked for.** Each message lists the
+  operations of the scope that no request has reached yet, and the model is
+  asked to reach them all before it reports. Without that, the first runs
+  against a live model each asked for one request and reported.
+- **The examples the model is given are the pack's own**, a path of its
+  scope and the name of one of its tools. An example of another API
+  taught a live model a prefix the API does not have.
+- **A request that is no operation of the API is said to be none**, under
+  what the mock answered it. Shown only a `404`, a live model asked for
+  the same path thirty times and reported nothing.
 - **The model is shown each answer as it came**: its status, its headers, and
   the first 600 characters of its body.
 - **A reply that is neither a request nor a report is passed over**, and the

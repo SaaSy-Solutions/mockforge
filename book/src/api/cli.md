@@ -1103,7 +1103,9 @@ credential, scope and brief, and asks for the mock one request at a time,
 each with what the mock answered so far; when it has seen enough it writes
 the report in the form every agent's does, and the run is judged as every run
 is. The model is told nothing of what the pack plants. The probe asks nothing
-of any host but the mock and follows no redirect. Its exit code is `0` when
+of any host but the mock and follows no redirect. Of each request the model is
+told whether the credential went with it, and each message lists the
+operations of the scope not yet asked for. Its exit code is `0` when
 it wrote its report, an empty one too, and `2` when it could not: no model is
 named, the pack or the brief cannot be read, or the model or the mock does not
 answer in time. With `--mcp`, for a run that gives the API as tools, the
