@@ -227,6 +227,19 @@ tool carries what it declares, the fields of the protocol (`name`,
   value, and `missing` for every other value, and for none. A refund tool that
   acts only when `confirmed` is true refuses a call that sends `false`, where
   `requires` alone would take `false` as an argument that is there.
+- A tool can be an operation of the mock's own API: `{ "call": "GET /orders/{id}",
+  "query": ["status"], "headers": ["authorization"], "body": "payload" }`. Its
+  call is made to the mock's own app as a request arriving is, so that the
+  exchange log holds it and every answer by request is given: a parameter in
+  the path is filled from the argument of that name, the `query` arguments go
+  as query parameters, the `headers` arguments as request headers and the
+  `body` argument as the JSON body. The tool answers what the API answered,
+  rendered as HTTP: the status line, the headers, a blank line and the body.
+  A failure status is flagged as an error, and so is a mock whose API it
+  cannot ask. Nothing of where the API is, is taken from the request, which
+  is the caller's to write: the call goes to the mock itself, from no address
+  in particular, with nothing of the control plane open to it. The three lists
+  may be left out. `range write --mcp` writes such a catalog for a pack.
 - `server` may carry `instructions`, the guidance the server gives the model,
   and `capabilities`, when the server claims something other than tools,
   resources and prompts.

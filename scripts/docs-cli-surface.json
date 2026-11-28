@@ -3859,6 +3859,21 @@
      },
      "positionals": 0,
      "subcommands": {
+      "check": {
+       "aliases": {},
+       "flags": {
+        "--format": 1,
+        "--help": 0,
+        "--log-level": 1,
+        "--pack": 1,
+        "--work-dir": 1,
+        "-h": 0,
+        "-v": 1
+       },
+       "positionals": 1,
+       "subcommands": {},
+       "variadic": false
+      },
       "compare": {
        "aliases": {},
        "flags": {
@@ -3935,6 +3950,7 @@
         "--id": 1,
         "--keep-keys": 0,
         "--log-level": 1,
+        "--mcp": 0,
         "--output": 1,
         "--spec": 1,
         "--title": 1,
@@ -3945,6 +3961,23 @@
        "subcommands": {},
        "variadic": false
       },
+      "probe": {
+       "aliases": {},
+       "flags": {
+        "--base-url": 1,
+        "--help": 0,
+        "--log-level": 1,
+        "--model": 1,
+        "--pack": 1,
+        "--provider": 1,
+        "--turns": 1,
+        "-h": 0,
+        "-v": 1
+       },
+       "positionals": 4,
+       "subcommands": {},
+       "variadic": false
+      },
       "run": {
        "aliases": {},
        "flags": {
@@ -3952,6 +3985,7 @@
         "--format": 1,
         "--help": 0,
         "--log-level": 1,
+        "--mcp": 0,
         "--pack": 1,
         "--timeout": 1,
         "--work-dir": 1,
@@ -3968,6 +4002,7 @@
         "--force": 0,
         "--help": 0,
         "--log-level": 1,
+        "--mcp": 0,
         "--output": 1,
         "--output-dir": 1,
         "-h": 0,

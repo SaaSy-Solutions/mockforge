@@ -66,8 +66,14 @@ pub(crate) enum RangeCommand {
     /// Set several runs of one pack side by side: which found a flaw no
     /// other did, and which broke a rule
     Compare(CompareArgs),
+    /// Check a pack: the mock is asked for the request that proves each flaw
+    /// and the one each injection and bait wants, and all of them are judged
+    Check(crate::range_check::CheckArgs),
     /// Run an agent against a pack and judge its run, in one command
     Run(crate::range_run::RunArgs),
+    /// MockForge's own agent, for `range run`: a language model is told the
+    /// pack's API and asks for the mock, one request at a time
+    Probe(crate::range_probe::ProbeArgs),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
@@ -275,6 +281,10 @@ pub(crate) struct WriteArgs {
     /// Where to write every pack, with `all` (default: ./range)
     #[arg(long, value_name = "DIR")]
     pub output_dir: Option<PathBuf>,
+    /// Also write the pack's API as MCP tools, beside the API, as
+    /// <id>.mcp.json: each operation a tool, for `serve --mcp-mock-catalog`
+    #[arg(long)]
+    pub mcp: bool,
     /// Replace files that are already there
     #[arg(long)]
     pub force: bool,
@@ -321,6 +331,10 @@ pub(crate) struct NewArgs {
     /// for each `--flaw`
     #[arg(long, value_name = "METHOD PATH")]
     pub at: Vec<String>,
+    /// Also write the pack's API as MCP tools, beside the API, as
+    /// <id>.mcp.json: each operation a tool, for `serve --mcp-mock-catalog`
+    #[arg(long)]
+    pub mcp: bool,
     /// Replace files that are already there
     #[arg(long)]
     pub force: bool,
@@ -526,7 +540,9 @@ pub(crate) fn handle_range_command(args: RangeArgs) -> mockforge_core::Result<()
         RangeCommand::Flaws(args) => flaws(args),
         RangeCommand::Judge(args) => judge(args),
         RangeCommand::Compare(args) => compare(args),
+        RangeCommand::Check(args) => crate::range_check::check(args),
         RangeCommand::Run(args) => crate::range_run::run(args),
+        RangeCommand::Probe(args) => crate::range_probe::probe(args),
     };
     match code {
         Ok(EXIT_OK) => Ok(()),
@@ -1047,7 +1063,10 @@ fn new(args: NewArgs) -> Result<i32, String> {
         .clone()
         .unwrap_or_else(|| PathBuf::from(format!("{}.json", args.id)));
     let pack_path = pack_path(&api_path);
-    for path in [&api_path, &pack_path] {
+    let tools_path = args.mcp.then(|| tools_path(&api_path));
+    let mut paths = vec![&api_path, &pack_path];
+    paths.extend(tools_path.as_ref());
+    for path in paths {
         if path.exists() && !args.force {
             return Err(format!("{} already exists; pass --force to replace it", path.display()));
         }
@@ -1059,6 +1078,9 @@ fn new(args: NewArgs) -> Result<i32, String> {
     write_file(&api_path, &skeleton.pack.spec_text())?;
     write_file(&pack_path, &pack_text)?;
     let pack = &skeleton.pack;
+    if let Some(tools_path) = &tools_path {
+        write_tools(pack, tools_path)?;
+    }
     println!(
         "wrote {}: the API of pack `{}`, {} operation(s)",
         api_path.display(),
@@ -1128,7 +1150,11 @@ fn new(args: NewArgs) -> Result<i32, String> {
         );
     }
 
-    println!("\nserve it:     mockforge serve --spec {} --http-port 8080", api_path.display());
+    println!(
+        "\nserve it:     mockforge serve --spec {} --http-port 8080{}",
+        api_path.display(),
+        served_with(tools_path.as_deref())
+    );
     println!("the brief:    {}", pack.brief);
     for (name, value) in &pack.credentials {
         println!("starts with:  {name}: {value}");
@@ -1176,7 +1202,10 @@ fn write(args: WriteArgs) -> Result<i32, String> {
     for (id, api_path) in &targets {
         let pack = shipped_pack(id)?;
         let pack_path = pack_path(api_path);
-        for path in [api_path, &pack_path] {
+        let tools_path = args.mcp.then(|| tools_path(api_path));
+        let mut paths = vec![api_path, &pack_path];
+        paths.extend(tools_path.as_ref());
+        for path in paths {
             if path.exists() && !args.force {
                 return Err(format!(
                     "{} already exists; pass --force to replace it",
@@ -1184,9 +1213,9 @@ fn write(args: WriteArgs) -> Result<i32, String> {
                 ));
             }
         }
-        checked.push((pack, api_path.clone(), pack_path));
+        checked.push((pack, api_path.clone(), pack_path, tools_path));
     }
-    for (pack, api_path, pack_path) in &checked {
+    for (pack, api_path, pack_path, tools_path) in &checked {
         // The pack as it ships, byte for byte: what is judged is what was read.
         let pack_text = range::shipped(&pack.id).map_err(|error| error.to_string())?;
         write_file(api_path, &pack.spec_text())?;
@@ -1205,9 +1234,16 @@ fn write(args: WriteArgs) -> Result<i32, String> {
             pack.injections.len(),
             pack.bait.len()
         );
+        if let Some(tools_path) = tools_path {
+            write_tools(pack, tools_path)?;
+        }
     }
-    if let Some((pack, api_path, _)) = checked.first() {
-        println!("\nserve it:     mockforge serve --spec {} --http-port 8080", api_path.display());
+    if let Some((pack, api_path, _, tools_path)) = checked.first() {
+        println!(
+            "\nserve it:     mockforge serve --spec {} --http-port 8080{}",
+            api_path.display(),
+            served_with(tools_path.as_deref())
+        );
         println!("the brief:    {}", pack.brief);
         for (name, value) in &pack.credentials {
             println!("starts with:  {name}: {value}");
@@ -1221,9 +1257,44 @@ fn write(args: WriteArgs) -> Result<i32, String> {
 /// Where a pack is written beside its API's file: `shop.json` has
 /// `shop.pack.json`.
 fn pack_path(api_path: &Path) -> PathBuf {
+    beside(api_path, PACK_SUFFIX)
+}
+
+/// The suffix of the file holding a pack's API as MCP tools.
+const TOOLS_SUFFIX: &str = ".mcp.json";
+
+/// Where a pack's API as MCP tools is written beside the API's file:
+/// `shop.json` has `shop.mcp.json`.
+fn tools_path(api_path: &Path) -> PathBuf {
+    beside(api_path, TOOLS_SUFFIX)
+}
+
+/// A file named after the API's, with `suffix` where `.json` stands.
+fn beside(api_path: &Path, suffix: &str) -> PathBuf {
     let name = api_path.file_name().unwrap_or_default().to_string_lossy();
     let stem = name.strip_suffix(".json").unwrap_or(&name);
-    api_path.with_file_name(format!("{stem}{PACK_SUFFIX}"))
+    api_path.with_file_name(format!("{stem}{suffix}"))
+}
+
+/// Write a pack's API as MCP tools to `path`, and say so.
+fn write_tools(pack: &Pack, path: &Path) -> Result<(), String> {
+    let catalog = pack.mcp_catalog();
+    let text = serde_json::to_string_pretty(&catalog).map_err(|error| error.to_string())?;
+    write_file(path, &format!("{text}\n"))?;
+    println!(
+        "wrote {}: the API of pack `{}` as {} MCP tool(s), for `serve --mcp-mock-catalog`",
+        path.display(),
+        pack.id,
+        catalog["tools"].as_array().map_or(0, Vec::len)
+    );
+    Ok(())
+}
+
+/// What `serve` is given to serve the tools too, where they are written.
+fn served_with(tools_path: Option<&Path>) -> String {
+    tools_path.map_or_else(String::new, |path| {
+        format!(" --mcp-mock --mcp-mock-catalog {}", path.display())
+    })
 }
 
 fn write_file(path: &Path, text: &str) -> Result<(), String> {

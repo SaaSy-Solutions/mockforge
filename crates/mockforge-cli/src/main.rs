@@ -54,7 +54,10 @@ mod plugin_commands;
 mod progress;
 #[cfg(feature = "http")]
 mod proxy_commands;
+mod range_check;
 mod range_commands;
+mod range_mock;
+mod range_probe;
 mod range_run;
 #[cfg(feature = "recorder")]
 #[allow(dead_code)]

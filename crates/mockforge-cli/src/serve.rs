@@ -2283,6 +2283,7 @@ pub async fn handle_serve(
 
         // Mount the mock MCP server (#913) so an agent acting as an MCP client can
         // talk to MockForge over JSON-RPC. Opt-in via --mcp-mock.
+        let mut mcp_tools = None;
         if serve_args.mcp_mock {
             // A catalog file is read before anything listens, so a file that
             // cannot be served stops startup with the reason.
@@ -2298,6 +2299,9 @@ pub async fn handle_serve(
                         |error| format!("--mcp-mock-record {}: {error}", path.display()),
                     )?);
             }
+            // A tool that is an operation of the mock's own API asks the app once it
+            // is whole, below.
+            mcp_tools = Some(catalog.api.clone());
             http_app = http_app.merge(mockforge_http::mcp_mock::router(catalog.clone()));
             println!(
                 "✅ Mock MCP server available at POST /mcp (JSON-RPC: initialize, tools/list, tools/call, resources/list, prompts/list)"
@@ -2625,6 +2629,11 @@ pub async fn handle_serve(
             }
             None => http_app,
         };
+        // A tool that is an operation of the mock's own API asks the app as it is
+        // now, exchange log and all, as a request arriving would.
+        if let Some(tools) = &mcp_tools {
+            let _ = tools.set(http_app.clone());
+        }
 
         #[cfg(feature = "chaos")]
         let chaos_listener_cfg = if chaos_config.enabled

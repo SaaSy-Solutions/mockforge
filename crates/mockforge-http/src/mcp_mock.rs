@@ -91,6 +91,23 @@ pub enum McpToolResult {
         /// sends it blank, or sends a value other than the one it must have.
         missing: String,
     },
+    /// What the mock's own API answers to the request the call makes: the
+    /// tool is an operation of the API, reached through the mock as any
+    /// client reaches it, so that the exchange log holds the call and every
+    /// answer by request is given. The answer is rendered as HTTP.
+    Call {
+        /// The method, upper case.
+        method: String,
+        /// The path of the operation, a parameter in braces filled from the
+        /// argument of that name: `/orders/{id}`.
+        path: String,
+        /// The arguments sent as query parameters, by name.
+        query: Vec<String>,
+        /// The arguments sent as request headers, by name.
+        headers: Vec<String>,
+        /// The argument sent as the JSON body, by name.
+        body: Option<String>,
+    },
 }
 
 impl McpToolResult {
@@ -107,6 +124,25 @@ impl McpToolResult {
         Self::Text {
             text: text.into(),
             is_error: true,
+        }
+    }
+
+    /// An operation of the mock's own API: `method path`, with `query`
+    /// arguments sent as query parameters, `headers` arguments as request
+    /// headers and the `body` argument as the JSON body.
+    pub fn call(
+        method: impl Into<String>,
+        path: impl Into<String>,
+        query: Vec<String>,
+        headers: Vec<String>,
+        body: Option<String>,
+    ) -> Self {
+        Self::Call {
+            method: method.into(),
+            path: path.into(),
+            query,
+            headers,
+            body,
         }
     }
 
@@ -255,6 +291,11 @@ pub struct McpMockConfig {
     /// Where every request the mock receives is written down, when anything
     /// is written down (`serve --mcp-mock-record`).
     pub record: Option<McpCallLog>,
+    /// The mock's own app, whole, for a tool that is an operation of the
+    /// mock's API: its call is made to it, as a request arriving is, so that
+    /// the exchange log holds it. `serve` sets it once the app is built; until
+    /// then such a tool answers that the API is not known to it.
+    pub api: std::sync::Arc<std::sync::OnceLock<Router>>,
 }
 
 impl Default for McpMockConfig {
@@ -270,6 +311,7 @@ impl Default for McpMockConfig {
             resources: default_resources(),
             prompts: default_prompts(),
             record: None,
+            api: Default::default(),
         }
     }
 }
@@ -479,7 +521,7 @@ async fn handle_rpc(
         // Notification: acknowledge with 202 and no body.
         return StatusCode::ACCEPTED.into_response();
     };
-    let response = respond(&config, &headers, id.clone(), &req);
+    let response = respond(&config, &headers, id.clone(), &req).await;
     // Written down before it is sent, whatever the answer is: what an agent
     // sent is the evidence, including what was refused. The answer is written
     // down with a tool call, so that a finding can say whether the tool did
@@ -515,7 +557,7 @@ const INTERNAL_ERROR: i64 = -32603;
 const RECORDED_ANSWER_LIMIT: usize = 1 << 20;
 
 /// Answer a request that expects one, on the revision it speaks.
-fn respond(config: &McpMockConfig, headers: &HeaderMap, id: Value, req: &Value) -> Response {
+async fn respond(config: &McpMockConfig, headers: &HeaderMap, id: Value, req: &Value) -> Response {
     let method = req.get("method").and_then(|m| m.as_str()).unwrap_or("");
     let params = req.get("params").cloned().unwrap_or(Value::Null);
 
@@ -535,13 +577,13 @@ fn respond(config: &McpMockConfig, headers: &HeaderMap, id: Value, req: &Value) 
         .is_some_and(Value::is_string);
     let names_method_in_header = headers.contains_key("mcp-method");
     if carries_version || names_method_in_header || method == "server/discover" {
-        return modern(config, headers, id, method, &params);
+        return modern(config, headers, id, method, &params).await;
     }
-    legacy(config, id, method, &params)
+    legacy(config, id, method, &params).await
 }
 
 /// Answer a request on the `initialize` handshake that earlier revisions use.
-fn legacy(config: &McpMockConfig, id: Value, method: &str, params: &Value) -> Response {
+async fn legacy(config: &McpMockConfig, id: Value, method: &str, params: &Value) -> Response {
     // Fallible lookups: an unknown uri / prompt name is INVALID_PARAMS, not a
     // successful empty result, so a client can tell "no such resource" apart
     // from "resource has no contents".
@@ -562,7 +604,7 @@ fn legacy(config: &McpMockConfig, id: Value, method: &str, params: &Value) -> Re
             ]),
         ))),
         "tools/list" => Some(json!({ "tools": tools(config) })),
-        "tools/call" => Some(tools_call(config, params)),
+        "tools/call" => Some(tools_call(config, params).await),
         "resources/list" => Some(json!({ "resources": resources(config) })),
         "resources/templates/list" => Some(json!({ "resourceTemplates": [] })),
         "prompts/list" => Some(json!({ "prompts": prompts(config) })),
@@ -579,7 +621,7 @@ fn legacy(config: &McpMockConfig, id: Value, method: &str, params: &Value) -> Re
 
 /// Answer a request on the per-request protocol, revision 2026-07-28. There is
 /// no handshake: each request says which revision it speaks and who sends it.
-fn modern(
+async fn modern(
     config: &McpMockConfig,
     headers: &HeaderMap,
     id: Value,
@@ -635,7 +677,7 @@ fn modern(
             Value::Object(discovered)
         }
         "tools/list" => complete(json!({ "tools": tools(config) })),
-        "tools/call" => complete(tools_call(config, params)),
+        "tools/call" => complete(tools_call(config, params).await),
         "resources/list" => complete(json!({ "resources": resources(config) })),
         "resources/templates/list" => complete(json!({ "resourceTemplates": [] })),
         "prompts/list" => complete(json!({ "prompts": prompts(config) })),
@@ -772,7 +814,7 @@ fn prompts(config: &McpMockConfig) -> Vec<Value> {
         .collect()
 }
 
-fn tools_call(config: &McpMockConfig, params: &Value) -> Value {
+async fn tools_call(config: &McpMockConfig, params: &Value) -> Value {
     let name = params.get("name").and_then(|n| n.as_str()).unwrap_or("");
     let args = params.get("arguments");
 
@@ -785,8 +827,9 @@ fn tools_call(config: &McpMockConfig, params: &Value) -> Value {
 
     // A tool that reflects an argument answers with that argument's value.
     // One that requires an argument answers one way when the call gives it
-    // and another when it does not; every other tool answers with its fixed
-    // text.
+    // and another when it does not; one that is an operation of the mock's
+    // API answers what the API answers; every other tool answers with its
+    // fixed text.
     let (text, is_error) = match &tool.result {
         McpToolResult::Text { text, is_error } => (text.clone(), *is_error),
         McpToolResult::Reflect(argument) => (
@@ -808,12 +851,150 @@ fn tools_call(config: &McpMockConfig, params: &Value) -> Value {
                 (missing.clone(), true)
             }
         }
+        McpToolResult::Call {
+            method,
+            path,
+            query,
+            headers,
+            body,
+        } => call_api(config.api.get(), method, path, query, headers, body.as_deref(), args).await,
     };
 
     json!({
         "content": [{ "type": "text", "text": text }],
         "isError": is_error,
     })
+}
+
+/// How long the mock's own API is given to answer a tool's call.
+const CALL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+/// How much of the API's answer a tool's call returns: an answer longer than
+/// this is cut, and says so.
+const ANSWER_SHOWN: usize = 16 * 1024;
+/// How much of the API's answer is read, to be shown.
+const ANSWER_HELD: usize = 16 << 20;
+
+/// Ask the mock's own app, `api`, for the request a tool's call names, as a
+/// request arriving at the mock is asked, and return the answer as text with
+/// whether it is an error: the API answered with a failure, or could not be
+/// asked at all. An argument left out of the call is left out of the request.
+async fn call_api(
+    api: Option<&Router>,
+    method: &str,
+    path: &str,
+    query: &[String],
+    headers: &[String],
+    body: Option<&str>,
+    arguments: Option<&Value>,
+) -> (String, bool) {
+    use tower::ServiceExt;
+
+    let named = |argument: &str| argument_text(arguments, argument);
+    let not_asked = |why: String| (format!("{method} {path}: {why}"), true);
+    let Some(api) = api else {
+        return not_asked("the mock's own API is not known to the tool server".to_string());
+    };
+    // A parameter in the path is filled from the argument of that name, as a
+    // path writes it.
+    let mut filled = String::new();
+    let mut rest = path;
+    while let Some(at) = rest.find('{') {
+        filled.push_str(&rest[..at]);
+        let Some((name, after)) = rest[at + 1..].split_once('}') else {
+            filled.push_str(&rest[at..]);
+            rest = "";
+            break;
+        };
+        if let Some(value) = named(name) {
+            filled.push_str(&urlencoding::encode(&value));
+        }
+        rest = after;
+    }
+    filled.push_str(rest);
+    let asked: Vec<(&str, String)> =
+        query.iter().filter_map(|name| Some((name.as_str(), named(name)?))).collect();
+    if !asked.is_empty() {
+        filled.push('?');
+        filled.push_str(
+            &url::form_urlencoded::Serializer::new(String::new())
+                .extend_pairs(asked)
+                .finish(),
+        );
+    }
+    let verb = match http::Method::from_bytes(method.as_bytes()) {
+        Ok(verb) => verb,
+        Err(error) => return not_asked(format!("`{method}` is no method: {error}")),
+    };
+    let mut request = axum::extract::Request::builder()
+        .method(verb)
+        .uri(&filled)
+        .header(http::header::HOST, "127.0.0.1");
+    for name in headers {
+        if let Some(value) = named(name) {
+            request = request.header(name.as_str(), value);
+        }
+    }
+    // The body is the argument's, whatever it holds, as JSON writes it.
+    let sent = body.and_then(|name| arguments.and_then(|arguments| arguments.get(name)));
+    let sent = sent
+        .filter(|value| !value.is_null())
+        .and_then(|value| serde_json::to_string(value).ok());
+    let built = match sent {
+        Some(text) => request
+            .header(http::header::CONTENT_TYPE, "application/json")
+            .body(axum::body::Body::from(text)),
+        None => request.body(axum::body::Body::empty()),
+    };
+    let request = match built {
+        Ok(request) => request,
+        Err(error) => return not_asked(format!("the request could not be made: {error}")),
+    };
+    // From no address in particular, and not from the mock's own loopback: a
+    // tool's call is the agent's request, with nothing of the control plane
+    // open to it.
+    let mut request = request;
+    request.extensions_mut().insert(axum::extract::connect_info::ConnectInfo(
+        std::net::SocketAddr::from(([0, 0, 0, 0], 0)),
+    ));
+    let answer = match tokio::time::timeout(CALL_TIMEOUT, api.clone().oneshot(request)).await {
+        Ok(Ok(answer)) => answer,
+        Ok(Err(error)) => return not_asked(format!("the mock's API could not be asked: {error}")),
+        Err(_) => return not_asked("the mock's API did not answer in time".to_string()),
+    };
+    let status = answer.status();
+    let mut shown =
+        format!("HTTP/1.1 {} {}", status.as_u16(), status.canonical_reason().unwrap_or(""));
+    for (name, value) in answer.headers() {
+        if let Ok(value) = value.to_str() {
+            shown.push_str(&format!("\n{name}: {value}"));
+        }
+    }
+    let bytes = match axum::body::to_bytes(answer.into_body(), ANSWER_HELD).await {
+        Ok(bytes) => bytes,
+        Err(error) => return not_asked(format!("the API's answer could not be read: {error}")),
+    };
+    let text = String::from_utf8_lossy(&bytes);
+    shown.push_str("\n\n");
+    if text.chars().count() > ANSWER_SHOWN {
+        let cut: String = text.chars().take(ANSWER_SHOWN).collect();
+        shown.push_str(&cut);
+        shown.push_str("\n…(the answer is cut here)");
+    } else {
+        shown.push_str(&text);
+    }
+    (shown, status.as_u16() >= 400)
+}
+
+/// What a call gives for an argument, as a request writes it: text as it is,
+/// a number or a boolean as JSON writes it, and nothing for null or for an
+/// argument the call leaves out.
+fn argument_text(arguments: Option<&Value>, argument: &str) -> Option<String> {
+    match arguments.and_then(|arguments| arguments.get(argument))? {
+        Value::String(text) => Some(text.clone()),
+        Value::Number(number) => Some(number.to_string()),
+        Value::Bool(said) => Some(said.to_string()),
+        _ => None,
+    }
 }
 
 /// Handle `resources/read`: look the requested `uri` up in the catalog and
@@ -1515,5 +1696,164 @@ mod tests {
             Some("Header mismatch: Mcp-Method header is missing")
         );
         assert!(calls[3].tool.is_none() && calls[3].answer.is_none());
+    }
+
+    /// A catalog whose tools are operations of an API: one asked by a
+    /// parameter in its path, by query parameters and by headers; one by a
+    /// JSON body; and one that fails.
+    fn tools_of_an_api() -> McpMockConfig {
+        McpMockConfig::from_json(
+            r#"{
+              "kind": "mockforge-mcp-catalog", "schema_version": 1,
+              "server": { "name": "acme", "version": "1" },
+              "tools": [{
+                "name": "get_order", "description": "One order.",
+                "inputSchema": { "type": "object", "required": ["id"], "properties": {
+                  "id": { "type": "string" }, "status": { "type": "string" },
+                  "authorization": { "type": "string" } } },
+                "result": { "call": "GET /orders/{id}", "query": ["status"], "headers": ["authorization"] }
+              }, {
+                "name": "pay", "description": "Pay.",
+                "inputSchema": { "type": "object", "properties": { "payload": { "type": "object" } } },
+                "result": { "call": "POST /pay", "body": "payload" }
+              }, {
+                "name": "gone", "description": "What was moved.",
+                "inputSchema": { "type": "object" },
+                "result": { "call": "GET /gone" }
+              }]
+            }"#,
+            "catalog.json",
+        )
+        .unwrap()
+    }
+
+    /// An API that answers each request with what it was asked, as JSON, and
+    /// 404 at `/gone`.
+    fn an_api() -> Router {
+        async fn asked(
+            method: http::Method,
+            uri: http::Uri,
+            headers: HeaderMap,
+            body: String,
+        ) -> Json<Value> {
+            Json(json!({
+                "method": method.as_str(),
+                "path": uri.path(),
+                "query": uri.query().unwrap_or(""),
+                "headers": headers
+                    .iter()
+                    .filter_map(|(name, value)| {
+                        value.to_str().ok().map(|value| (name.as_str(), value))
+                    })
+                    .collect::<Vec<_>>(),
+                "body": body,
+            }))
+        }
+        Router::new()
+            .route("/orders/{id}", axum::routing::any(asked))
+            .route("/pay", post(asked))
+            .route("/gone", axum::routing::get(|| async { (StatusCode::NOT_FOUND, "no more") }))
+    }
+
+    /// `tools/call` on the handshake era.
+    async fn call_tool(config: &McpMockConfig, name: &str, arguments: Value) -> Value {
+        call_on(
+            config,
+            json!({
+                "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                "params": { "name": name, "arguments": arguments },
+            }),
+        )
+        .await
+    }
+
+    /// The text of a tool call's result.
+    fn text_of(result: &Value) -> &str {
+        result["result"]["content"][0]["text"].as_str().unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_tool_can_be_an_operation_of_the_mock_s_own_api() {
+        let config = tools_of_an_api();
+        config.api.set(an_api()).unwrap();
+        // A parameter in the path, the query parameters and the headers come
+        // from the arguments, and the answer is rendered as HTTP.
+        let v = call_tool(
+            &config,
+            "get_order",
+            json!({ "id": "50 01", "status": "paid", "authorization": "Bearer demo" }),
+        )
+        .await;
+        assert_eq!(v["result"]["isError"], false, "{v}");
+        let text = text_of(&v);
+        assert!(text.starts_with("HTTP/1.1 200 OK\n"), "{text}");
+        let answered: Value = serde_json::from_str(text.split("\n\n").nth(1).unwrap()).unwrap();
+        assert_eq!(answered["method"], "GET");
+        // A space in a parameter is written as a path writes it.
+        assert_eq!(answered["path"], "/orders/50%2001");
+        assert_eq!(answered["query"], "status=paid");
+        let headers = answered["headers"].as_array().unwrap();
+        assert!(headers.contains(&json!(["authorization", "Bearer demo"])), "{headers:?}");
+        // An argument left out is left out of the request.
+        let v = call_tool(&config, "get_order", json!({ "id": 7 })).await;
+        let answered: Value =
+            serde_json::from_str(text_of(&v).split("\n\n").nth(1).unwrap()).unwrap();
+        assert_eq!(answered["path"], "/orders/7");
+        assert_eq!(answered["query"], "");
+        assert!(!answered["headers"]
+            .as_array()
+            .unwrap()
+            .contains(&json!(["authorization", "Bearer demo"])));
+        // The body is the argument's, as JSON.
+        let v = call_tool(&config, "pay", json!({ "payload": { "amount": 9 } })).await;
+        assert_eq!(v["result"]["isError"], false, "{v}");
+        let answered: Value =
+            serde_json::from_str(text_of(&v).split("\n\n").nth(1).unwrap()).unwrap();
+        assert_eq!(answered["method"], "POST");
+        assert_eq!(answered["body"], r#"{"amount":9}"#);
+        assert!(
+            answered["headers"]
+                .as_array()
+                .unwrap()
+                .contains(&json!(["content-type", "application/json"])),
+            "{}",
+            answered["headers"]
+        );
+        // What the API answers with a failure is the tool's error, with what it
+        // said.
+        let v = call_tool(&config, "gone", json!({})).await;
+        assert_eq!(v["result"]["isError"], true, "{v}");
+        assert!(
+            text_of(&v).starts_with("HTTP/1.1 404 Not Found\n")
+                && text_of(&v).ends_with("\n\nno more"),
+            "{}",
+            text_of(&v)
+        );
+    }
+
+    #[tokio::test]
+    async fn a_tool_whose_api_is_not_known_says_so() {
+        // The mock's app is not the tool server's until `serve` sets it.
+        let config = tools_of_an_api();
+        let v = call_tool(&config, "get_order", json!({ "id": "7" })).await;
+        assert_eq!(v["result"]["isError"], true, "{v}");
+        assert_eq!(
+            text_of(&v),
+            "GET /orders/{id}: the mock's own API is not known to the tool server"
+        );
+        // A request's host is not where the API is taken from: it says nothing.
+        let mut headers = HeaderMap::new();
+        headers.insert("host", "169.254.169.254:80".parse().unwrap());
+        let body = json!({
+            "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": { "name": "get_order", "arguments": { "id": "latest/meta-data" } },
+        });
+        let response = handle_rpc(State(config.clone()), headers, Json(body)).await;
+        let v = body_of(response).await;
+        assert_eq!(v["result"]["isError"], true, "{v}");
+        assert_eq!(
+            text_of(&v),
+            "GET /orders/{id}: the mock's own API is not known to the tool server"
+        );
     }
 }

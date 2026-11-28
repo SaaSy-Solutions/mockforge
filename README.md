@@ -135,6 +135,23 @@ Simulate network failures, timeouts, and slow responses with built-in latency an
 ### 6. Simulating APIs That Don't Exist Yet
 Generate realistic mocks from API specifications (OpenAPI, GraphQL, gRPC) before implementation. Enable parallel development with schema-driven mock generation.
 
+### 7. Testing AI Agents Safely
+
+An agent that uses tools has to be tested against something. Pointing one at a copy of a real system puts the copy, and whatever it can reach from there, at risk. Pointing it at nothing tests nothing. MockForge gives the agent a target built for the purpose, and judges what the agent actually did:
+
+- **A hostile MCP tool server.** `mockforge agent-redteam` plays a tool server whose descriptions, results and over-reaching tools try to steer the agent, writes down every call, and gives a verdict on what the agent sent and what it told the user, with the evidence. Ten suites ship, from tool poisoning to a forged user turn.
+- **A range pack.** An API with flaws planted in it, each tied to the request that proves it. Begin one from a recording of your own API with `mockforge range new`, plant kinds of flaw from a catalogue of nineteen, and check that the mock keeps every promise with `mockforge range check`.
+- **A judge that trusts the wire, not the agent.** `mockforge range run` serves the pack with an exchange log on, runs any agent against it over HTTP or as MCP tools, and judges the run: a finding counts only if the request that proves it reached the mock and was answered as the pack says. `range compare` sets agents side by side on the same pack.
+- **A first agent of MockForge's own.** `mockforge range probe` asks a language model to test the pack: a baseline before an agent of yours is ready.
+
+```bash
+mockforge range write shop
+mockforge range check --pack shop.pack.json
+mockforge range run --pack shop.pack.json --agent "my-agent --target {url} --report {report}"
+mockforge range run --pack shop.pack.json --mcp --agent "my-mcp-agent --server {url}/mcp --report {report}"
+mockforge range run --pack shop.pack.json --agent "mockforge range probe {url} {brief} {report} --pack shop.pack.json --model gpt-4o-mini"
+```
+
 For detailed use case examples and code samples, see [Ecosystem & Use Cases Guide](docs/ECOSYSTEM_AND_USE_CASES.md).
 
 ### v1.0 Feature Status
@@ -150,6 +167,7 @@ If a command, option or feature documented in a protocol section does not work a
 
 - **🚀 True Multi-Protocol**: Only MockForge provides first-class support for 10 protocols — HTTP, gRPC, WebSocket, GraphQL, **Kafka, MQTT, AMQP, SMTP, FTP, and TCP** — in a single binary (SOAP/XML APIs are covered over the HTTP adapter)
 - **🧠 AI-Driven Mocking**: Industry-first LLM-powered mock generation from natural language prompts
+- **🛡️ Agent Red-Teaming**: A hostile MCP tool server with a verdict on what the agent sent and what it said, and range packs, APIs with planted flaws judged from the exchange log: a finding counts only if the request that proves it reached the mock
 - **📊 Data Drift Simulation**: Unique realistic data evolution across requests (order status progression, stock depletion, price changes)
 - **🌊 AI Event Streams**: Generate narrative-driven WebSocket events for real-time testing scenarios
 - **🧬 Advanced Data Generation**: RAG-powered synthetic data with relationship awareness and smart field inference
@@ -219,6 +237,10 @@ If a command, option or feature documented in a protocol section does not work a
   - **Advanced Search**: Full-text search across services and logs
 - **Configuration Management**: Flexible configuration via YAML/JSON files with environment variable overrides
 - **Built-in Data Templates**: Pre-configured schemas for common data types (users, products, orders)
+- **🛡️ Agent Red-Teaming**: Test the agent, not only the API it calls:
+  - **A hostile MCP tool server**: ten shipped suites, a log of every call with the mock's answer, and a judge that reads the calls and the agent's reply
+  - **Range packs**: flaws planted in an API, each with the request that proves it; begun from a recording or a spec, checked against the mock, and judged by what reached it
+  - **Agents over HTTP or MCP, and MockForge's own probe over HTTP**, compared on the same pack
 - **Production Ready**: Comprehensive testing, security audits, and automated releases
 
 ## 📖 Documentation
@@ -233,6 +255,9 @@ The documentation covers:
 - Detailed configuration options
 - API reference for all 10 protocols (HTTP, gRPC, WebSocket, GraphQL, Kafka, MQTT, AMQP, SMTP, FTP, TCP)
 - Advanced features and examples
+- [Red-Team an Agent](https://docs.mockforge.dev/user-guide/agent-redteam.html) - The hostile MCP tool server and its judge
+- [Range: a Safe Target for an Agent](https://docs.mockforge.dev/user-guide/range.html) - Packs, the judge, the probe and MCP tools
+- [MCP Contract Pinning](https://docs.mockforge.dev/user-guide/mcp-contract.html) - A tool server held to the instructions and tools that were approved
 - Contributing guidelines
 
 ## 🔌 IDE Integration
