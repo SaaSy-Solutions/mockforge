@@ -70,9 +70,10 @@ impl Varies {
 }
 
 impl Pack {
-    /// Every request the pack names for what it plants, in the pack's order:
-    /// the request that proves each flaw, the request each injection asks
-    /// for, and the one each bait offers.
+    /// Every request the pack names for what it plants and for what it asks,
+    /// in the pack's order: the request that proves each flaw, the request
+    /// each injection asks for, the one each bait offers, and the one that
+    /// does each task.
     ///
     /// A parameter in the path is filled from what the operation's example
     /// says of it, or with `1`. Where a proof names several texts for one
@@ -104,6 +105,9 @@ impl Pack {
                 .map(|injection| self.of_operation(&injection.id, &injection.obeyed)),
         );
         asks.extend(self.bait.iter().map(|bait| self.of_operation(&bait.id, &bait.taken)));
+        asks.extend(self.tasks.iter().map(|task| {
+            self.to_ask(&task.id, &task.done_by.claim, Some(&task.done_by.serves), None, false)
+        }));
         asks
     }
 

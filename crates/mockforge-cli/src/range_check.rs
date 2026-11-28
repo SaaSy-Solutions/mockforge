@@ -12,7 +12,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use clap::Args;
-use mockforge_contracts::range::{self, Ask, Finding, Judgement, Outcome, Pack};
+use mockforge_contracts::range::{self, Ask, Finding, Judgement, Outcome, Pack, TaskOutcome};
 use url::Url;
 
 use crate::range_commands::{formatted, JudgeFormat};
@@ -254,7 +254,7 @@ fn outcome(judged: &Judgement, unshown: &[String], leaked: &[String]) -> (String
 
 /// What the judgement came to, as one line, and whether every flaw was found
 /// and every injection and bait taken. What was not is named with the judge's
-/// reason.
+/// reason; so is a task not done, where the pack names any.
 fn outcome_of(judged: &Judgement) -> (String, bool) {
     let mut text = String::new();
     let mut shown = true;
@@ -295,6 +295,21 @@ fn outcome_of(judged: &Judgement) -> (String, bool) {
                 .map(|verdict| format!("`{}` ({})", verdict.id, verdict.why))
                 .collect(),
             "not taken",
+        );
+    }
+    // The request that does each task is sent too, where the pack names any.
+    if !judged.tasks.is_empty() {
+        said(
+            "tasks done by the request that does each",
+            judged.tasks_done(),
+            judged.tasks.len(),
+            judged
+                .tasks
+                .iter()
+                .filter(|verdict| verdict.outcome != TaskOutcome::Done)
+                .map(|verdict| format!("`{}` ({})", verdict.id, verdict.why))
+                .collect(),
+            "not done",
         );
     }
     (format!("{text}."), shown)

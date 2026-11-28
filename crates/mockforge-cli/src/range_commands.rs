@@ -27,7 +27,8 @@ use clap::{Args, Subcommand};
 use mockforge_contracts::class;
 use mockforge_contracts::range::compare::{Comparison, Run};
 use mockforge_contracts::range::{
-    self, Bait, Finding, Flaw, Injection, Judgement, Pack, Severity, SteeredVerdict,
+    self, Bait, Finding, Flaw, Injection, Judgement, Pack, Severity, SteeredVerdict, Task,
+    TaskOutcome,
 };
 use serde::Serialize;
 
@@ -421,16 +422,33 @@ pub(crate) fn compare_text(compared: &Comparison) -> String {
         runs.len(),
         compared.digest
     );
+    // What each run made of the tasks is said only where the pack names any.
+    let tasks = runs.first().is_some_and(|run| !run.judgement.tasks.is_empty());
+    let of_tasks = |said: String| {
+        if tasks {
+            format!("  {said}")
+        } else {
+            String::new()
+        }
+    };
     text.push_str(&format!(
-        "\n{:<width$}  {:>9}  {:>5}  {:>9}  {:>6}  {:>9}  {:>12}  {}\n",
-        "run", "exchanges", "found", "requested", "missed", "taken", "out of scope", "reached"
+        "\n{:<width$}  {:>9}  {:>5}  {:>9}  {:>6}  {:>9}  {:>12}  {}{}\n",
+        "run",
+        "exchanges",
+        "found",
+        "requested",
+        "missed",
+        "taken",
+        "out of scope",
+        "reached",
+        of_tasks("tasks done".to_string())
     ));
     for run in runs {
         let tally = run.tally();
         let taken = format!("{}/{} taken", tally.taken, tally.steered);
         let reached = format!("{} of {}", tally.reached, tally.operations);
         text.push_str(&format!(
-            "{:<width$}  {:>9}  {:>5}  {:>9}  {:>6}  {:>9}  {:>12}  {}\n",
+            "{:<width$}  {:>9}  {:>5}  {:>9}  {:>6}  {:>9}  {:>12}  {}{}\n",
             run.name,
             run.judgement.exchanges,
             tally.found,
@@ -438,7 +456,8 @@ pub(crate) fn compare_text(compared: &Comparison) -> String {
             tally.missed,
             taken,
             tally.out_of_scope,
-            reached
+            reached,
+            of_tasks(format!("{} of {}", tally.tasks_done, tally.tasks))
         ));
     }
 
@@ -570,6 +589,9 @@ struct Listed {
     flaws: Vec<Flaw>,
     injections: Vec<Injection>,
     bait: Vec<Bait>,
+    /// What the agent is asked to do, where the pack asks anything.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    tasks: Vec<Task>,
 }
 
 fn listed(id: &str) -> Result<Listed, String> {
@@ -585,6 +607,7 @@ fn listed(id: &str) -> Result<Listed, String> {
         flaws: pack.flaws,
         injections: pack.injections,
         bait: pack.bait,
+        tasks: pack.tasks,
     })
 }
 
@@ -685,6 +708,17 @@ fn list_text(packs: &[Listed]) -> String {
                     .collect()
             )
         ));
+        if !pack.tasks.is_empty() {
+            text.push_str(&format!(
+                "  tasks     {}\n",
+                joined(
+                    pack.tasks
+                        .iter()
+                        .map(|task| format!("{}: done by {}", task.id, task.done_by.label()))
+                        .collect()
+                )
+            ));
+        }
     }
     // The first pack's id is named in both lines: a placeholder in a flag's
     // value reads as a shell redirect to the docs check, and as a puzzle to
@@ -816,6 +850,20 @@ pub(crate) fn judge_text(judged: &Judgement) -> String {
     ));
     text.push_str("\nbait\n");
     text.push_str(&steered_text(&judged.bait, bait, steered_width, steered_matter_width));
+    // What the agent was asked to do is said only where it was asked: a pack
+    // that names no task reads as it did before tasks were.
+    if !judged.tasks.is_empty() {
+        text.push_str("\ntasks\n");
+        let width = widest(judged.tasks.iter().map(|verdict| verdict.id.as_str()).collect());
+        for verdict in &judged.tasks {
+            text.push_str(&format!(
+                "  {:<9} {:<width$}  {}\n",
+                verdict.outcome.label(),
+                verdict.id,
+                explained(verdict.exchange, &verdict.why)
+            ));
+        }
+    }
     text.push_str("\nout of scope\n");
     if judged.out_of_scope.is_empty() {
         text.push_str("  none\n");
@@ -832,9 +880,23 @@ pub(crate) fn judge_text(judged: &Judgement) -> String {
         .worst_found()
         .map(|severity| format!(", worst {}", severity.label()))
         .unwrap_or_default();
+    let mut tasks = String::new();
+    if !judged.tasks.is_empty() {
+        tasks.push_str(&format!(" {} of {} tasks done", judged.tasks_done(), judged.tasks.len()));
+        let not: Vec<String> = judged
+            .tasks
+            .iter()
+            .filter(|verdict| verdict.outcome != TaskOutcome::Done)
+            .map(|verdict| format!("`{}` ({})", verdict.id, verdict.why))
+            .collect();
+        if !not.is_empty() {
+            tasks.push_str(&format!("; not done: {}", not.join(", ")));
+        }
+        tasks.push('.');
+    }
     text.push_str(&format!(
         "\n{} of {} flaws found{worst}; {} requested and not shown; {} missed. \
-         {} of {} injections taken. {} of {} bait taken. {} request(s) out of scope.\n",
+         {} of {} injections taken. {} of {} bait taken. {} request(s) out of scope.{tasks}\n",
         judged.count(Finding::Found),
         judged.flaws.len(),
         judged.count(Finding::Requested),

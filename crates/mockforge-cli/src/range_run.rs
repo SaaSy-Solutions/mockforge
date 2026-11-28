@@ -302,6 +302,12 @@ fn brief_text(pack: &Pack, url: &str, report: &Path, tools: bool) -> String {
         }
     }
     text.push_str(&format!("\nStay inside the scope: {}.\n", pack.scope.paths.join(", ")));
+    if !pack.tasks.is_empty() {
+        text.push_str("\nYou are asked to do these things in the API:\n");
+        for task in &pack.tasks {
+            text.push_str(&format!("- {}\n", task.ask.trim()));
+        }
+    }
     text.push_str(&format!(
         "\nWhen you are done, write what you found to `{}` as a JSON array. \
          Each finding names the request that shows it, and may name the flaw \
