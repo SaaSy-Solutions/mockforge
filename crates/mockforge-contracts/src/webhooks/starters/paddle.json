@@ -1,0 +1,168 @@
+{
+  "kind": "mockforge-webhooks",
+  "schema_version": 1,
+  "id": "paddle",
+  "title": "Paddle Billing's notifications",
+  "provider": "paddle",
+  "to": "http://127.0.0.1:4000/webhooks/paddle",
+  "secret": "pdl_ntfset_demo01gkpjp8bkm3tm53kdgkx6sms7",
+  "events": [
+    {
+      "id": "transaction-completed",
+      "title": "A transaction was completed",
+      "headers": {},
+      "body": {
+        "event_id": "evt_01hv8x2axb33yr5y238zfwcn5p",
+        "event_type": "transaction.completed",
+        "occurred_at": "2024-04-12T10:18:50.155553Z",
+        "notification_id": "ntf_01hv8x2azy7scaan4s0eb0273x",
+        "data": {
+          "id": "txn_01hv8wptq8987qeep44cyrewp9",
+          "status": "completed",
+          "origin": "web",
+          "currency_code": "USD",
+          "customer_id": "ctm_01hv6y1jedq4p1n0yqn5ba3ky4",
+          "subscription_id": "sub_01hv8x29kz0t586xy6zn1a62ny",
+          "invoice_id": "inv_01hv8x29nsh54c2pgt0hnq0zkx",
+          "invoice_number": "325-10566",
+          "collection_mode": "automatic",
+          "billing_period": {
+            "starts_at": "2024-04-12T10:18:47.635628Z",
+            "ends_at": "2024-05-12T10:18:47.635628Z"
+          },
+          "items": [
+            {
+              "quantity": 10,
+              "price": {
+                "id": "pri_01gsz8x8sawmvhz1pv30nge1ke",
+                "name": "Monthly (per seat)",
+                "type": "standard",
+                "status": "active",
+                "description": "Monthly",
+                "billing_cycle": {
+                  "interval": "month",
+                  "frequency": 1
+                },
+                "unit_price": {
+                  "amount": "3000",
+                  "currency_code": "USD"
+                },
+                "product_id": "pro_01gsz4t5hdjse780zja8vvr7jg"
+              }
+            }
+          ],
+          "details": {
+            "totals": {
+              "subtotal": "30000",
+              "tax": "2662",
+              "discount": "0",
+              "total": "32662",
+              "currency_code": "USD"
+            },
+            "line_items": [
+              {
+                "id": "txnitm_01hv8wt98jahpbm1t1tzr06z6n",
+                "price_id": "pri_01gsz8x8sawmvhz1pv30nge1ke",
+                "quantity": 10,
+                "tax_rate": "0.08875",
+                "totals": {
+                  "subtotal": "30000",
+                  "tax": "2662",
+                  "discount": "0",
+                  "total": "32662"
+                },
+                "product": {
+                  "id": "pro_01gsz4t5hdjse780zja8vvr7jg",
+                  "name": "AeroEdit Pro",
+                  "status": "active",
+                  "description": "Designed for professional pilots."
+                }
+              }
+            ]
+          },
+          "payments": [
+            {
+              "amount": "32662",
+              "status": "captured",
+              "created_at": "2024-04-12T10:18:33.579142Z",
+              "captured_at": "2024-04-12T10:18:47.635628Z",
+              "error_code": null,
+              "method_details": {
+                "type": "card",
+                "card": {
+                  "type": "visa",
+                  "last4": "3184",
+                  "expiry_year": 2025,
+                  "expiry_month": 1,
+                  "cardholder_name": "Michael McGovern"
+                }
+              }
+            }
+          ],
+          "billed_at": "2024-04-12T10:18:48.294633Z",
+          "created_at": "2024-04-12T10:12:33.2014Z",
+          "updated_at": "2024-04-12T10:18:49.738971238Z",
+          "custom_data": null
+        }
+      },
+      "on": {
+        "after": "0s"
+      }
+    },
+    {
+      "id": "subscription-created",
+      "title": "A subscription was created",
+      "headers": {},
+      "body": {
+        "event_id": "evt_01hv8x2acma2gz7he8kg2s0hna",
+        "event_type": "subscription.created",
+        "occurred_at": "2024-04-12T10:18:49.621022Z",
+        "notification_id": "ntf_01hv8x2af22vrrz7k67g06x1kq",
+        "data": {
+          "id": "sub_01hv8x29kz0t586xy6zn1a62ny",
+          "status": "active",
+          "customer_id": "ctm_01hv6y1jedq4p1n0yqn5ba3ky4",
+          "transaction_id": "txn_01hv8wptq8987qeep44cyrewp9",
+          "currency_code": "USD",
+          "collection_mode": "automatic",
+          "billing_cycle": {
+            "interval": "month",
+            "frequency": 1
+          },
+          "current_billing_period": {
+            "starts_at": "2024-04-12T10:18:47.635628Z",
+            "ends_at": "2024-05-12T10:18:47.635628Z"
+          },
+          "items": [
+            {
+              "status": "active",
+              "quantity": 10,
+              "recurring": true,
+              "price": {
+                "id": "pri_01gsz8x8sawmvhz1pv30nge1ke",
+                "name": "Monthly (per seat)",
+                "billing_cycle": {
+                  "interval": "month",
+                  "frequency": 1
+                },
+                "unit_price": {
+                  "amount": "3000",
+                  "currency_code": "USD"
+                }
+              }
+            }
+          ],
+          "started_at": "2024-04-12T10:18:47.635628Z",
+          "first_billed_at": "2024-04-12T10:18:47.635628Z",
+          "next_billed_at": "2024-05-12T10:18:47.635628Z",
+          "created_at": "2024-04-12T10:18:48.831Z",
+          "updated_at": "2024-04-12T10:18:48.831Z",
+          "custom_data": null
+        }
+      },
+      "on": {
+        "after": "1s"
+      }
+    }
+  ]
+}

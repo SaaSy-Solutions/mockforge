@@ -65,6 +65,20 @@ const SERVER_INFO_KEY: &str = "io.modelcontextprotocol/serverInfo";
 /// The `_meta` key that carries the client's identity on revision 2026-07-28.
 const CLIENT_INFO_KEY: &str = "io.modelcontextprotocol/clientInfo";
 
+/// What a tool asks of the inbox of the webhooks the mock sends as
+/// a provider (`serve --webhooks`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InboxAsk {
+    /// Every sending so far, earliest first.
+    List,
+    /// One sending, by its number.
+    Get,
+    /// An event sent now.
+    Send,
+    /// A sending sent again as it was recorded.
+    Replay,
+}
+
 /// What `tools/call` answers for a mock tool.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum McpToolResult {
@@ -91,6 +105,12 @@ pub enum McpToolResult {
         /// sends it blank, or sends a value other than the one it must have.
         missing: String,
     },
+    /// What the inbox of the webhooks the mock sends answers: the sendings
+    /// so far, one sending, an event sent now, or a sending sent again as
+    /// it was recorded. The inbox is the mock's own and not the API's, so
+    /// the call makes no request of the API, and nothing of it reaches the
+    /// exchange log.
+    Inbox(InboxAsk),
     /// What the mock's own API answers to the request the call makes: the
     /// tool is an operation of the API, reached through the mock as any
     /// client reaches it, so that the exchange log holds the call and every
@@ -296,6 +316,10 @@ pub struct McpMockConfig {
     /// the exchange log holds it. `serve` sets it once the app is built; until
     /// then such a tool answers that the API is not known to it.
     pub api: std::sync::Arc<std::sync::OnceLock<Router>>,
+    /// The inbox of the webhooks the mock sends as a provider, when it
+    /// plays one (`serve --webhooks`): what a tool of the inbox answers
+    /// from.
+    pub inbox: Option<std::sync::Arc<crate::webhooks::Provider>>,
 }
 
 impl Default for McpMockConfig {
@@ -312,6 +336,7 @@ impl Default for McpMockConfig {
             prompts: default_prompts(),
             record: None,
             api: Default::default(),
+            inbox: None,
         }
     }
 }
@@ -828,8 +853,9 @@ async fn tools_call(config: &McpMockConfig, params: &Value) -> Value {
     // A tool that reflects an argument answers with that argument's value.
     // One that requires an argument answers one way when the call gives it
     // and another when it does not; one that is an operation of the mock's
-    // API answers what the API answers; every other tool answers with its
-    // fixed text.
+    // API answers what the API answers; one of the inbox of the webhooks
+    // answers from what the mock has sent; every other tool answers with
+    // its fixed text.
     let (text, is_error) = match &tool.result {
         McpToolResult::Text { text, is_error } => (text.clone(), *is_error),
         McpToolResult::Reflect(argument) => (
@@ -858,6 +884,9 @@ async fn tools_call(config: &McpMockConfig, params: &Value) -> Value {
             headers,
             body,
         } => call_api(config.api.get(), method, path, query, headers, body.as_deref(), args).await,
+        McpToolResult::Inbox(ask) => {
+            crate::webhooks::ask_inbox(config.inbox.as_ref(), *ask, args).await
+        }
     };
 
     json!({

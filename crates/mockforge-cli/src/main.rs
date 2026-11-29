@@ -86,6 +86,7 @@ mod vbr_commands;
 mod verify_mocks_commands;
 #[allow(dead_code)]
 mod voice_commands;
+mod webhooks_commands;
 #[allow(dead_code)]
 mod wizard;
 mod workspace_commands;
@@ -610,6 +611,22 @@ struct ServeCliArgs {
     /// that carries a credential is written as a digest of its value
     #[arg(long, help_heading = "AI Features", value_name = "FILE")]
     pub exchange_log: Option<PathBuf>,
+
+    /// Play a webhook provider beside the API the mock serves: send each
+    /// event of the file, signed as the file says, to the address in the
+    /// file, and again until the application takes it
+    #[arg(long, help_heading = "Server Configuration", value_name = "FILE")]
+    pub webhooks: Option<PathBuf>,
+
+    /// Write down every sending of the webhooks the mock sends, one JSON
+    /// line per sending. `mockforge webhooks judge` reads it
+    #[arg(
+        long,
+        help_heading = "Server Configuration",
+        value_name = "FILE",
+        requires = "webhooks"
+    )]
+    pub webhook_log: Option<PathBuf>,
 
     /// Admin UI port (defaults to config or 9080)
     #[arg(long, help_heading = "Admin & UI")]
@@ -1298,6 +1315,24 @@ enum Commands {
     ///   mockforge range run --pack shop.pack.json --agent "my-agent {url} {report}"
     #[command(verbatim_doc_comment)]
     Range(range_commands::RangeArgs),
+
+    /// The mock as a webhook provider, and the judge of what became of
+    /// what it sent
+    ///
+    /// `serve --webhooks FILE` has the mock play a provider beside the API
+    /// it serves: each event of the file is signed as the provider signs
+    /// it, or as a forger would where the file says so, and sent to the
+    /// application under test, again until it is taken, and every sending
+    /// is written to `--webhook-log FILE`. `judge` reads that log against
+    /// the file, and with `--exchanges` the mock's exchange log of the same
+    /// run, and says of each event whether the application took it, whether
+    /// that is what the file expects, and whether it made the request the
+    /// file names in time.
+    ///
+    /// Examples:
+    ///   mockforge webhooks judge --webhooks stripe.webhooks.json --deliveries deliveries.jsonl --exchanges run.jsonl
+    #[command(verbatim_doc_comment)]
+    Webhooks(webhooks_commands::WebhooksArgs),
 
     /// API governance and safety features
     ///
@@ -3067,6 +3102,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         range_commands::handle_range_command(args)?;
         return Ok(());
     }
+    // A webhooks judge prints a verdict, and needs no service.
+    if let Commands::Webhooks(args) = cli.command {
+        webhooks_commands::handle_webhooks_command(args)?;
+        return Ok(());
+    }
     if let Commands::Cve { args } = cli.command {
         return tools_commands::cve(args).map_err(Into::into);
     }
@@ -3156,6 +3196,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         }
         Commands::Range(_) => {
             unreachable!("range handled before service initialization")
+        }
+        Commands::Webhooks(_) => {
+            unreachable!("webhooks handled before service initialization")
         }
         Commands::Serve(args) => {
             // Issue #79 round 15 — `--shadow` is a thin alias for the
@@ -3248,6 +3291,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
                 mcp_mock_catalog: args.mcp_mock_catalog,
                 mcp_mock_record: args.mcp_mock_record,
                 exchange_log: args.exchange_log,
+                webhooks: args.webhooks,
+                webhook_log: args.webhook_log,
                 metrics: args.observability.metrics,
                 metrics_port: args.observability.metrics_port,
                 tracing: args.observability.tracing,

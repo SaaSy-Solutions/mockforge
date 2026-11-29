@@ -1,0 +1,146 @@
+{
+  "kind": "mockforge-webhooks",
+  "schema_version": 1,
+  "id": "shopify",
+  "title": "Shopify's webhooks",
+  "provider": "shopify",
+  "to": "http://127.0.0.1:4000/webhooks/shopify",
+  "secret": "made-up-shopify-client-secret",
+  "events": [
+    {
+      "id": "product-updated",
+      "title": "A product was updated",
+      "headers": {
+        "X-Shopify-Shop-Domain": "snowdevil.myshopify.com",
+        "X-Shopify-API-Version": "2026-10",
+        "X-Shopify-Webhook-Id": "545ebdd4-b7be-4d3d-b14e-54aa78e0e0f9",
+        "X-Shopify-Triggered-At": "2025-07-10T16:15:47.000000Z",
+        "X-Shopify-Event-Id": "59d6d79c-595f-4e7e-bc6f-72f5c3d0c66f",
+        "X-Shopify-Topic": "products/update"
+      },
+      "body": {
+        "id": 788032119674292922,
+        "title": "Example T-Shirt",
+        "body_html": "An example T-Shirt",
+        "vendor": "Acme",
+        "product_type": "Shirts",
+        "handle": "example-t-shirt",
+        "status": "active",
+        "tags": "example, mens, t-shirt",
+        "created_at": null,
+        "updated_at": "2021-12-31T19:00:00-05:00",
+        "published_at": "2021-12-31T19:00:00-05:00",
+        "admin_graphql_api_id": "gid://shopify/Product/788032119674292922",
+        "variants": [
+          {
+            "id": 642667041472713922,
+            "product_id": 788032119674292922,
+            "title": "Small",
+            "price": "19.99",
+            "sku": null,
+            "position": 1,
+            "inventory_quantity": 75,
+            "option1": "Small",
+            "created_at": "2021-12-29T19:00:00-05:00",
+            "updated_at": "2021-12-30T19:00:00-05:00"
+          },
+          {
+            "id": 757650484644203962,
+            "product_id": 788032119674292922,
+            "title": "Medium",
+            "price": "19.99",
+            "sku": null,
+            "position": 2,
+            "inventory_quantity": 50,
+            "option1": "Medium",
+            "created_at": "2021-12-29T19:00:00-05:00",
+            "updated_at": "2021-12-31T19:00:00-05:00"
+          }
+        ],
+        "options": [],
+        "images": [],
+        "image": null
+      },
+      "on": {
+        "after": "0s"
+      }
+    },
+    {
+      "id": "order-created",
+      "title": "An order was created",
+      "headers": {
+        "X-Shopify-Shop-Domain": "snowdevil.myshopify.com",
+        "X-Shopify-API-Version": "2026-10",
+        "X-Shopify-Webhook-Id": "545ebdd4-b7be-4d3d-b14e-54aa78e0e0f9",
+        "X-Shopify-Triggered-At": "2025-07-10T16:15:47.000000Z",
+        "X-Shopify-Event-Id": "59d6d79c-595f-4e7e-bc6f-72f5c3d0c66f",
+        "X-Shopify-Topic": "orders/create"
+      },
+      "body": {
+        "id": 820982911946154508,
+        "email": "jon@example.com",
+        "created_at": "2021-12-31T19:00:00-05:00",
+        "updated_at": "2021-12-31T19:00:00-05:00",
+        "number": 234,
+        "order_number": 1234,
+        "name": "#9999",
+        "financial_status": "paid",
+        "fulfillment_status": null,
+        "currency": "USD",
+        "total_price": "404.95",
+        "subtotal_price": "404.95",
+        "total_tax": "0.00",
+        "total_discounts": "20.00",
+        "test": true,
+        "note": null,
+        "tags": "tag1, tag2",
+        "admin_graphql_api_id": "gid://shopify/Order/820982911946154508",
+        "customer": {
+          "id": 115310627314723954,
+          "email": "john@example.com",
+          "first_name": "John",
+          "last_name": "Smith",
+          "verified_email": true
+        },
+        "line_items": [
+          {
+            "id": 487817672276298554,
+            "title": "Aviator sunglasses",
+            "quantity": 1,
+            "price": "89.99",
+            "sku": "SKU2006-001",
+            "vendor": null,
+            "product_id": 788032119674292922,
+            "requires_shipping": true,
+            "taxable": true,
+            "fulfillment_service": "manual",
+            "total_discount": "0.00"
+          }
+        ],
+        "shipping_address": {
+          "first_name": "Steve",
+          "last_name": "Shipper",
+          "address1": "123 Shipping Street",
+          "city": "Shippington",
+          "province": "Kentucky",
+          "zip": "40003",
+          "country": "United States"
+        },
+        "billing_address": {
+          "first_name": "Steve",
+          "last_name": "Shipper",
+          "address1": "123 Shipping Street",
+          "city": "Shippington",
+          "province": "Kentucky",
+          "zip": "40003",
+          "country": "United States"
+        },
+        "fulfillments": [],
+        "refunds": []
+      },
+      "on": {
+        "after": "1s"
+      }
+    }
+  ]
+}

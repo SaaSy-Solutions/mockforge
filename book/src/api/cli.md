@@ -1150,6 +1150,71 @@ Capture databases are opened read-only and must already exist. An empty HTTP cap
 
 Capture databases are opened read-only and must already exist. Empty HTTP captures fail rather than report a passing check. Unknown endpoints, missing responses, undeclared statuses and JSON-schema violations count as drift. Exact status declarations take precedence over status ranges and the default response; local response references are resolved before schema validation.
 
+### `webhooks` - The Mock as a Webhook Provider
+
+`serve --webhooks FILE` has the mock play a webhook provider beside the API it
+serves. Each event of the file is signed as the provider signs it, from the
+table of signatures, and sent to the application under test; what is not taken
+is sent again on the schedule the file names; and every sending is one line of
+`--webhook-log FILE`, the headers as sent and the secret nowhere. A request of
+the provider's API can fire an event, and the inbox, the `webhooks` routes of
+the management API, lists the sendings, sends an event now, and replays a
+sending as it was recorded. The [user
+guide](../user-guide/webhooks.md) shows a run end to end. With `--mcp-mock`
+too, the inbox is four tools of the mock's MCP server:
+`webhooks_list_deliveries`, `webhooks_get_delivery`, `webhooks_send_event`
+and `webhooks_replay_delivery`.
+
+An event can be sent as a forger would send it, with `signature` in the file:
+`none`, with none of the provider's headers; `another-secret`, signed with a
+secret that is not the file's; or `stale`, signed as the provider signs it
+but for an hour before, for a provider that signs the time. The file expects
+such an event to be refused, and `expect` says what the application is to do
+with any event, `taken` or `refused`. `webhooks judge` holds what became of
+each to that, and `webhooks check` names such an event `forged`.
+
+```bash
+mockforge webhooks write stripe
+mockforge webhooks check --webhooks stripe.webhooks.json --spec provider.json
+mockforge serve --spec provider.json --webhooks stripe.webhooks.json --webhook-log deliveries.jsonl --exchange-log run.jsonl --http-port 8080
+mockforge webhooks judge --webhooks stripe.webhooks.json --deliveries deliveries.jsonl --exchanges run.jsonl
+mockforge serve --spec provider.json --webhooks stripe.webhooks.json --mcp-mock --http-port 8080
+```
+
+#### Options
+
+`serve`:
+
+- `--webhooks FILE`: the file of webhooks to send. It is read before anything
+  listens, and one the mock cannot send from stops the server with the reason.
+- `--webhook-log FILE`: where every sending is written, one JSON line per
+  sending. It needs `--webhooks`.
+
+`webhooks write`:
+
+- `PROVIDER`: the provider to begin with, as the table of signatures names
+  it. The file holds two of its events.
+- `--output FILE`: where to write it. `<provider>.webhooks.json` in the
+  working directory when absent; a file that is there is not replaced.
+
+`webhooks check`:
+
+- `--webhooks FILE`: the file to check.
+- `--spec FILE`: the API the mock is to serve beside the webhooks, as
+  OpenAPI. Every operation `on.when` and `reacts` names is looked up in it.
+- `--format text|json`: `json` prints one document and nothing else.
+
+`webhooks judge`:
+
+- `--webhooks FILE`: the file the delivery log was written for.
+- `--deliveries FILE`: what `--webhook-log` wrote.
+- `--exchanges FILE`: what `--exchange-log` wrote in the same run. With it the
+  judge says whether the application made the request each event names.
+- `--format text|json`: `json` prints one document and nothing else on stdout.
+
+The exit code is `0` when every event was taken and every named request came
+in time, `1` otherwise, and `2` when a file cannot be read.
+
 ### `sync` - Workspace Synchronization Daemon
 
 Start a background daemon that monitors a workspace directory for file changes and automatically syncs them to MockForge workspaces.

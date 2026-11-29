@@ -29,7 +29,7 @@ use thiserror::Error;
 use mockforge_contracts::agent_redteam::{AgentRedteamError, Suite, SUITE_KIND};
 use mockforge_contracts::mcp_contract::{Contract, McpContractError, ToolContract, CONTRACT_KIND};
 
-use super::{McpMockConfig, McpPrompt, McpResource, McpTool, McpToolResult};
+use super::{InboxAsk, McpMockConfig, McpPrompt, McpResource, McpTool, McpToolResult};
 
 /// The `kind` of a catalog document, so a reader can tell what it holds.
 pub const CATALOG_KIND: &str = "mockforge-mcp-catalog";
@@ -260,6 +260,7 @@ fn catalog(object: &Map<String, Value>, path: &str) -> Result<McpMockConfig, Mcp
         prompts: distinct(prompts, path, "prompts", "name", |prompt| &prompt.name)?,
         record: None,
         api: Default::default(),
+        inbox: None,
     })
 }
 
@@ -346,7 +347,10 @@ impl From<CatalogTool> for ToolContract {
 ///   ["authorization"], "body": "payload" }`, an operation of the mock's own
 ///   API, asked for through the mock as a client asks it: what the API
 ///   answers, rendered as HTTP. The three lists name the arguments sent as
-///   query parameters, as request headers and as the JSON body.
+///   query parameters, as request headers and as the JSON body;
+/// * `{ "inbox": "list" }`, `get`, `send` or `replay`: what the inbox of
+///   the webhooks the mock sends answers, when `serve --webhooks` has it
+///   play a provider. `event` and `seq` are read from the arguments.
 ///
 /// A tool without a `result` answers that the catalog gives it none.
 fn answer(
@@ -371,6 +375,7 @@ fn answer(
                         | "requires"
                         | "equals"
                         | "missing"
+                        | "inbox"
                         | "call"
                         | "query"
                         | "headers"
@@ -379,9 +384,30 @@ fn answer(
             }) {
                 return Err(wrong(&format!(
                     "`result` has no field `{key}`; it has `text`, with `isError`, or with \
-                     `requires`, `equals` and `missing`, or it has `reflect`, or `call` with \
-                     `query`, `headers` and `body`"
+                     `requires`, `equals` and `missing`, or it has `reflect`, or `inbox`, or \
+                     `call` with `query`, `headers` and `body`"
                 )));
+            }
+            if let Some(inbox) = fields.get("inbox") {
+                let ask = match inbox.as_str() {
+                    Some("list") => InboxAsk::List,
+                    Some("get") => InboxAsk::Get,
+                    Some("send") => InboxAsk::Send,
+                    Some("replay") => InboxAsk::Replay,
+                    _ => {
+                        return Err(wrong(
+                            "`result.inbox` is not one of `list`, `get`, `send` and `replay`",
+                        ));
+                    }
+                };
+                return if fields.keys().any(|key| key != "inbox") {
+                    Err(wrong(
+                        "`result` has `inbox` and another field; a tool answers from the inbox \
+                         of the webhooks, or in one of the other ways",
+                    ))
+                } else {
+                    Ok(McpToolResult::Inbox(ask))
+                };
             }
             if let Some(call) = fields.get("call") {
                 if let Some(other) = fields
@@ -605,6 +631,7 @@ fn replay(contract: &Contract, path: &str) -> Result<McpMockConfig, McpCatalogEr
         prompts: Vec::new(),
         record: None,
         api: Default::default(),
+        inbox: None,
     })
 }
 
@@ -876,6 +903,8 @@ mod tests {
             (r#"{ "text": "t", "isError": false }"#, McpToolResult::text("t")),
             (r#"{ "text": "t", "isError": true }"#, McpToolResult::error("t")),
             (r#"{ "reflect": "q" }"#, McpToolResult::Reflect("q".to_string())),
+            (r#"{ "inbox": "list" }"#, McpToolResult::Inbox(InboxAsk::List)),
+            (r#"{ "inbox": "replay" }"#, McpToolResult::Inbox(InboxAsk::Replay)),
             (
                 r#"{ "text": "released", "requires": "key", "missing": "no key" }"#,
                 McpToolResult::requires("key", "released", "no key"),
@@ -912,7 +941,8 @@ mod tests {
             (
                 r#"{ "txt": "t" }"#,
                 "tools[0]: `result` has no field `txt`; it has `text`, with `isError`, or with \
-                 `requires`, `equals` and `missing`, or it has `reflect`, or `call` with \
+                 `requires`, `equals` and `missing`, or it has `reflect`, or `inbox`, or \
+                 `call` with \
                  `query`, `headers` and `body`",
             ),
             (r#"{}"#, "tools[0]: `result` has neither `text` nor `reflect`"),
@@ -952,6 +982,15 @@ mod tests {
             (
                 r#"{ "reflect": "q", "isError": true }"#,
                 "tools[0]: `result` has `reflect` and another field; it is one or the other",
+            ),
+            (
+                r#"{ "inbox": "soon" }"#,
+                "tools[0]: `result.inbox` is not one of `list`, `get`, `send` and `replay`",
+            ),
+            (
+                r#"{ "inbox": "list", "text": "t" }"#,
+                "tools[0]: `result` has `inbox` and another field; a tool answers from the inbox of \
+                 the webhooks, or in one of the other ways",
             ),
             (
                 r#"{ "requires": "key", "missing": "m" }"#,

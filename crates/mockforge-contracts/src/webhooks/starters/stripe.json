@@ -1,0 +1,92 @@
+{
+  "kind": "mockforge-webhooks",
+  "schema_version": 1,
+  "id": "stripe",
+  "title": "Stripe's webhooks",
+  "provider": "stripe",
+  "to": "http://127.0.0.1:4000/webhooks/stripe",
+  "secret": "whsec_demo",
+  "events": [
+    {
+      "id": "payment-intent-succeeded",
+      "title": "A payment intent succeeded",
+      "headers": {},
+      "body": {
+        "id": "evt_1NG8Du2eZvKYlo2CUI79vXWy",
+        "object": "event",
+        "api_version": "2019-02-19",
+        "created": 1686089970,
+        "data": {
+          "object": {
+            "id": "pi_3MtwBwLkdIwHu7ix28a3tqPa",
+            "object": "payment_intent",
+            "amount": 2000,
+            "amount_received": 2000,
+            "currency": "usd",
+            "customer": null,
+            "description": "Subscription creation",
+            "livemode": false,
+            "metadata": {},
+            "payment_method": "pm_1NG8Du2eZvKYlo2CYzzldNr7",
+            "payment_method_types": [
+              "card"
+            ],
+            "status": "succeeded"
+          }
+        },
+        "livemode": false,
+        "pending_webhooks": 0,
+        "request": {
+          "id": null,
+          "idempotency_key": null
+        },
+        "type": "payment_intent.succeeded"
+      },
+      "on": {
+        "after": "0s"
+      }
+    },
+    {
+      "id": "setup-intent-created",
+      "title": "A setup intent was created",
+      "headers": {},
+      "body": {
+        "id": "evt_1NG8Du2eZvKYlo2CUI79vXWy",
+        "object": "event",
+        "api_version": "2019-02-19",
+        "created": 1686089970,
+        "data": {
+          "object": {
+            "id": "seti_1NG8Du2eZvKYlo2C9XMqbR0x",
+            "object": "setup_intent",
+            "application": null,
+            "cancellation_reason": null,
+            "client_secret": "seti_1NG8Du2eZvKYlo2C9XMqbR0x_secret_O2CdhLwGFh2Aej7bCY7qp8jlIuyR8DJ",
+            "created": 1686089970,
+            "customer": null,
+            "description": null,
+            "last_setup_error": null,
+            "livemode": false,
+            "metadata": {},
+            "payment_method": "pm_1NG8Du2eZvKYlo2CYzzldNr7",
+            "payment_method_types": [
+              "acss_debit"
+            ],
+            "status": "requires_confirmation",
+            "usage": "off_session"
+          }
+        },
+        "livemode": false,
+        "pending_webhooks": 0,
+        "request": {
+          "id": null,
+          "idempotency_key": null
+        },
+        "type": "setup_intent.created"
+      },
+      "on": {
+        "after": "1s"
+      }
+    }
+  ]
+}
