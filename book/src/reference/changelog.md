@@ -4,6 +4,7 @@
 
 - **[DevX]** Update `brotli` to 9.1.3 and `brotli-decompressor` to 6.4.0. The decompressor now rejects a block switch that the stream made impossible with a format error, matching the C decoder's fix for CVE-2026-111497 (Node2Shell), instead of reporting that it needs more input. The Rust decoder already bounds-checked the buffer involved, so this was not memory-unsafe in MockForge.
 - **[DevX]** Update `kube` to 4.2.1 for RUSTSEC-2026-0600: with the `openssl-tls` connector, `kube-client` trusted the system's CA store beside the configured cluster CA, so a root installed locally, a TLS inspection proxy's for one, could complete the handshake. MockForge enables only `rustls-tls` for `kube`, which the advisory does not concern, so nothing was exposed in its build. The manifest asks for the patched version, so a fresh resolution cannot pick the old one.
+- **[Security]** Update `curve25519-dalek` to 5.1.0 for RUSTSEC-2026-0620, an arithmetic bug in the AVX-512 backend of its scalar multiplication. The 4.1.3 copy, which comes through `ed25519-dalek` 2 and has no fixed 4.x release, is ignored in `audit.toml` with the reason: that backend is compiled only by a nightly build, and every build here is the pinned stable toolchain.
 
 ### Added
 
