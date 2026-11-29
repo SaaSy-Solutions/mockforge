@@ -9,19 +9,19 @@
 //! with a secret made up for each row.
 //!
 //! What it is for. The range's `webhooks` pack plants an endpoint that takes
-//! an event with no signature at all (#1735). A mock that sends a provider's
-//! webhooks itself, signed as the provider signs them, is #1703: these are
-//! the headers it will have to send. Until then, what is here checks a
-//! handler in a test. [`headers`] gives what a provider sends with a
-//! delivery, and [`verified`] says whether a signature is one the provider
-//! could have sent.
+//! an event with no signature at all (#1735), and checks a handler in a
+//! test with what is here. A mock that sends a provider's webhooks itself,
+//! signed as the provider signs them, is #1703: these are the headers it
+//! sends, for every provider of the table. [`headers`] gives what a provider
+//! sends with a delivery, and [`verified`] says whether a signature is one
+//! the provider could have sent.
 //!
 //! What is computed and what is not. A shared secret is computed here: the
 //! HMAC of the body, of the time and the body, or of the URL and its
 //! parameters. Two providers sign with a key of their own and have the
-//! application check with the public one, Discord and SendGrid. For them the
-//! bytes that are signed are given ([`signed_bytes`]), and the signature
-//! itself is left to #1703 and a library of key pairs.
+//! application check with the public one, and both are computed here
+//! ([`headers_with_key_pair`]): Discord's, an Ed25519 signature over the time
+//! and the body; and SendGrid's, an ECDSA signature over secp256k1 of them.
 //!
 //! What a row says of the time. A provider that puts the time of signing in
 //! the signature lets an application refuse an old delivery that is sent
@@ -33,7 +33,16 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use base64::Engine as _;
+use ed25519_dalek::{
+    Signature as Ed25519Signature, Signer as _, SigningKey as Ed25519SigningKey, Verifier as _,
+    VerifyingKey as Ed25519VerifyingKey,
+};
 use hmac::{Hmac, Mac};
+use k256::ecdsa::signature::{Signer as _, Verifier as _};
+use k256::ecdsa::{
+    Signature as EcdsaSignature, SigningKey as EcdsaSigningKey, VerifyingKey as EcdsaVerifyingKey,
+};
+use k256::pkcs8::{DecodePrivateKey, DecodePublicKey, EncodePublicKey};
 use sha2::Sha256;
 
 type HmacSha256 = Hmac<Sha256>;
@@ -270,8 +279,8 @@ pub enum Scheme {
     UrlAndParameters,
     /// Ed25519 of the time of signing and the body, in hexadecimal: Discord.
     Ed25519TimeAndBody,
-    /// ECDSA with SHA-256 of the time of signing and the body, in base64:
-    /// SendGrid.
+    /// ECDSA with SHA-256 over secp256k1 of the time of signing and the body,
+    /// in base64 as ASN.1 DER: SendGrid, as its own helper for Node reads it.
     EcdsaTimeAndBody,
 }
 
@@ -342,8 +351,12 @@ impl<'a> Delivery<'a> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Unsigned {
     /// The provider signs with a key of its own, and the application checks
-    /// with the public one. The bytes to sign are given by [`signed_bytes`].
+    /// with the public one, where this call signs with a shared secret.
+    /// [`headers_with_key_pair`] signs Discord's and SendGrid's.
     KeyPair,
+    /// The provider signs with a key of its own, and the secret is not a key
+    /// of the kind it signs with.
+    SecretNotAKey,
     /// The signature covers the event's id, and the delivery has none.
     NoId,
     /// The signature covers the URL, and the delivery has none.
@@ -357,7 +370,10 @@ impl std::fmt::Display for Unsigned {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Unsigned::KeyPair => {
-                write!(f, "signed with a key pair, which this table does not compute")
+                write!(f, "signed with a key of its own, and not with a shared secret")
+            }
+            Unsigned::SecretNotAKey => {
+                write!(f, "the secret is not a key of the kind the provider signs with")
             }
             Unsigned::NoId => {
                 write!(f, "the signature covers the event's id, and the delivery has none")
@@ -476,7 +492,7 @@ impl State {
 /// with `secret`, by the names the provider writes them.
 ///
 /// For Discord and SendGrid the result is [`Unsigned::KeyPair`]: they sign
-/// with a key of their own, and [`signed_bytes`] gives what is signed.
+/// with a key of their own. [`headers_with_key_pair`] signs both.
 ///
 /// # Errors
 ///
@@ -516,6 +532,185 @@ pub fn headers(
         headers.insert(id, delivery.id.ok_or(Unsigned::NoId)?.to_string());
     }
     Ok(headers)
+}
+
+/// The key pair a provider signs with where it shares no secret, as the file
+/// of webhooks holds it.
+#[derive(Clone, PartialEq, Eq)]
+pub enum KeyPair {
+    /// The seed of an Ed25519 key, as Discord's is given in hexadecimal.
+    Ed25519([u8; 32]),
+    /// An ECDSA key over secp256k1, as PKCS#8 in DER, as SendGrid's is given
+    /// in base64.
+    Secp256k1(Vec<u8>),
+}
+
+/// The public half of a [`KeyPair`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PublicKey {
+    /// An Ed25519 public key.
+    Ed25519([u8; 32]),
+    /// An ECDSA public key over secp256k1, as X.509 writes it, in DER.
+    Secp256k1(Vec<u8>),
+}
+
+/// The kind of the key, and never the key: a private key is not to be
+/// written by a log.
+impl std::fmt::Debug for KeyPair {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            KeyPair::Ed25519(_) => "an Ed25519 key",
+            KeyPair::Secp256k1(_) => "an ECDSA key over secp256k1",
+        })
+    }
+}
+
+/// The key pair the `secret` of a file names, for a provider that signs with
+/// one.
+///
+/// # Errors
+///
+/// [`Unsigned::SecretNotAKey`] where the provider signs with a shared
+/// secret, or the secret is not a key of the kind the provider signs with.
+pub fn key_pair(provider: Provider, secret: &str) -> Result<KeyPair, Unsigned> {
+    match provider {
+        Provider::Discord => hex::decode(secret)
+            .ok()
+            .and_then(|bytes| bytes.try_into().ok())
+            .map(KeyPair::Ed25519)
+            .ok_or(Unsigned::SecretNotAKey),
+        Provider::Sendgrid => BASE64
+            .decode(secret.trim())
+            .map(KeyPair::Secp256k1)
+            .map_err(|_| Unsigned::SecretNotAKey),
+        _ => Err(Unsigned::SecretNotAKey),
+    }
+}
+
+/// The public half of `key`, which the application checks with.
+///
+/// # Errors
+///
+/// [`Unsigned::SecretNotAKey`] where the key is not one of its kind.
+pub fn public_key(key: &KeyPair) -> Result<PublicKey, Unsigned> {
+    match key {
+        KeyPair::Ed25519(seed) => Ok(PublicKey::Ed25519(
+            Ed25519SigningKey::from_bytes(seed).verifying_key().to_bytes(),
+        )),
+        KeyPair::Secp256k1(pkcs8) => EcdsaSigningKey::from_pkcs8_der(pkcs8)
+            .map_err(|_| Unsigned::SecretNotAKey)
+            .and_then(|signing| {
+                signing.verifying_key().to_public_key_der().map_err(|_| Unsigned::SecretNotAKey)
+            })
+            .map(|public| PublicKey::Secp256k1(public.as_bytes().to_vec())),
+    }
+}
+
+/// [`public_key`] as the application is given it: in hexadecimal, as Discord
+/// has it; in base64, as SendGrid's own helpers take it.
+///
+/// # Errors
+///
+/// What [`public_key`] returns.
+pub fn public_key_written(key: &KeyPair) -> Result<String, Unsigned> {
+    Ok(match public_key(key)? {
+        PublicKey::Ed25519(public) => hex::encode(public),
+        PublicKey::Secp256k1(public) => BASE64.encode(public),
+    })
+}
+
+/// Whether `key` is of the kind `provider` signs with.
+fn its_key(provider: Provider, key: &KeyPair) -> Result<(), Unsigned> {
+    match (provider, key) {
+        (Provider::Discord, KeyPair::Ed25519(_)) | (Provider::Sendgrid, KeyPair::Secp256k1(_)) => {
+            Ok(())
+        }
+        _ => Err(Unsigned::SecretNotAKey),
+    }
+}
+
+/// The headers the provider sends with the signature of `delivery`, signed
+/// with the key pair `key`, by the names the provider writes them: Discord's
+/// Ed25519 signature over the time and the body, in hexadecimal; SendGrid's
+/// ECDSA signature over secp256k1 of them, in base64 as ASN.1 DER.
+///
+/// # Errors
+///
+/// [`Unsigned::SecretNotAKey`] where the key is not of the kind the provider
+/// signs with, [`Unsigned::NoId`] where the signature covers an id the
+/// delivery has none.
+pub fn headers_with_key_pair(
+    provider: Provider,
+    key: &KeyPair,
+    delivery: &Delivery<'_>,
+) -> Result<BTreeMap<&'static str, String>, Unsigned> {
+    its_key(provider, key)?;
+    let signed = signed_bytes(provider, delivery)?;
+    let signature = match key {
+        KeyPair::Ed25519(seed) => {
+            hex::encode(Ed25519SigningKey::from_bytes(seed).sign(&signed).to_bytes())
+        }
+        KeyPair::Secp256k1(pkcs8) => {
+            let signing =
+                EcdsaSigningKey::from_pkcs8_der(pkcs8).map_err(|_| Unsigned::SecretNotAKey)?;
+            let signature: EcdsaSignature = signing.sign(&signed);
+            BASE64.encode(signature.to_der().as_bytes())
+        }
+    };
+    let mut headers = BTreeMap::new();
+    headers.insert(provider.header(), signature);
+    if let Some(time) = provider.time_header() {
+        headers.insert(time, delivery.at.to_string());
+    }
+    if let Some(id) = provider.id_header() {
+        headers.insert(id, delivery.id.ok_or(Unsigned::NoId)?.to_string());
+    }
+    Ok(headers)
+}
+
+/// Whether `signature`, the value of the provider's signature header, is
+/// one the provider could have sent for `delivery` with the key pair `key`.
+/// A signature that is not one of the provider's is not one it could have
+/// sent.
+///
+/// # Errors
+///
+/// What [`headers_with_key_pair`] returns.
+pub fn verified_with_key_pair(
+    provider: Provider,
+    key: &KeyPair,
+    delivery: &Delivery<'_>,
+    signature: &str,
+) -> Result<bool, Unsigned> {
+    its_key(provider, key)?;
+    let signed = signed_bytes(provider, delivery)?;
+    Ok(match public_key(key)? {
+        PublicKey::Ed25519(public) => {
+            let (Ok(verifier), Ok(offered)) =
+                (Ed25519VerifyingKey::from_bytes(&public), hex::decode(signature.trim()))
+            else {
+                return Ok(false);
+            };
+            let Ok(offered) = Ed25519Signature::from_slice(&offered) else {
+                return Ok(false);
+            };
+            verifier.verify(&signed, &offered).is_ok()
+        }
+        PublicKey::Secp256k1(public) => {
+            let (Ok(verifier), Ok(offered)) =
+                (EcdsaVerifyingKey::from_public_key_der(&public), BASE64.decode(signature.trim()))
+            else {
+                return Ok(false);
+            };
+            let Ok(offered) = EcdsaSignature::from_der(&offered) else {
+                return Ok(false);
+            };
+            // A signature with a high S is the provider's too, as OpenSSL
+            // and SendGrid's own helpers read it: taken to its low form first.
+            let offered = offered.normalize_s();
+            verifier.verify(&signed, &offered).is_ok()
+        }
+    })
 }
 
 /// The signatures in the value of the provider's signature header, as bytes,
@@ -793,8 +988,55 @@ mod tests {
         assert_eq!(signed_bytes(Provider::Twilio, &delivery).unwrap(), signed.as_bytes());
     }
 
+    /// The seed of an Ed25519 key pair made up for the tests: RFC 8032's
+    /// second, in its section 7.1, which publishes it.
+    const SEED: &str = "4ccd089b28ff96da9db6c346ec114e0f5b8a319f35aba624da8cf6ed4fb8a6fb";
+    /// The public key of that seed, as RFC 8032 publishes it.
+    const PUBLIC: &str = "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c";
+    /// An ECDSA key over secp256k1 made with OpenSSL 3.0.13 for the tests,
+    /// as PKCS#8 in DER and in base64.
+    const PKCS8: &str = "MIGEAgEAMBAGByqGSM49AgEGBSuBBAAKBG0wawIBAQQg/214rqPXU8AmPN7oIaJnX7MGul7FQYRkmap8aVWrasuhRANCAATOymg/2ik3uGhvNlXUGrAN2qOw11I5Ix6Eynd/5AlmjQmQmkf1GPmtt6Vtnrsu+U32sEAgZCQONjEf9Fpzgnsi";
+    /// Its public key, as X.509 writes it, in base64.
+    const X509: &str = "MFYwEAYHKoZIzj0CAQYFK4EEAAoDQgAEzspoP9opN7hobzZV1BqwDdqjsNdSOSMehMp3f+QJZo0JkJpH9Rj5rbelbZ67LvlN9rBAIGQkDjYxH/Rac4J7Ig==";
+    /// Another such key, made the same way, for a forger.
+    const OTHER_PKCS8: &str = "MIGEAgEAMBAGByqGSM49AgEGBSuBBAAKBG0wawIBAQQghVM5i9tViLBlgQf6Of82xccEVrvPmU/GdP2AegrNxC+hRANCAAQqsYf8RTtHnjq0J3QnhYZjfI0K9Afi0HsS0OybIyf/LsFQbqDnQvmm+g5knUtChpjUEuv3o0IONYfXgDcXuRXY";
+    /// What OpenSSL 3.0.13 signs the time and the body with the test key:
+    /// the ASN.1 DER of the signature, in base64.
+    const X509_SIGNATURE: &str = "MEUCIH1ZGiFaqRTcLens0o2O3/udVqo8zNeSUAL9cjsAcCeAAiEAqiF/ASw3XFL6R5O4TeifIsiR4Dm4hdD/Dp/Fj4+wyW0=";
+
+    fn discord() -> KeyPair {
+        key_pair(Provider::Discord, SEED).unwrap()
+    }
+
+    fn sendgrid() -> KeyPair {
+        key_pair(Provider::Sendgrid, PKCS8).unwrap()
+    }
+
     #[test]
-    fn the_two_who_sign_with_a_key_pair_give_the_bytes_and_no_signature() {
+    fn the_key_pair_is_the_one_rfc_8032_names() {
+        // RFC 8032, section 7.1, TEST 1: a seed, the public key it gives,
+        // and the signature of no bytes.
+        let seed: [u8; 32] =
+            hex::decode("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60")
+                .unwrap()
+                .try_into()
+                .unwrap();
+        assert_eq!(
+            public_key_written(&KeyPair::Ed25519(seed)).unwrap(),
+            "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a"
+        );
+        let signature = Ed25519SigningKey::from_bytes(&seed).sign(b"");
+        assert_eq!(
+            hex::encode(signature.to_bytes()),
+            "e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e06522490155\
+             5fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b"
+        );
+        // The key made up for the tests gives the public key RFC 8032 names.
+        assert_eq!(public_key_written(&discord()).unwrap(), PUBLIC);
+    }
+
+    #[test]
+    fn the_two_who_sign_with_a_key_pair_sign_as_their_providers_do() {
         let delivery = delivery();
         for provider in [Provider::Discord, Provider::Sendgrid] {
             assert!(!provider.scheme().with_shared_secret());
@@ -807,10 +1049,100 @@ mod tests {
             );
             assert!(provider.time_header().is_some());
         }
-        assert_eq!(Provider::Discord.time_header(), Some("X-Signature-Timestamp"));
+
+        // Discord: the signature in hexadecimal, and the time beside it.
+        let sent = headers_with_key_pair(Provider::Discord, &discord(), &delivery).unwrap();
+        assert_eq!(sent["X-Signature-Timestamp"], AT.to_string());
+        let signature = sent["X-Signature-Ed25519"].as_str();
+        // What OpenSSL 3.0.13 signs the time and the body with that key.
         assert_eq!(
-            Provider::Sendgrid.time_header(),
-            Some("X-Twilio-Email-Event-Webhook-Timestamp")
+            signature,
+            "a0f978d15cb0757a046768612e11b777ed403679627cd24871c5e55e96cf0f29\
+             d4019964ed7a900047b889818e9ad33e7de8d7ba898304ce33602b7e5067e10c"
+        );
+        assert_eq!(
+            verified_with_key_pair(Provider::Discord, &discord(), &delivery, signature),
+            Ok(true)
+        );
+        // Another key, or a body changed by one byte, refuses it; so does a
+        // signature that is not one of the provider's.
+        let other = KeyPair::Ed25519([7; 32]);
+        assert_eq!(
+            verified_with_key_pair(Provider::Discord, &other, &delivery, signature),
+            Ok(false)
+        );
+        let changed = Delivery::now(b"{\"type\":\"ping\"}").at(AT);
+        assert_eq!(
+            verified_with_key_pair(Provider::Discord, &discord(), &changed, signature),
+            Ok(false)
+        );
+        assert_eq!(
+            verified_with_key_pair(Provider::Discord, &discord(), &delivery, "not hex"),
+            Ok(false)
+        );
+
+        // SendGrid: the signature in base64 as ASN.1 DER, which opens with a
+        // SEQUENCE, and the time beside it.
+        let sent = headers_with_key_pair(Provider::Sendgrid, &sendgrid(), &delivery).unwrap();
+        assert_eq!(sent["X-Twilio-Email-Event-Webhook-Timestamp"], AT.to_string());
+        let signature = sent["X-Twilio-Email-Event-Webhook-Signature"].as_str();
+        assert_eq!(BASE64.decode(signature).unwrap()[0], 0x30);
+        assert_eq!(
+            verified_with_key_pair(Provider::Sendgrid, &sendgrid(), &delivery, signature),
+            Ok(true),
+            "what the mock signs holds under its own check"
+        );
+        assert_eq!(public_key_written(&sendgrid()).unwrap(), X509);
+        // What OpenSSL 3.0.13 signs the time and the body with that key.
+        assert_eq!(
+            verified_with_key_pair(Provider::Sendgrid, &sendgrid(), &delivery, X509_SIGNATURE),
+            Ok(true),
+            "what OpenSSL signs holds"
+        );
+        // Another key, or a body changed by one byte, refuses it; so does a
+        // signature that is not ASN.1 DER in base64.
+        let other = key_pair(Provider::Sendgrid, OTHER_PKCS8).unwrap();
+        assert_eq!(
+            verified_with_key_pair(Provider::Sendgrid, &other, &delivery, signature),
+            Ok(false)
+        );
+        assert_eq!(
+            verified_with_key_pair(Provider::Sendgrid, &other, &delivery, X509_SIGNATURE),
+            Ok(false)
+        );
+        assert_eq!(
+            verified_with_key_pair(Provider::Sendgrid, &sendgrid(), &changed, signature),
+            Ok(false)
+        );
+        assert_eq!(
+            verified_with_key_pair(Provider::Sendgrid, &sendgrid(), &delivery, "AAAA"),
+            Ok(false)
+        );
+
+        // A key of the other kind, or one given for a provider that signs
+        // with a shared secret, is named; so is a secret that is no key.
+        for (provider, key) in [
+            (Provider::Discord, &sendgrid()),
+            (Provider::Sendgrid, &discord()),
+            (Provider::Stripe, &discord()),
+        ] {
+            assert_eq!(
+                headers_with_key_pair(provider, key, &delivery),
+                Err(Unsigned::SecretNotAKey),
+                "{provider:?}"
+            );
+            assert_eq!(
+                verified_with_key_pair(provider, key, &delivery, "00"),
+                Err(Unsigned::SecretNotAKey),
+                "{provider:?}"
+            );
+        }
+        assert_eq!(key_pair(Provider::Stripe, SECRET), Err(Unsigned::SecretNotAKey));
+        assert_eq!(key_pair(Provider::Discord, "not a key"), Err(Unsigned::SecretNotAKey));
+        assert_eq!(key_pair(Provider::Sendgrid, "AAAA"), Ok(KeyPair::Secp256k1(vec![0; 3])));
+        assert_eq!(
+            public_key_written(&KeyPair::Secp256k1(vec![0; 3])),
+            Err(Unsigned::SecretNotAKey)
         );
     }
 
@@ -941,7 +1273,7 @@ mod tests {
         );
         assert_eq!(
             Unsigned::KeyPair.to_string(),
-            "signed with a key pair, which this table does not compute"
+            "signed with a key of its own, and not with a shared secret"
         );
     }
 

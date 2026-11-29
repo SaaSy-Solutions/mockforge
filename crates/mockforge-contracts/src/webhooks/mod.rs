@@ -30,7 +30,8 @@ use serde_json::Value;
 use crate::range::exchange::{held, Exchange};
 use crate::range::is_word;
 use crate::webhook_signatures::{
-    headers, verified, Delivery as Signed, Provider, Scheme, Unsigned,
+    headers, headers_with_key_pair, key_pair, public_key_written, verified, verified_with_key_pair,
+    Delivery as Signed, Provider, Scheme, Unsigned,
 };
 
 /// The `kind` of the file that says which webhooks the mock is to send.
@@ -378,13 +379,26 @@ impl Webhooks {
             return Some(format!("`id` is `{}`, not lowercase words joined by `-`", self.id));
         }
         match Provider::named(&self.provider) {
-            Some(provider) if provider.scheme().with_shared_secret() => {}
-            Some(_) => {
-                return Some(format!(
-                    "`{}` signs with a key of its own, which the mock does not sign with yet",
-                    self.provider
-                ));
+            Some(provider) if !provider.scheme().with_shared_secret() => {
+                let key = key_pair(provider, &self.secret).and_then(|key| public_key_written(&key));
+                if key.is_err() {
+                    return Some(
+                        match provider {
+                            Provider::Sendgrid => {
+                                "`secret` is to be an ECDSA key over secp256k1, as PKCS#8 in \
+                                 base64: what `openssl ecparam -name secp256k1 -genkey -noout | \
+                                 openssl pkcs8 -topk8 -nocrypt -outform DER | base64 -w0` gives"
+                            }
+                            _ => {
+                                "`secret` is to be the 32 bytes of an Ed25519 key, in \
+                                 hexadecimal: what `openssl rand -hex 32` gives"
+                            }
+                        }
+                        .to_string(),
+                    );
+                }
             }
+            Some(_) => {}
             None => {
                 let known: Vec<&str> = Provider::ALL.iter().map(|provider| provider.id()).collect();
                 return Some(format!(
@@ -522,20 +536,33 @@ impl Webhooks {
     pub fn event(&self, id: &str) -> Option<&Event> {
         self.events.iter().find(|event| event.id == id)
     }
+
+    /// The key the application checks the provider's signatures with, where
+    /// the provider signs with a key of its own: Discord's public key, in
+    /// hexadecimal, or SendGrid's, in base64. `None` where the provider
+    /// signs with a shared secret, or the secret is no key.
+    pub fn public_key(&self) -> Option<String> {
+        let provider = Provider::named(&self.provider)?;
+        if provider.scheme().with_shared_secret() {
+            return None;
+        }
+        public_key_written(&key_pair(provider, &self.secret).ok()?).ok()
+    }
 }
 
 /// The file MockForge begins a provider's webhooks with, as `webhooks
 /// write` writes it: two events, sent `0s` and `1s` after the mock starts,
 /// whose bodies are the provider's documented examples, trimmed where they
-/// run long. `None` for any other name, Discord and SendGrid among them:
-/// they sign with a key of their own, which the mock does not sign with.
+/// run long. `None` for any other name: every provider of the table has one.
 pub fn starter(provider: &str) -> Option<&'static str> {
     match provider {
         "clerk" => Some(include_str!("starters/clerk.json")),
+        "discord" => Some(include_str!("starters/discord.json")),
         "github" => Some(include_str!("starters/github.json")),
         "lemon-squeezy" => Some(include_str!("starters/lemon-squeezy.json")),
         "paddle" => Some(include_str!("starters/paddle.json")),
         "resend" => Some(include_str!("starters/resend.json")),
+        "sendgrid" => Some(include_str!("starters/sendgrid.json")),
         "shopify" => Some(include_str!("starters/shopify.json")),
         "slack" => Some(include_str!("starters/slack.json")),
         "stripe" => Some(include_str!("starters/stripe.json")),
@@ -590,6 +617,10 @@ impl Sending {
             url: self.form.as_ref().map(|_| webhooks.to.as_str()),
             parameters: &form,
         };
+        if !provider.scheme().with_shared_secret() {
+            let key = key_pair(provider, &webhooks.secret)?;
+            return verified_with_key_pair(provider, &key, &delivery, signature);
+        }
         verified(provider, &webhooks.secret, &delivery, signature)
     }
 }
@@ -658,7 +689,11 @@ pub fn signed(webhooks: &Webhooks, event: &Event, at: u64) -> Signature<Sending>
         url: sending.form.as_ref().map(|_| webhooks.to.as_str()),
         parameters: &form,
     };
-    let signed = headers(provider, secret, &delivery)?;
+    let signed = if provider.scheme().with_shared_secret() {
+        headers(provider, secret, &delivery)?
+    } else {
+        headers_with_key_pair(provider, &key_pair(provider, secret)?, &delivery)?
+    };
     sending
         .headers
         .extend(signed.into_iter().map(|(name, value)| (name.to_ascii_lowercase(), value)));
@@ -669,6 +704,11 @@ pub fn signed(webhooks: &Webhooks, event: &Event, at: u64) -> Signature<Sending>
 fn another_secret(provider: Provider) -> &'static str {
     match provider {
         Provider::Clerk | Provider::Resend | Provider::Svix => "whsec_YW5vdGhlciBzZWNyZXQ=",
+        // RFC 8032's first key of its tests, which it publishes.
+        Provider::Discord => "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60",
+        // An ECDSA key over secp256k1 made with OpenSSL for the tests, as the
+        // test key was.
+        Provider::Sendgrid => "MIGEAgEAMBAGByqGSM49AgEGBSuBBAAKBG0wawIBAQQghVM5i9tViLBlgQf6Of82xccEVrvPmU/GdP2AegrNxC+hRANCAAQqsYf8RTtHnjq0J3QnhYZjfI0K9Afi0HsS0OybIyf/LsFQbqDnQvmm+g5knUtChpjUEuv3o0IONYfXgDcXuRXY",
         Provider::Stripe => "whsec_another-secret",
         _ => "another-secret-made-up-for-the-test",
     }
@@ -1095,9 +1135,20 @@ mod tests {
     }
 
     /// A secret made up for each provider, as the table's own tests make one.
+    /// RFC 8032's second key of its tests, which it publishes, and the
+    /// public key it gives.
+    const DISCORD_SEED: &str = "4ccd089b28ff96da9db6c346ec114e0f5b8a319f35aba624da8cf6ed4fb8a6fb";
+    const DISCORD_PUBLIC: &str = "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c";
+    /// An ECDSA key over secp256k1 made with OpenSSL 3.0.13, as PKCS#8 in
+    /// base64, and its public key as X.509 writes it.
+    const SENDGRID_KEY: &str = "MIGEAgEAMBAGByqGSM49AgEGBSuBBAAKBG0wawIBAQQg/214rqPXU8AmPN7oIaJnX7MGul7FQYRkmap8aVWrasuhRANCAATOymg/2ik3uGhvNlXUGrAN2qOw11I5Ix6Eynd/5AlmjQmQmkf1GPmtt6Vtnrsu+U32sEAgZCQONjEf9Fpzgnsi";
+    const SENDGRID_PUBLIC: &str = "MFYwEAYHKoZIzj0CAQYFK4EEAAoDQgAEzspoP9opN7hobzZV1BqwDdqjsNdSOSMehMp3f+QJZo0JkJpH9Rj5rbelbZ67LvlN9rBAIGQkDjYxH/Rac4J7Ig==";
+
     fn secret_of(provider: Provider) -> &'static str {
         match provider {
             Provider::Clerk | Provider::Resend | Provider::Svix => "whsec_YW5vdGhlciBzZWNyZXQ=",
+            Provider::Discord => DISCORD_SEED,
+            Provider::Sendgrid => SENDGRID_KEY,
             _ => "it's a secret to everybody",
         }
     }
@@ -1129,7 +1180,9 @@ mod tests {
         assert!(problem(|document| document["provider"] = "visa".into())
             .contains("no provider of the table"));
         assert!(problem(|document| document["provider"] = "discord".into())
-            .contains("signs with a key of its own"));
+            .contains("the 32 bytes of an Ed25519 key"));
+        assert!(problem(|document| document["provider"] = "sendgrid".into())
+            .contains("an ECDSA key over secp256k1"));
         assert!(problem(|document| document["to"] = "ftp://x".into())
             .contains("no address over http or https"));
         assert!(problem(|document| document["secret"] = "".into()).contains("`secret` is empty"));
@@ -1192,10 +1245,7 @@ mod tests {
     #[test]
     fn an_event_is_signed_as_its_provider_signs_it() {
         let at = 1_764_300_000u64;
-        for provider in Provider::ALL
-            .into_iter()
-            .filter(|provider| provider.scheme().with_shared_secret())
-        {
+        for provider in Provider::ALL {
             let mut changed = document();
             changed["provider"] = provider.id().into();
             changed["secret"] = secret_of(provider).into();
@@ -1403,10 +1453,33 @@ mod tests {
         let mut signing = |signature: &str, provider: &str| -> (Webhooks, Sending) {
             forged["events"][0]["signature"] = json!(signature);
             forged["provider"] = json!(provider);
+            let named = Provider::named(provider).expect("a provider of the table");
+            forged["secret"] = json!(secret_of(named));
             let webhooks = Webhooks::from_json(&forged.to_string(), "w").unwrap();
             let sending = signed(&webhooks, &webhooks.events[0], at).unwrap();
             (webhooks, sending)
         };
+
+        // With a key pair, as Discord and SendGrid sign: another key's
+        // signature is not the file's, and one for an hour before holds for
+        // its own time.
+        for (provider, public) in [("discord", DISCORD_PUBLIC), ("sendgrid", SENDGRID_PUBLIC)] {
+            let named = Provider::named(provider).expect("a provider of the table");
+            let time = named.time_header().expect("the time is signed").to_ascii_lowercase();
+            let (webhooks, sending) = signing("another-secret", provider);
+            assert_eq!(sending.headers[&time], at.to_string());
+            assert!(!sending
+                .is_signed_as_the_provider(&webhooks, &webhooks.events[0], at)
+                .unwrap());
+            let (webhooks, sending) = signing("stale", provider);
+            assert_eq!(webhooks.public_key().as_deref(), Some(public));
+            assert!(sending
+                .is_signed_as_the_provider(&webhooks, &webhooks.events[0], at - STALE_BY)
+                .unwrap());
+            assert!(!sending
+                .is_signed_as_the_provider(&webhooks, &webhooks.events[0], at)
+                .unwrap());
+        }
 
         // With no signature at all: none of the provider's headers.
         let (_, sending) = signing("none", "stripe");
@@ -1447,6 +1520,14 @@ mod tests {
         let problem = Webhooks::from_json(&forged.to_string(), "w").unwrap_err().to_string();
         assert!(
             problem.contains("`expect` is `refused`, and `reacts` names a request"),
+            "{problem}"
+        );
+        // A secret that is no key is named, where the provider signs with one.
+        forged["provider"] = json!("discord");
+        forged["secret"] = json!("whsec_demo");
+        let problem = Webhooks::from_json(&forged.to_string(), "w").unwrap_err().to_string();
+        assert!(
+            problem.contains("`secret` is to be the 32 bytes of an Ed25519 key"),
             "{problem}"
         );
     }

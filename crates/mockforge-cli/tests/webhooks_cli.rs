@@ -228,20 +228,29 @@ fn take(
     let Ok(event) = serde_json::from_slice::<Value>(&body) else {
         return;
     };
-    let Some(named) = webhooks.events.iter().find(|event_of| event_of.body["id"] == event["id"])
-    else {
+    let Some(named) = webhooks.events.iter().find(|event_of| event_of.body == event) else {
         return;
     };
-    // Stripe's header carries the time of signing: `t=<time>,v1=<hex>`.
-    let at = headers
-        .get("stripe-signature")
-        .map(String::as_str)
-        .unwrap_or("")
-        .split(',')
-        .next()
-        .and_then(|first| first.strip_prefix("t="))
-        .and_then(|time| time.parse().ok())
-        .unwrap_or_default();
+    // Stripe's signature header carries the time of signing, `t=<time>`;
+    // Discord's and SendGrid's are headers of their own.
+    let at = if webhooks.provider == "stripe" {
+        headers
+            .get("stripe-signature")
+            .map(String::as_str)
+            .unwrap_or("")
+            .split(',')
+            .next()
+            .and_then(|first| first.strip_prefix("t="))
+            .and_then(|time| time.parse().ok())
+            .unwrap_or_default()
+    } else {
+        let time_header =
+            mockforge_contracts::webhook_signatures::Provider::named(&webhooks.provider)
+                .and_then(|provider| provider.time_header())
+                .expect("a provider of the table, signing the time")
+                .to_ascii_lowercase();
+        headers.get(&time_header).and_then(|time| time.parse().ok()).unwrap_or_default()
+    };
     let sending = Sending {
         body,
         headers,
@@ -254,10 +263,8 @@ fn take(
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |since| since.as_secs());
     let fresh = now.saturating_sub(at) < 300;
-    record
-        .lock()
-        .unwrap()
-        .push((event["id"].as_str().unwrap_or_default().to_string(), signed));
+    let id = event["id"].as_str().filter(|id| !id.is_empty()).unwrap_or(&named.id);
+    record.lock().unwrap().push((id.to_string(), signed));
     // A sending whose signature does not hold is refused, as an application
     // that checks the signature refuses it.
     answer(stream, if signed && fresh { 200 } else { 400 }, "{\"received\":true}");
@@ -698,6 +705,150 @@ fn forged_sendings_are_refused_as_the_file_expects_and_the_judge_agrees() {
 }
 
 #[test]
+fn the_two_who_sign_with_a_key_pair_are_sent_as_their_providers_sign() {
+    // For each: its two events, the title of its file, the public key its
+    // starter's key gives, as the check names it, and the headers its
+    // signature and its time are sent in.
+    for (provider, events, title, public, headers) in [
+        (
+            "discord",
+            ("application-authorized", "entitlement-create"),
+            "An app's events",
+            "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c",
+            ("X-Signature-Ed25519", "X-Signature-Timestamp"),
+        ),
+        (
+            "sendgrid",
+            ("delivered", "deferred"),
+            "A sending's events",
+            "MFYwEAYHKoZIzj0CAQYFK4EEAAoDQgAEBRP1OVTkbkzFJHSqLWk20zbOvAotz4q2Jkx414p9ddxLrdTzqCmL873XPq2z16bbXWZfmUHaNqWDeQhhQN/I0Q==",
+            (
+                "X-Twilio-Email-Event-Webhook-Signature",
+                "X-Twilio-Email-Event-Webhook-Timestamp",
+            ),
+        ),
+    ] {
+        let workspace = tempfile::tempdir().unwrap();
+        let root = workspace.path();
+        fs::write(root.join(".env"), "").unwrap();
+        let webhooks = root.join(format!("{provider}.webhooks.json"));
+        let application = Application::start(&webhooks);
+        let api = root.join("api.json");
+        fs::write(&api, provider_api().to_string()).unwrap();
+
+        // The file MockForge begins the provider's webhooks with, as it is
+        // written, sent to the application, and an event signed with another
+        // key beside.
+        let (code, stdout, stderr) = run(&[
+            "webhooks",
+            "write",
+            provider,
+            "--output",
+            &shown(&webhooks),
+        ]);
+        assert_eq!((code, stderr.as_str()), (0, ""), "{stdout}");
+        let mut file: Value =
+            serde_json::from_str(&fs::read_to_string(&webhooks).unwrap()).unwrap();
+        assert_eq!(file["provider"], json!(provider));
+        file["to"] = json!(format!("{}/webhooks/{provider}", application.url));
+        file["events"].as_array_mut().unwrap().push(json!({
+            "id": "forged-another-key",
+            "body": { "forged": true },
+            "on": { "after": "0s" },
+            "signature": "another-secret",
+            "expect": "refused"
+        }));
+        fs::write(&webhooks, file.to_string()).unwrap();
+        let deliveries = root.join("deliveries.jsonl");
+        let mock = Mockserve::start(
+            root,
+            &[
+                "--spec",
+                &shown(&api),
+                "--webhooks",
+                &shown(&webhooks),
+                "--webhook-log",
+                &shown(&deliveries),
+            ],
+        )
+        .unwrap();
+        // The two of the file are taken at once; the forged one is refused
+        // and so sent three times.
+        wait_until(|| {
+            fs::read_to_string(&deliveries)
+                .map(|written| written.lines().count() == 5)
+                .unwrap_or(false)
+        });
+        drop(mock);
+
+        // Each signature is held to the public key of the file's key: the
+        // two of the file hold, and the one signed with another key does not.
+        let taken = application.taken();
+        let of = |id: &str| taken.iter().filter(|(seen, _)| seen == id).count();
+        assert_eq!(
+            (of(events.0), of(events.1), of("forged-another-key")),
+            (1, 1, 3),
+            "{provider}: {taken:?}"
+        );
+        let holds =
+            |id: &str| taken.iter().find(|(seen, _)| seen == id).map(|(_, signed)| *signed);
+        assert_eq!(
+            (
+                holds(events.0),
+                holds(events.1),
+                holds("forged-another-key")
+            ),
+            (Some(true), Some(true), Some(false)),
+            "{provider}: {taken:?}"
+        );
+
+        let (code, stdout, stderr) = run(&[
+            "webhooks",
+            "judge",
+            "--webhooks",
+            &shown(&webhooks),
+            "--deliveries",
+            &shown(&deliveries),
+        ]);
+        assert_eq!((code, stderr.as_str()), (0, ""), "{stdout}");
+        assert_eq!(
+            stdout,
+            format!(
+                "webhooks `{provider}`: {title}\ndeliveries {}\nevents\n  {:<11} {:<26} attempt 1 answered 200\n  {:<11} {:<26} attempt 1 answered 200\n  {:<11} {:<26} 3 attempt(s), answered 400, 400, 400\n3 of 3 event(s) ended as the file expects: 2 taken, 1 refused\n",
+                shown(&deliveries),
+                "taken",
+                events.0,
+                "taken",
+                events.1,
+                "refused",
+                "forged-another-key"
+            )
+        );
+        // What was sent carried the provider's headers, and never the key.
+        let written = fs::read_to_string(&deliveries).unwrap();
+        for header in [headers.0, headers.1] {
+            assert!(
+                written.contains(&format!("\"{}\"", header.to_ascii_lowercase())),
+                "{written}"
+            );
+        }
+        assert!(!written.contains(file["secret"].as_str().unwrap()), "{written}");
+
+        // The check names the public key the application checks with.
+        let (code, checked) = document(&[
+            "webhooks",
+            "check",
+            "--webhooks",
+            &shown(&webhooks),
+            "--format",
+            "json",
+        ]);
+        assert_eq!(code, 0);
+        assert_eq!(checked["public_key"], json!(public));
+    }
+}
+
+#[test]
 fn a_file_the_provider_cannot_send_from_stops_the_mock_before_it_listens() {
     let workspace = tempfile::tempdir().unwrap();
     let root = workspace.path();
@@ -1031,11 +1182,11 @@ fn the_check_says_whether_the_provider_can_send_from_a_file() {
     // A file the mock cannot send from is refused before anything is checked.
     let bad = root.join("bad.webhooks.json");
     let mut broken = file.clone();
-    broken["provider"] = json!("discord");
+    broken["provider"] = json!("sendgrid");
     fs::write(&bad, broken.to_string()).unwrap();
     let (code, stdout, stderr) = run(&["webhooks", "check", "--webhooks", &shown(&bad)]);
     assert_eq!((code, stdout.as_str()), (2, ""));
-    assert!(stderr.contains("signs with a key of its own"), "{stderr}");
+    assert!(stderr.contains("an ECDSA key over secp256k1"), "{stderr}");
     let (code, _, stderr) = run(&[
         "webhooks",
         "check",
@@ -1052,10 +1203,12 @@ fn a_starter_is_written_for_each_provider_the_mock_can_send_as() {
     let root = workspace.path();
     for provider in [
         "clerk",
+        "discord",
         "github",
         "lemon-squeezy",
         "paddle",
         "resend",
+        "sendgrid",
         "shopify",
         "slack",
         "stripe",
@@ -1070,6 +1223,31 @@ fn a_starter_is_written_for_each_provider_the_mock_can_send_as() {
         // What was written is a file the mock can send from.
         let (code, _, stderr) = run(&["webhooks", "check", "--webhooks", &shown(&file)]);
         assert_eq!((code, stderr.as_str()), (0, ""), "{provider}");
+    }
+
+    // Discord and SendGrid sign with a key pair: the check names the public
+    // key the application checks with.
+    for (provider, public) in [
+        ("discord", "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c"),
+        ("sendgrid", "MFYwEAYHKoZIzj0CAQYFK4EEAAoDQgAEBRP1OVTkbkzFJHSqLWk20zbOvAotz4q2Jkx414p9ddxLrdTzqCmL873XPq2z16bbXWZfmUHaNqWDeQhhQN/I0Q=="),
+    ] {
+        let file = root.join(format!("{provider}.webhooks.json"));
+        let (code, checked) = document(&[
+            "webhooks",
+            "check",
+            "--webhooks",
+            &shown(&file),
+            "--format",
+            "json",
+        ]);
+        assert_eq!(code, 0);
+        assert_eq!(checked["public_key"], json!(public));
+        let (code, stdout, stderr) = run(&["webhooks", "check", "--webhooks", &shown(&file)]);
+        assert_eq!((code, stderr.as_str()), (0, ""), "{stdout}");
+        assert!(
+            stdout.contains(&format!("\npublic key  {public}\n")),
+            "{stdout}"
+        );
     }
 
     // Stripe's in full, written again to see the whole of what it says.
@@ -1091,17 +1269,7 @@ fn a_starter_is_written_for_each_provider_the_mock_can_send_as() {
     assert_eq!((code, stdout.as_str()), (2, ""));
     assert!(stderr.contains("is there already"), "{stderr}");
 
-    // Two providers sign with a key of their own; any other name is no provider.
-    let (code, stdout, stderr) = run(&[
-        "webhooks",
-        "write",
-        "discord",
-        "--output",
-        &shown(&root.join("discord.json")),
-    ]);
-    assert_eq!((code, stdout.as_str()), (2, ""));
-    assert!(stderr.contains("`discord` signs with a key of its own"), "{stderr}");
-    assert!(!root.join("discord.json").exists());
+    // Any other name is no provider.
     let (code, _, stderr) = run(&[
         "webhooks",
         "write",
@@ -1110,5 +1278,5 @@ fn a_starter_is_written_for_each_provider_the_mock_can_send_as() {
         &shown(&root.join("visa.json")),
     ]);
     assert_eq!(code, 2);
-    assert!(stderr.contains("`visa` is no provider a file can be begun for; the providers are clerk, github, lemon-squeezy"), "{stderr}");
+    assert!(stderr.contains("`visa` is no provider a file can be begun for; the providers are clerk, discord, github, lemon-squeezy"), "{stderr}");
 }
