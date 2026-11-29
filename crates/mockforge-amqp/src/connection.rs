@@ -1709,17 +1709,13 @@ impl AmqpConnection {
 
         tracing::debug!("Basic.Reject: delivery_tag={}, requeue={}", delivery_tag, requeue);
 
-        // Handle requeue if requested
         if requeue {
-            if let Some(ch) = self.channels.get_mut(&channel) {
-                if let Some(unacked) = ch.unacked_messages.remove(&delivery_tag) {
-                    let mut queues = self.queues.write().await;
-                    if let Some(queue) = queues.get_queue_mut(&unacked.queue_name) {
-                        let msg = unacked.message;
-                        // Mark as redelivered somehow - we'd need to track this
-                        queue.messages.push_front(QueuedMessage::new(msg));
-                    }
-                }
+            let given_back = self
+                .channels
+                .get_mut(&channel)
+                .and_then(|ch| ch.unacked_messages.remove(&delivery_tag));
+            if let Some(unacked) = given_back {
+                self.requeue(vec![unacked]).await?;
             }
         } else {
             // requeue=false: pop the unacked message and, if the
@@ -1737,6 +1733,37 @@ impl AmqpConnection {
 
         self.metrics.record_reject();
         Ok(true)
+    }
+
+    /// Puts messages a consumer gave back at the head of their queues, as
+    /// ones that are to be redelivered, and delivers them to the consumers of
+    /// those queues: a message given back with `basic.nack`, `basic.reject`
+    /// or `basic.recover`, requeue set, reaches an available consumer at
+    /// once, the one that gave it back included, with `redelivered` set
+    /// (#1696). `given_back` is in the order the messages were delivered in,
+    /// and that is the order they are delivered again in.
+    async fn requeue(&mut self, given_back: Vec<UnackedMessage>) -> io::Result<()> {
+        let mut to_deliver: Vec<String> = Vec::new();
+        {
+            let mut queues = self.queues.write().await;
+            // Each goes to the head of its queue: the last delivered goes
+            // back first, and the first is at the head again.
+            for unacked in given_back.into_iter().rev() {
+                let again = QueuedMessage::again(unacked.message, unacked.redelivered);
+                if let Some(queue) = queues.get_queue_mut(&unacked.queue_name) {
+                    queue.messages.push_front(again);
+                }
+                if !to_deliver.contains(&unacked.queue_name) {
+                    to_deliver.push(unacked.queue_name);
+                }
+            }
+        }
+        // Delivered once every message is back, so that a consumer has them in
+        // the order they were delivered in.
+        for queue_name in to_deliver {
+            self.deliver_to_consumers(&queue_name).await?;
+        }
+        Ok(())
     }
 
     /// If `queue_name` is configured with an `x-dead-letter-exchange`,
@@ -1795,7 +1822,7 @@ impl AmqpConnection {
             let Some(ch) = self.channels.get_mut(&channel) else {
                 return Ok(true);
             };
-            let tags: Vec<u64> = if multiple {
+            let mut tags: Vec<u64> = if multiple {
                 ch.unacked_messages
                     .keys()
                     .filter(|&&tag| tag <= delivery_tag)
@@ -1804,20 +1831,23 @@ impl AmqpConnection {
             } else {
                 vec![delivery_tag]
             };
+            // In the order they were delivered in, so that they go back in it.
+            tags.sort_unstable();
             tags.into_iter().filter_map(|t| ch.unacked_messages.remove(&t)).collect()
         };
 
-        for unacked in popped {
-            if requeue {
-                let mut queues = self.queues.write().await;
-                if let Some(queue) = queues.get_queue_mut(&unacked.queue_name) {
-                    queue.messages.push_front(QueuedMessage::new(unacked.message));
-                }
-            } else {
+        if requeue {
+            let given_back = popped.len();
+            self.requeue(popped).await?;
+            for _ in 0..given_back {
+                self.metrics.record_reject();
+            }
+        } else {
+            for unacked in popped {
                 // requeue=false + DLX configured → republish there.
                 self.dead_letter(&unacked.queue_name, unacked.message).await;
+                self.metrics.record_reject();
             }
-            self.metrics.record_reject();
         }
 
         Ok(true)
@@ -1828,24 +1858,29 @@ impl AmqpConnection {
 
         tracing::debug!("Basic.Recover: requeue={}", requeue);
 
-        // Redeliver all unacked messages
-        if let Some(ch) = self.channels.get_mut(&channel) {
-            if requeue {
-                let messages: Vec<_> = ch.unacked_messages.drain().collect();
-                for (_, unacked) in messages {
-                    let mut queues = self.queues.write().await;
-                    if let Some(queue) = queues.get_queue_mut(&unacked.queue_name) {
-                        queue.messages.push_front(QueuedMessage::new(unacked.message));
-                    }
-                }
-            }
-        }
-
         // Send Recover-Ok
         let mut payload = Vec::new();
         payload.extend_from_slice(&class_id::BASIC.to_be_bytes());
         payload.extend_from_slice(&0x6Fu16.to_be_bytes()); // Recover-Ok
         self.send_method_frame(channel, &payload).await?;
+
+        // Every unacked message goes back to its queue, and to a consumer,
+        // as one that is to be redelivered, in the order they were delivered
+        // in. After Recover-Ok: a client waits for it before it reads what
+        // the recover brought back.
+        if requeue {
+            let given_back: Vec<UnackedMessage> = self
+                .channels
+                .get_mut(&channel)
+                .map(|ch| {
+                    let mut given_back: Vec<(u64, UnackedMessage)> =
+                        ch.unacked_messages.drain().collect();
+                    given_back.sort_by_key(|(tag, _)| *tag);
+                    given_back.into_iter().map(|(_, unacked)| unacked).collect()
+                })
+                .unwrap_or_default();
+            self.requeue(given_back).await?;
+        }
 
         Ok(true)
     }
