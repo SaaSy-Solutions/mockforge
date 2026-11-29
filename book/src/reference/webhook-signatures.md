@@ -74,4 +74,4 @@ Where a provider changes how it signs, the row changes with it, and the test wit
 
 ## Where it is going
 
-The range's `webhooks` pack plants an endpoint that takes a provider's event with no signature at all. A mock that sends a provider's webhooks itself, signed as the provider signs them and with a delivery log to read them back from, is what this table is the first step of.
+The range's `webhooks` pack plants, for every provider of the table, an endpoint that takes its event with no signature at all, and a test holds the pack to the table: a provider added here fails it until the pack takes its events. A mock that sends a provider's webhooks itself, signed as the provider signs them and with a delivery log to read them back from, is `serve --webhooks`: see [Webhooks: the Provider's Side](../user-guide/webhooks.md).

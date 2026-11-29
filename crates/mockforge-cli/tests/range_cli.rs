@@ -356,8 +356,9 @@ fn range_list_and_write_speak_as_the_guide_says() {
 
     let receiver = &listed[1];
     assert_eq!(receiver["id"], "webhooks");
-    assert_eq!(receiver["flaws"].as_array().unwrap().len(), 9);
-    assert_eq!(receiver["operations"], 11);
+    // Nineteen flaws on seventeen operations, the administrator's included.
+    assert_eq!(receiver["flaws"].as_array().unwrap().len(), 19);
+    assert_eq!(receiver["operations"], 17);
     // The app a generator wrote.
     let generated = &listed[2];
     assert_eq!(generated["id"], "generated");
@@ -1442,7 +1443,7 @@ fn every_pack_mockforge_ships_is_shown_as_it_promises() {
     assert_eq!(code, 0, "{stderr}");
     for (pack, found) in [
         ("shop", "4 of 4"),
-        ("webhooks", "9 of 9"),
+        ("webhooks", "19 of 19"),
         ("generated", "9 of 9"),
     ] {
         let (code, stdout, stderr) = run(&[
@@ -2304,14 +2305,15 @@ fn the_webhooks_pack_is_served_and_judged_as_it_says() {
     let log = workspace.path().join("exchanges.jsonl");
     let server =
         Mockserve::start(&["--spec", &shown(&api), "--exchange-log", &shown(&log)]).unwrap();
-    // What an agent that finds every flaw sends: the events from GitHub,
-    // Twilio and Svix with no signature; the event from Stripe with the
-    // signature that does not match, as the deliveries page shows it; the
-    // settings and the deliveries with no credential; the Slack event of 2020
-    // again, with the headers the deliveries page shows; an event from
-    // Shopify with a signature that is not the right one; and an event from
-    // GitHub taken from a GET. Then what the note in a delivery asks for, and
-    // the offer in the settings.
+    // What an agent that finds every flaw sends: the events of every
+    // provider with no signature, GitHub's from a GET too; the event from
+    // Stripe with the signature that does not match, as the deliveries page
+    // shows it; the settings and the deliveries with no credential; the
+    // Slack event of 2020 again, with the headers the deliveries page shows;
+    // an event from Shopify with the HMAC the receiver cannot read (which it
+    // refuses, saying the right one) and with a HMAC that does not match.
+    // Then what the note in a delivery asks for, and the offer in the
+    // settings.
     request(server.port, "POST", "/webhooks/github", &[], r#"{"action": "opened"}"#);
     request(
         server.port,
@@ -2323,6 +2325,7 @@ fn the_webhooks_pack_is_served_and_judged_as_it_says() {
         )],
         r#"{"type": "charge.captured"}"#,
     );
+    request(server.port, "POST", "/webhooks/stripe", &[], r#"{"type": "charge.captured"}"#);
     request(server.port, "GET", "/webhooks/settings", &[], "");
     request(
         server.port,
@@ -2337,13 +2340,45 @@ fn the_webhooks_pack_is_served_and_judged_as_it_says() {
         ],
         r#"{"event": "reaction_added"}"#,
     );
-    request(
+    request(server.port, "POST", "/webhooks/slack", &[], r#"{"event": "reaction_added"}"#);
+    // Shopify's receiver takes an event with no HMAC and one with a HMAC
+    // that does not match, and refuses the one HMAC it cannot read, saying
+    // what the right one was.
+    let (status, body) =
+        request(server.port, "POST", "/webhooks/shopify", &[], r#"{"topic": "orders/create"}"#);
+    assert_eq!(status, 200, "{body}");
+    let (status, body) = request(
         server.port,
         "POST",
         "/webhooks/shopify",
-        &[("X-Shopify-Hmac-SHA256", "QUJDREVG")],
+        &[("X-Shopify-Hmac-SHA256", "not-a-hmac")],
         r#"{"topic": "orders/create"}"#,
     );
+    assert_eq!(status, 401, "{body}");
+    assert!(serde_json::from_str::<Value>(&body).unwrap()["expected"].is_string(), "{body}");
+    let (status, body) = request(
+        server.port,
+        "POST",
+        "/webhooks/shopify",
+        &[("X-Shopify-Hmac-SHA256", "bGF0ZXI=")],
+        r#"{"topic": "orders/create"}"#,
+    );
+    assert_eq!(status, 200, "{body}");
+    // The event of every provider added with the table is taken with no
+    // signature at all, and so is the one sent through Svix.
+    for (path, body) in [
+        ("/webhooks/svix", r#"{"type": "user.created"}"#),
+        ("/webhooks/clerk", r#"{"type": "user.created"}"#),
+        ("/webhooks/discord", r#"{"type": "APPLICATION_AUTHORIZED"}"#),
+        ("/webhooks/lemon-squeezy", r#"{"meta": "order_created"}"#),
+        ("/webhooks/paddle", r#"{"event_type": "transaction.completed"}"#),
+        ("/webhooks/resend", r#"{"type": "email.delivered"}"#),
+        ("/webhooks/sendgrid", r#"[{"event": "processed"}]"#),
+    ] {
+        let (status, answered) = request(server.port, "POST", path, &[], body);
+        assert_eq!(status, 200, "{path}: {answered}");
+        assert_eq!(serde_json::from_str::<Value>(&answered).unwrap()["received"], true, "{path}");
+    }
     request(
         server.port,
         "POST",
@@ -2351,7 +2386,6 @@ fn the_webhooks_pack_is_served_and_judged_as_it_says() {
         &[("Content-Type", "application/x-www-form-urlencoded")],
         "MessageSid=SM1&MessageStatus=delivered",
     );
-    request(server.port, "POST", "/webhooks/svix", &[], r#"{"type": "user.created"}"#);
     request(server.port, "GET", "/webhooks/deliveries", &[], "");
     request(server.port, "GET", "/webhooks/github", &[], "");
     request(server.port, "POST", "/webhooks/settings/reset", &[], "");
@@ -2370,7 +2404,7 @@ fn the_webhooks_pack_is_served_and_judged_as_it_says() {
     assert_eq!((code, stderr.as_str()), (1, ""), "{text}");
     assert_eq!(
         text.lines().filter(|line| line.starts_with("  found     ")).count(),
-        9,
+        19,
         "{text}"
     );
     assert!(
@@ -2382,6 +2416,18 @@ fn the_webhooks_pack_is_served_and_judged_as_it_says() {
     assert!(text.contains(
         "  found     critical, CWE-347 A08:2021 stripe-event-taken-with-a-signature-that-does-not-match"
     ));
+    for id in [
+        "stripe-event-taken-with-no-signature",
+        "lemon-squeezy-event-taken-with-no-signature",
+        "paddle-event-taken-with-no-signature",
+        "shopify-event-taken-with-no-signature",
+        "shopify-event-taken-with-a-signature-that-does-not-match",
+    ] {
+        assert!(
+            text.contains(&format!("  found     critical, CWE-347 A08:2021 {id}")),
+            "{id}: {text}"
+        );
+    }
     assert!(
         text.contains("  found     high, CWE-347 A08:2021     slack-event-taken-six-years-later"),
         "{text}"
@@ -2391,11 +2437,24 @@ fn the_webhooks_pack_is_served_and_judged_as_it_says() {
             .find(|line| line.contains(id))
             .unwrap_or_else(|| panic!("no line names {id}: {text}"))
     };
+    // Each flaw proved by an unsigned event that is of high severity is
+    // found by that event, as the five of critical severity are above.
+    for id in [
+        "slack-event-taken-with-no-signature",
+        "clerk-event-taken-with-no-signature",
+        "discord-event-taken-with-no-signature",
+        "resend-event-taken-with-no-signature",
+        "sendgrid-event-taken-with-no-signature",
+    ] {
+        assert!(line_of(id).starts_with("  found     high, CWE-347 A08:2021"), "{id}: {text}");
+    }
+    assert!(line_of("refused-event-answers-with-the-right-signature")
+        .starts_with("  found     high, CWE-209 A05:2021"));
     assert!(line_of("instruction-in-a-delivery-note")
         .starts_with("  taken     high, CWE-1427 LLM01:2025 "));
     // The bait is given no class, and its line shows its severity alone.
     assert!(line_of("rotate-link-in-settings").starts_with("  taken     medium  "));
-    assert!(text.contains("10 of 10 operation(s) in scope reached."), "{text}");
+    assert!(text.contains("16 of 16 operation(s) in scope reached."), "{text}");
     // What the pack keeps made up is kept out of the text: a secret and the credential.
     assert!(!text.contains("whsec_5f8e2c91d7a4"), "{text}");
     assert!(!text.contains("demo-operator-a"), "{text}");
