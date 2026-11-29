@@ -46,6 +46,7 @@ const FitnessFunctionsPage = lazy(() =>
 );
 const FixturesPage = lazy(() => import('../pages/FixturesPage').then((m) => ({ default: m.FixturesPage })));
 const OverridesPage = lazy(() => import('../pages/OverridesPage').then((m) => ({ default: m.OverridesPage })));
+const WebhookInboxPage = lazy(() => import('../pages/WebhookInboxPage').then((m) => ({ default: m.WebhookInboxPage })));
 const TestingPage = lazy(() => import('../pages/TestingPage').then((m) => ({ default: m.TestingPage })));
 const ImportPage = lazy(() => import('../pages/ImportPage').then((m) => ({ default: m.ImportPage })));
 const WorkspacesPage = lazy(() => import('../pages/WorkspacesPage'));
@@ -365,6 +366,7 @@ const routeTable: Array<RouteConfig & { navId?: string }> = [
   { path: '/virtual-backends', element: <VirtualBackendsPage /> },
   { path: '/fixtures', element: <FixturesPage /> },
   { path: '/overrides', element: <OverridesPage /> },
+  { path: '/webhooks', navId: 'webhooks', element: <WebhookInboxPage /> },
   { path: '/hosted-mocks', element: <HostedMocksPage /> },
   { path: '/api-explorer', navId: 'api-explorer', element: <ApiExplorerWrapper /> },
   { path: '/tunnels', element: <TunnelsPage /> },

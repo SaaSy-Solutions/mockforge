@@ -111,6 +111,7 @@ export const navSections: NavSection[] = [
       { id: 'hosted-mocks', labelKey: 'tab.hostedMocks', icon: Cloud },
       { id: 'fixtures', labelKey: 'tab.fixtures', icon: FileJson },
       { id: 'overrides', labelKey: 'tab.overrides', icon: Replace },
+      { id: 'webhooks', labelKey: 'tab.webhooks', icon: Mail },
       {
         id: 'virtual-backends',
         labelKey: 'tab.virtualBackends',
@@ -440,6 +441,7 @@ const navSearchKeywords: Record<string, string[]> = {
   'hosted-mocks': ['deploy', 'deployments', 'cloud mocks'],
   fixtures: ['responses', 'stubs', 'canned'],
   overrides: ['override', 'patch', 'rules', 'response rules', 'json patch'],
+  webhooks: ['inbox', 'provider', 'sendings', 'deliveries', 'events', 'stripe', 'signed'],
   config: ['settings', 'latency', 'validation', 'reality', 'environment', 'env vars'],
   organization: ['team', 'teams', 'members', 'invite', 'roles', 'sso', 'audit log'],
   billing: ['plan', 'subscription', 'invoices', 'payment', 'upgrade'],

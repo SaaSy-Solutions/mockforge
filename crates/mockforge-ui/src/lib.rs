@@ -103,6 +103,19 @@ pub(crate) fn merge_overrides_router(
     )
 }
 
+/// The inbox of the webhooks the mock sends, at the paths it has on the
+/// mock's own server, behind the admin server's access check.
+pub(crate) fn merge_webhooks_router(
+    app: axum::Router,
+    provider: std::sync::Arc<mockforge_http::webhooks::Provider>,
+) -> axum::Router {
+    app.merge(
+        axum::Router::new()
+            .nest("/__mockforge/api/webhooks", mockforge_http::webhooks::router(provider))
+            .layer(axum::middleware::from_fn(rbac::rbac_middleware)),
+    )
+}
+
 /// Like [`start_admin_server`], but sends the actual OS-assigned port through
 /// `bound_port_tx` once the listener has bound. Required when `addr.port() == 0`
 /// (ephemeral), because the OS picks the port and the caller needs to learn it.
@@ -151,6 +164,7 @@ pub async fn start_admin_server_notify(
         overrides,
         bound_port_tx,
         None,
+        None,
     )
     .await
 }
@@ -181,6 +195,9 @@ pub async fn start_admin_server_notify_with_authoring(
     overrides: Option<mockforge_core::SharedOverrides>,
     bound_port_tx: Option<tokio::sync::oneshot::Sender<u16>>,
     authoring: Option<handlers::ai_studio::AiAuthoringDefaults>,
+    // The provider of the webhooks the mock sends, where it sends any: its inbox
+    // is served here too, for the page of the admin UI that shows it.
+    webhooks: Option<std::sync::Arc<mockforge_http::webhooks::Provider>>,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     tracing::debug!(
         has_authoring_defaults = authoring.is_some(),
@@ -227,6 +244,9 @@ pub async fn start_admin_server_notify_with_authoring(
     }
     if let Some(overrides) = overrides {
         app = merge_overrides_router(app, overrides);
+    }
+    if let Some(provider) = webhooks {
+        app = merge_webhooks_router(app, provider);
     }
 
     // Optionally bring up the registry-admin (SQLite) sub-router if the

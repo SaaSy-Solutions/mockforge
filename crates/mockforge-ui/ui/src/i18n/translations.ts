@@ -47,6 +47,7 @@ const en: Dictionary = {
   'tab.virtualBackends': 'Virtual Backends',
   'tab.fixtures': 'Fixtures',
   'tab.overrides': 'Overrides',
+  'tab.webhooks': 'Webhook Inbox',
   'tab.hostedMocks': 'Hosted Mocks',
   'tab.apiExplorer': 'API Explorer',
   'tab.tunnels': 'Tunnels',

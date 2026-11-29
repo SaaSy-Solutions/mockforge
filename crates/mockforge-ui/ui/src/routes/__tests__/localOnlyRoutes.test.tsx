@@ -59,7 +59,7 @@ describe('local-only routes', () => {
       'mqtt-broker': '/mqtt-broker', 'kafka-broker': '/kafka-broker', 'amqp-broker': '/amqp-broker',
       chaos: '/chaos', recorder: '/recorder', 'behavioral-cloning': '/behavioral-cloning', incidents: '/incidents',
       traces: '/traces', metrics: '/metrics', performance: '/performance', 'contract-diff': '/contract-diff',
-      plugins: '/plugins', 'test-execution': '/test-execution',
+      plugins: '/plugins', 'test-execution': '/test-execution', webhooks: '/webhooks',
     };
     for (const id of localOnlyRouteIds) {
       if (localOnlyRouteExceptions.has(id)) continue;

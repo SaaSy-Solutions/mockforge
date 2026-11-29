@@ -33,6 +33,7 @@ async fn authoring_startup_refuses_non_loopback_without_credentials() {
             None,
             None,
             Some(mockforge_ui::handlers::ai_studio::AiAuthoringDefaults::new(Default::default())),
+            None,
         ),
     )
     .await
