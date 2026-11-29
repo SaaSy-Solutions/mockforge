@@ -276,6 +276,15 @@ control plane does:
   again as it was recorded, the same bytes under the same signature, so the
   application sees a delivery it has taken already.
 
+The admin UI shows the same inbox on its page **Webhook Inbox**, where the
+mock is started with the admin UI: the events of the file, each with a
+button to send it now, and the sendings, the latest first, with what became
+of each and a button to replay one. There the inbox is behind the admin
+UI's own access check and not the management credential: a login, or the
+credential where the mock has one. On a loopback address with neither
+set, the pages of the admin UI are readable without a login, this one
+with them; to send or to replay always asks for one.
+
 ## The inbox as MCP tools
 
 With `--mcp-mock` beside `--webhooks`, the mock's MCP server gains four tools
@@ -339,4 +348,3 @@ events
   `ping`; those two are composed from its field tables.
 - **A forged sending is one of three kinds**: no signature, another secret,
   or an hour old. Nothing else is sent on purpose.
-- **The admin UI does not show the inbox.**

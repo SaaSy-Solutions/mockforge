@@ -54,6 +54,8 @@ struct Mockserve {
     child: Child,
     /// The port its HTTP listener was given.
     port: u16,
+    /// The port of the admin UI's listener, once the server has printed it.
+    admin: Arc<Mutex<Option<u16>>>,
 }
 
 impl Mockserve {
@@ -84,10 +86,20 @@ impl Mockserve {
         let stdout = child.stdout.take().unwrap();
         let stderr = child.stderr.take().unwrap();
         let (ready_tx, ready_rx) = std::sync::mpsc::channel();
+        let admin = Arc::new(Mutex::new(None));
+        let admin_bound = admin.clone();
         // What the server prints is read to the end and let go of: a server
         // whose pipe fills up stops serving.
         std::thread::spawn(move || {
             for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+                if let Some(port) = line
+                    .split("Admin UI listening on http://")
+                    .nth(1)
+                    .and_then(|rest| rest.trim().rsplit(':').next())
+                    .and_then(|port| port.parse().ok())
+                {
+                    *admin_bound.lock().unwrap() = Some(port);
+                }
                 let port = line
                     .split("HTTP server listening on http://localhost:")
                     .nth(1)
@@ -113,7 +125,12 @@ impl Mockserve {
                 panic!("the server did not listen within two minutes");
             }
         };
-        Ok(Self { child, port })
+        Ok(Self { child, port, admin })
+    }
+
+    /// The port of the admin UI's listener, once the server has printed it.
+    fn admin_port(&self) -> Option<u16> {
+        *self.admin.lock().unwrap()
     }
 }
 
@@ -846,6 +863,90 @@ fn the_two_who_sign_with_a_key_pair_are_sent_as_their_providers_sign() {
         assert_eq!(code, 0);
         assert_eq!(checked["public_key"], json!(public));
     }
+}
+
+#[test]
+fn the_admin_server_serves_the_inbox_behind_its_access_check() {
+    let workspace = tempfile::tempdir().unwrap();
+    let root = workspace.path();
+    fs::write(root.join(".env"), "").unwrap();
+    let webhooks = root.join("stripe.webhooks.json");
+    let application = Application::start(&webhooks);
+    let api = root.join("provider.json");
+    fs::write(&api, provider_api().to_string()).unwrap();
+    fs::write(
+        &webhooks,
+        webhooks_of(&format!("{}/webhooks/stripe", application.url)).to_string(),
+    )
+    .unwrap();
+    let deliveries = root.join("deliveries.jsonl");
+    // The admin UI is asked for: without a configuration file it is off.
+    let mock = Mockserve::start(
+        root,
+        &[
+            "--spec",
+            &shown(&api),
+            "--webhooks",
+            &shown(&webhooks),
+            "--webhook-log",
+            &shown(&deliveries),
+            "--admin",
+        ],
+    )
+    .unwrap();
+    *application.mock.lock().unwrap() = Some(mock.port);
+    // The admin UI's server has a listener of its own.
+    wait_until(|| mock.admin_port().is_some());
+    let admin = mock.admin_port().unwrap();
+    let payouts = || application.taken().iter().filter(|(id, _)| id == "evt_2").count();
+
+    // The inbox's paths are the mock's own there, and none answers without
+    // a credential.
+    let (status, body) = asked(
+        admin,
+        "GET /__mockforge/api/webhooks/events HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
+    );
+    assert_eq!(status, 401, "{body}");
+    let (status, body) = asked(
+        admin,
+        "POST /__mockforge/api/webhooks/events/payout-paid/send HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
+    );
+    assert_eq!(status, 401, "{body}");
+    wait_until(|| payouts() == 1);
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(payouts(), 1, "a request without the credential sent one");
+
+    // With the management credential, the events of the file are listed and
+    // an event is sent now, to the application.
+    let (status, body) = asked(admin, management("GET", "/__mockforge/api/webhooks/events", true));
+    assert_eq!(status, 200, "{body}");
+    let events: Vec<Value> =
+        serde_json::from_str(&body).unwrap_or_else(|error| panic!("{error}: {body}"));
+    assert_eq!(
+        events.iter().map(|event| event["id"].as_str()).collect::<Vec<_>>(),
+        [Some("payment-intent-succeeded"), Some("payout-paid")]
+    );
+    let (status, body) = asked(
+        admin,
+        management("POST", "/__mockforge/api/webhooks/events/payout-paid/send", true),
+    );
+    assert_eq!(
+        (status, body.as_str()),
+        (202, "{\"event\":\"payout-paid\",\"sent\":\"now\"}"),
+        "{body}"
+    );
+    wait_until(|| payouts() == 2);
+
+    // The sendings are listed there, and one is read by its number.
+    wait_until(|| {
+        asked(admin, management("GET", "/__mockforge/api/webhooks/deliveries", true))
+            .1
+            .contains("payout-paid")
+    });
+    let (status, body) =
+        asked(admin, management("GET", "/__mockforge/api/webhooks/deliveries/1", true));
+    assert_eq!(status, 200, "{body}");
+    assert!(body.contains("\"event\":\"payout-paid\""), "{body}");
 }
 
 #[test]

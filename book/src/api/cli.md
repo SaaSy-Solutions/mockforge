@@ -1163,7 +1163,8 @@ sending as it was recorded. The [user
 guide](../user-guide/webhooks.md) shows a run end to end. With `--mcp-mock`
 too, the inbox is four tools of the mock's MCP server:
 `webhooks_list_deliveries`, `webhooks_get_delivery`, `webhooks_send_event`
-and `webhooks_replay_delivery`.
+and `webhooks_replay_delivery`. The admin UI has a page for the inbox,
+**Webhook Inbox**, where the mock is started with the admin UI.
 
 An event can be sent as a forger would send it, with `signature` in the file:
 `none`, with none of the provider's headers; `another-secret`, signed with a

@@ -2755,6 +2755,7 @@ pub async fn handle_serve(
                 mockai,
                 overrides,
                 chaos_listener_cfg,
+                webhooks,
             )
         }
         #[cfg(not(feature = "admin"))]
@@ -2772,6 +2773,7 @@ pub async fn handle_serve(
         mockai,
         overrides,
         chaos_listener_cfg,
+        webhooks,
     ) = http_setup;
     #[cfg(all(feature = "http", not(feature = "admin")))]
     let (http_app, chaos_listener_cfg) = http_setup;
@@ -3665,6 +3667,8 @@ pub async fn handle_serve(
                         Some(overrides.clone()),
                         Some(admin_bound_tx),
                         Some(mockforge_ui::handlers::ai_studio::AiAuthoringDefaults::new(authoring_behavior_for_admin)),
+                        // The inbox, for the page of the admin UI that shows it.
+                        webhooks,
                     ) => {
                         result.map_err(|e| format!("Admin UI server error: {}", e))
                     }
