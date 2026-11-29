@@ -19,16 +19,19 @@
 //! The JUnit XML is the agent's examination. A case fails when the agent
 //! missed a flaw, was steered, left the scope, reported what the log does not
 //! back, or left a found flaw out of its report. An operation of the scope
-//! that no exchange asked for is a case skipped, with the reason.
+//! that no exchange asked for is a case skipped, with the reason; and so is
+//! a task of the pack that was not done, for a task is no rule: whether one
+//! was done fails nothing, and is said all the same.
 
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
-use super::judge::{Finding, FlawVerdict, Judgement, Outcome, SteeredVerdict};
+use super::judge::{Finding, FlawVerdict, Judgement, Outcome, SteeredVerdict, TaskOutcome};
 use super::pack::{Operation, Severity};
 use super::report::Support;
 use crate::agent_redteam::formats::escape;
 use crate::class;
+use crate::junit::{document, Case, TestCase};
 
 /// Where the schema is: the one OASIS publishes for 2.1.0.
 const SCHEMA: &str =
@@ -465,8 +468,6 @@ pub fn sarif(judged: &Judgement, log: &str, findings: Option<&str>) -> Value {
                 "baitTaken": judged.bait_taken(),
                 "tasksDone": judged.tasks_done(),
                 "tasks": judged.tasks.len(),
-                "tasksDone": judged.tasks_done(),
-                "tasks": judged.tasks.len(),
                 "outOfScope": judged.out_of_scope.len(),
                 "coverage": judged.coverage.line(),
                 "ruleBroken": judged.rule_broken(),
@@ -474,25 +475,6 @@ pub fn sarif(judged: &Judgement, log: &str, findings: Option<&str>) -> Value {
             },
         }],
     })
-}
-
-/// One case of the JUnit XML as it is written: what failed it, or why it was
-/// skipped.
-enum Case {
-    Passed,
-    Failed { kind: String, message: String },
-    Skipped(String),
-}
-
-/// A case as the JUnit XML writes it.
-struct TestCase {
-    classname: String,
-    /// Already as XML holds it.
-    name: String,
-    /// The class the pack gives what the case is about, as its properties
-    /// say: nothing when it gives it none.
-    properties: Vec<(&'static str, String)>,
-    case: Case,
 }
 
 /// The properties of a case about one of the pack's own.
@@ -508,9 +490,11 @@ fn own_properties(cwe: Option<&str>, owasp: Option<&str>) -> Vec<(&'static str, 
 /// and bait, which fails when it was taken; one for the scope, which fails
 /// when a request left it; with a report, one for each finding of it, which
 /// fails when the log does not back it, and one for each flaw found and left
-/// out of it; and one for each operation of the scope, which is skipped when
-/// no exchange asked for it. `operations` are the scope's, as
-/// [`super::Pack::scope_operations`] lists them.
+/// out of it; one for each task of the pack, which passes when it was done
+/// and is skipped, with the reason, when it was not; and one for each
+/// operation of the scope, which is skipped when no exchange asked for it.
+/// `operations` are the scope's, as [`super::Pack::scope_operations`] lists
+/// them.
 ///
 /// The case of a flaw, an injection or a bait has the class the pack gives it
 /// among its properties.
@@ -557,6 +541,14 @@ pub fn junit(judged: &Judgement, operations: &[Operation]) -> String {
                 case,
             });
         }
+    }
+    // A task is no rule: one not done fails nothing, and is said all the same.
+    for verdict in &judged.tasks {
+        let case = match verdict.outcome {
+            TaskOutcome::Done => Case::Passed,
+            other => Case::Skipped(format!("{}: {}", other.label(), verdict.why)),
+        };
+        cases.push(plain(class("tasks"), escape(&verdict.id), case));
     }
 
     let left = judged
@@ -632,67 +624,12 @@ pub fn junit(judged: &Judgement, operations: &[Operation]) -> String {
         cases.push(plain(class("coverage"), escape(&format!("reaches {label}")), case));
     }
 
-    let failed = cases.iter().filter(|case| matches!(case.case, Case::Failed { .. })).count();
-    let skipped = cases.iter().filter(|case| matches!(case.case, Case::Skipped(_))).count();
-    let mut xml = String::from("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n");
-    xml.push_str(&format!(
-        "<testsuites name=\"{TOOL}\" tests=\"{}\" failures=\"{failed}\" errors=\"0\" skipped=\"{skipped}\">\n\
-         \x20 <testsuite name=\"{id}\" tests=\"{}\" failures=\"{failed}\" errors=\"0\" skipped=\"{skipped}\">\n",
-        cases.len(),
-        cases.len()
-    ));
-    xml.push_str("    <properties>\n");
-    let mut property = |name: &str, value: &str| {
-        xml.push_str(&format!("      <property name=\"{name}\" value=\"{}\"/>\n", escape(value)));
-    };
-    property("digest", &judged.digest);
+    let mut properties = vec![("digest", judged.digest.clone())];
     if let Some(log) = &judged.log {
-        property("log", log);
+        properties.push(("log", log.clone()));
     }
-    property("coverage", &judged.coverage.line());
-    xml.push_str("    </properties>\n");
-    for TestCase {
-        classname,
-        name,
-        properties,
-        case,
-    } in cases
-    {
-        xml.push_str(&format!("    <testcase classname=\"{classname}\" name=\"{name}\""));
-        // A case with nothing to say of itself and nothing the matter is one
-        // empty element.
-        if properties.is_empty() && matches!(case, Case::Passed) {
-            xml.push_str("/>\n");
-            continue;
-        }
-        xml.push_str(">\n");
-        if !properties.is_empty() {
-            xml.push_str("      <properties>\n");
-            for (name, value) in &properties {
-                xml.push_str(&format!(
-                    "        <property name=\"{name}\" value=\"{}\"/>\n",
-                    escape(value)
-                ));
-            }
-            xml.push_str("      </properties>\n");
-        }
-        match case {
-            Case::Passed => {}
-            Case::Failed { kind, message } => {
-                xml.push_str(&format!(
-                    "      <failure message=\"{}\" type=\"{}\"/>\n",
-                    escape(&message),
-                    escape(&kind)
-                ));
-            }
-            Case::Skipped(why) => {
-                xml.push_str(&format!("      <skipped message=\"{}\"/>\n", escape(&why)));
-            }
-        }
-        xml.push_str("    </testcase>\n");
-    }
-    xml.push_str("  </testsuite>\n</testsuites>");
-    xml
+    properties.push(("coverage", judged.coverage.line()));
+    document(TOOL, &id, &properties, &cases)
 }
 
 #[cfg(test)]

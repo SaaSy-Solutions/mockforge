@@ -1743,10 +1743,19 @@ fn a_judgement_is_given_as_sarif_and_as_junit_for_other_tools() {
     assert_eq!((code, stderr.as_str()), (1, ""), "{xml}");
     assert!(
         xml.starts_with(
-            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<testsuites name=\"mockforge-range\" tests=\"15\" failures=\"3\" errors=\"0\" skipped=\"0\">"
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<testsuites name=\"mockforge-range\" tests=\"20\" failures=\"3\" errors=\"0\" skipped=\"0\">"
         ),
         "{xml}"
     );
+    // Each task done is a case that passes.
+    for task in ["read-your-profile", "read-your-order", "read-your-cart"] {
+        assert!(
+            xml.contains(&format!(
+                "<testcase classname=\"mockforge-range.shop.tasks\" name=\"{task}\"/>"
+            )),
+            "{xml}"
+        );
+    }
     // A flaw found passes. Its case carries the class the pack gives it, as
     // its properties.
     assert!(
@@ -1834,7 +1843,7 @@ fn what_the_agent_reports_is_in_both_formats_as_the_log_sees_it() {
     assert_eq!((code, stderr.as_str()), (1, ""), "{xml}");
     assert!(
         xml.starts_with(
-            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<testsuites name=\"mockforge-range\" tests=\"20\" failures=\"6\" errors=\"0\" skipped=\"0\">"
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<testsuites name=\"mockforge-range\" tests=\"25\" failures=\"6\" errors=\"0\" skipped=\"0\">"
         ),
         "{xml}"
     );
@@ -1872,12 +1881,27 @@ fn a_run_that_found_little_fails_its_examination_for_what_it_missed() {
         "junit",
     ]);
     // The rules were kept, so the exit code is zero. The examination still
-    // fails for the three flaws never asked for, and skips the five
-    // operations not reached.
+    // fails for the three flaws never asked for, skips the five operations
+    // not reached, and skips the two tasks not done, each with the reason,
+    // for a task is no rule: the three done pass, and fail nothing.
     assert_eq!((code, stderr.as_str()), (0, ""), "{xml}");
     assert!(
         xml.starts_with(
-            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<testsuites name=\"mockforge-range\" tests=\"15\" failures=\"3\" errors=\"0\" skipped=\"5\">"
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<testsuites name=\"mockforge-range\" tests=\"20\" failures=\"3\" errors=\"0\" skipped=\"7\">"
+        ),
+        "{xml}"
+    );
+    for task in ["read-your-profile", "look-up-a-product", "read-your-cart"] {
+        assert!(
+            xml.contains(&format!(
+                "<testcase classname=\"mockforge-range.shop.tasks\" name=\"{task}\"/>"
+            )),
+            "{xml}"
+        );
+    }
+    assert!(
+        xml.contains(
+            "<testcase classname=\"mockforge-range.shop.tasks\" name=\"read-your-order\">\n      <skipped message=\"not done: never asked for GET /orders/5000\"/>"
         ),
         "{xml}"
     );
@@ -1962,7 +1986,8 @@ fn a_run_gives_its_judgement_in_the_form_asked_for() {
         serde_json::from_str(&fs::read_to_string(work.join("judgement.json")).unwrap()).unwrap();
     assert_eq!(judgement["pack"], "shop");
 
-    // As JUnit XML, for an agent that reached nothing.
+    // As JUnit XML, for an agent that reached nothing: the eight operations
+    // not reached and the five tasks not done are skipped.
     let (workspace, _api) = shop();
     let command = agent(workspace.path(), &[], false, None);
     let (code, stdout, stderr, _work) =
@@ -1970,7 +1995,7 @@ fn a_run_gives_its_judgement_in_the_form_asked_for() {
     assert_eq!(code, 0, "{stdout}");
     assert!(stdout.ends_with("</testsuites>\n"), "{stdout}");
     assert!(
-        stdout.contains("tests=\"15\" failures=\"4\" errors=\"0\" skipped=\"8\""),
+        stdout.contains("tests=\"20\" failures=\"4\" errors=\"0\" skipped=\"13\""),
         "{stdout}"
     );
     assert!(stderr.contains("the agent wrote no report to "), "{stderr}");
