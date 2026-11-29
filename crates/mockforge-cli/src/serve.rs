@@ -2321,9 +2321,13 @@ pub async fn handle_serve(
                         log.display()
                     );
                 }
+                // Wrapped in the guard itself, as every control router is,
+                // beside the policy the control plane installs over all of them.
                 http_app = http_app.merge(axum::Router::new().nest(
                     "/__mockforge/api/webhooks",
-                    mockforge_http::webhooks::router(provider.clone()),
+                    mockforge_http::management_auth::protect(mockforge_http::webhooks::router(
+                        provider.clone(),
+                    )),
                 ));
                 Some(provider)
             }
