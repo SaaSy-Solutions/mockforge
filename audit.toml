@@ -3,6 +3,11 @@
 # ID as `--ignore` to cargo-audit (the cargo-audit CLI has no native config
 # file support).
 #
+# The list holds for every lockfile of the repository, not the root's
+# alone: the wrapper audits each, and refuses one that a member of the root
+# workspace carries, which cargo never reads, and one that cargo would
+# change for the manifests it resolves (#1631).
+#
 # When adding an entry, include a short reason explaining why it can't be
 # fixed by upgrading. Periodically re-check: `scripts/precommit/cargo_audit.py`
 # will still pass once an ignored advisory is resolved upstream, but the
