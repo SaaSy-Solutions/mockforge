@@ -288,6 +288,9 @@ fn check_command(args: CheckArgs) -> Result<i32, String> {
         "webhooks": webhooks.id,
         "provider": webhooks.provider,
         "to": webhooks.to,
+        // Where the provider signs with a key pair, the key the application
+        // checks with.
+        "public_key": webhooks.public_key(),
         "spec": args.spec.as_ref().map(|path| path.display().to_string()),
         "events": events,
     });
@@ -361,6 +364,9 @@ fn check_text(webhooks: &Webhooks, events: &[CheckedEvent], good: usize) -> Stri
     }
     text.push('\n');
     text.push_str(&format!("provider  {}, to {}\n", webhooks.provider, webhooks.to));
+    if let Some(key) = webhooks.public_key() {
+        text.push_str(&format!("public key  {key}\n"));
+    }
     text.push_str("events\n");
     for event in events {
         let forged = event.signature != Signing::AsProvider;
@@ -449,25 +455,16 @@ pub(crate) struct WriteArgs {
 fn write_command(args: WriteArgs) -> Result<i32, String> {
     // The file is one the mock can send from, or the command says why not.
     let text = starter(&args.provider).ok_or_else(|| {
-        if let Some(provider) =
-            mockforge_contracts::webhook_signatures::Provider::named(&args.provider)
-        {
-            format!(
-                "`{}` signs with a key of its own, which the mock does not sign with yet",
-                provider.id()
-            )
-        } else {
-            let known: Vec<&str> = mockforge_contracts::webhook_signatures::Provider::ALL
-                .iter()
-                .filter(|provider| starter(provider.id()).is_some())
-                .map(|provider| provider.id())
-                .collect();
-            format!(
-                "`{}` is no provider a file can be begun for; the providers are {}",
-                args.provider,
-                known.join(", ")
-            )
-        }
+        let known: Vec<&str> = mockforge_contracts::webhook_signatures::Provider::ALL
+            .iter()
+            .filter(|provider| starter(provider.id()).is_some())
+            .map(|provider| provider.id())
+            .collect();
+        format!(
+            "`{}` is no provider a file can be begun for; the providers are {}",
+            args.provider,
+            known.join(", ")
+        )
     })?;
     let path = args
         .output

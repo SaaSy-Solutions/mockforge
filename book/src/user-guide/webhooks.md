@@ -23,8 +23,8 @@ should only when the application refused it.
 begin with: two events whose bodies are Stripe's documented examples, to be
 sent to `http://127.0.0.1:4000/webhooks/stripe`. Set `to` to the
 application's endpoint. There is a starter for each provider the mock can
-sign: `clerk`, `github`, `lemon-squeezy`, `paddle`, `resend`, `shopify`,
-`slack`, `stripe`, `svix` and `twilio`.
+sign: `clerk`, `discord`, `github`, `lemon-squeezy`, `paddle`, `resend`,
+`sendgrid`, `shopify`, `slack`, `stripe`, `svix` and `twilio`.
 
 ```bash
 mockforge webhooks write stripe
@@ -80,9 +80,13 @@ events:
 
 - **`provider` and `secret`** name the provider as [the table of
   signatures](../reference/webhook-signatures.md) names it, and what it signs
-  with. Ten of the twelve can be sent: Discord and SendGrid sign with a key of
-  their own, which the mock does not sign with yet. The secret is made up for
-  the test, and is never written into a log.
+  with. All twelve can be sent. Two sign with a key pair, and the application
+  checks with the public key, which `webhooks check` prints. For Discord,
+  `secret` is the 32 bytes of an Ed25519 key in hexadecimal, as `openssl rand
+  -hex 32` gives. For SendGrid, it is an ECDSA key over secp256k1, as PKCS#8
+  in base64, as `openssl ecparam -name secp256k1 -genkey -noout | openssl
+  pkcs8 -topk8 -nocrypt -outform DER | base64 -w0` gives. The secret is made
+  up for the test, and is never written into a log.
 - **`to`** is the application's endpoint. The mock sends there and nowhere
   else: it follows no redirect, and nothing that reaches the mock can change
   the address.
@@ -176,8 +180,8 @@ that, an event of the file says with `signature` how it is to be sent:
 
 - `none`: with none of the provider's headers, as a forger without the
   secret sends it.
-- `another-secret`: signed with a secret that is not the file's. The
-  signature has the provider's shape and is not the provider's.
+- `another-secret`: signed with a secret, or a key, that is not the file's.
+  The signature has the provider's shape and is not the provider's.
 - `stale`: signed as the provider signs it, but for an hour before, past
   every tolerance the table names. Only a provider that signs the time can
   send it: a file that asks it of another is refused with the reason.
@@ -336,4 +340,3 @@ events
 - **A forged sending is one of three kinds**: no signature, another secret,
   or an hour old. Nothing else is sent on purpose.
 - **The admin UI does not show the inbox.**
-- **Discord and SendGrid are not sent**: they sign with a key of their own.

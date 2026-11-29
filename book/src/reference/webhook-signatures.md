@@ -14,7 +14,7 @@ Each row is taken from the provider's own documentation, read on 2026-11-27, and
 | Lemon Squeezy | `X-Signature` | body | HMAC-SHA256 in hexadecimal | not signed |
 | Paddle | `Paddle-Signature` | time, a colon, then body | `ts=<time>;h1=<signature>` in hexadecimal | 5 seconds |
 | Resend | `svix-signature`, with `svix-id` and `svix-timestamp` | id, time and body, each after a full stop | `v1,` then HMAC-SHA256 in base64 | not said |
-| SendGrid | `X-Twilio-Email-Event-Webhook-Signature`, with `X-Twilio-Email-Event-Webhook-Timestamp` | time, then body | ECDSA with SHA-256 in base64 | not said |
+| SendGrid | `X-Twilio-Email-Event-Webhook-Signature`, with `X-Twilio-Email-Event-Webhook-Timestamp` | time, then body | ECDSA with SHA-256 over secp256k1, in base64 as ASN.1 DER | not said |
 | Shopify | `X-Shopify-Hmac-Sha256` | body | HMAC-SHA256 in base64 | not signed |
 | Slack | `X-Slack-Signature`, with `X-Slack-Request-Timestamp` | `v0`, time and body, each after a colon | `v0=` then HMAC-SHA256 in hexadecimal | 5 minutes |
 | Stripe | `Stripe-Signature` | time, a full stop, then body | `t=<time>,v1=<signature>` in hexadecimal | 5 minutes, as its libraries have it |
@@ -25,7 +25,7 @@ Three things to know of it:
 
 - **The body is signed as it was sent.** Nothing may parse it and write it again first: a key moved or a space added makes every signature wrong.
 - **The time is there to refuse an old delivery sent again.** A provider that signs the time lets the application compare it with its own clock. The table says what the provider allows where the provider says; the rest is the application's to choose.
-- **Two sign with a key of their own.** Discord and SendGrid have the application check with a public key. For them the table gives the bytes that are signed and not the signature.
+- **Two sign with a key of their own.** Discord and SendGrid have the application check with a public key. The table computes both: Discord's, an Ed25519 signature over the time and the body from the seed of the key; and SendGrid's, an ECDSA signature over secp256k1 of them from the key.
 
 ## Checking a handler
 
@@ -66,7 +66,7 @@ A row says only what its page says. These are left as the page leaves them:
 
 - **Stripe** says the secret begins with `whsec_` and nothing more of it. The rest is used as it is written.
 - **Discord** shows how it signs in code only, and says nothing of how old a delivery may be.
-- **SendGrid** says ECDSA with SHA-256, and not which curve, in what form the key is given, or how old a delivery may be.
+- **SendGrid** says ECDSA with SHA-256, and not which curve nor how old a delivery may be. The curve, secp256k1, is the one the Node helper the page links verifies with, and the key the application checks with is read by that helper as a PEM and by the Python one as base64.
 - **Svix** says to check the time against your own, and gives no number. Clerk and Resend send through Svix: Clerk's page names `svix-id` alone, and Resend's names the headers in its examples only.
 - **Lemon Squeezy** and **Twilio** show how they sign in code and examples, and not in words.
 

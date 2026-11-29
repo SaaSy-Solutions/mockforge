@@ -1,0 +1,54 @@
+{
+  "kind": "mockforge-webhooks",
+  "schema_version": 1,
+  "id": "sendgrid",
+  "title": "A sending's events",
+  "provider": "sendgrid",
+  "to": "http://127.0.0.1:4000/webhooks/sendgrid",
+  "secret": "MIGEAgEAMBAGByqGSM49AgEGBSuBBAAKBG0wawIBAQQgJsMTel+rNLShp1BFuvrvfaQvNTWNJqge8HsVUwvKIZ2hRANCAAQFE/U5VORuTMUkdKotaTbTNs68Ci3PirYmTHjXin113Eut1POoKYvzvdc+rbPXpttdZl+ZQdo2pYN5CGFA38jR",
+  "events": [
+    {
+      "id": "delivered",
+      "title": "A mail was delivered",
+      "headers": {},
+      "body": [
+        {
+          "email": "alex@example.com",
+          "timestamp": 1513299569,
+          "smtp-id": "<14c5d75ce93.dfd.64b469@ismtpd-555>",
+          "event": "delivered",
+          "category": "cat facts",
+          "sg_event_id": "rWVYmVk90MjZJ9iohOBa3w==",
+          "sg_message_id": "14c5d75ce93.dfd.64b469.filter0001.16648.5515E0B88.0",
+          "response": "250 OK"
+        }
+      ],
+      "on": {
+        "after": "0s"
+      }
+    },
+    {
+      "id": "deferred",
+      "title": "A mail was put off",
+      "headers": {},
+      "body": [
+        {
+          "email": "alex@example.com",
+          "domain": "example.com",
+          "from": "test@example.com",
+          "timestamp": 1513299569,
+          "smtp-id": "<14c5d75ce93.dfd.64b469@ismtpd-555>",
+          "event": "deferred",
+          "category": "cat facts",
+          "sg_event_id": "t7LEShmowp86DTdUW8M-GQ==",
+          "sg_message_id": " 14c5d75ce93.dfd.64b469.filter0001.16648.5515E0B88.0",
+          "response": "400 try again later",
+          "attempt": "5"
+        }
+      ],
+      "on": {
+        "after": "1s"
+      }
+    }
+  ]
+}

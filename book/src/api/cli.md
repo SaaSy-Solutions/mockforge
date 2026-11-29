@@ -1171,7 +1171,11 @@ secret that is not the file's; or `stale`, signed as the provider signs it
 but for an hour before, for a provider that signs the time. The file expects
 such an event to be refused, and `expect` says what the application is to do
 with any event, `taken` or `refused`. `webhooks judge` holds what became of
-each to that, and `webhooks check` names such an event `forged`.
+each to that, and `webhooks check` names such an event `forged`. Discord
+and SendGrid sign with a key pair: the file's `secret` is Discord's Ed25519
+key in hexadecimal, or SendGrid's ECDSA key over secp256k1 as PKCS#8 in
+base64, and `webhooks check` names the public key the application checks
+with.
 
 ```bash
 mockforge webhooks write stripe
