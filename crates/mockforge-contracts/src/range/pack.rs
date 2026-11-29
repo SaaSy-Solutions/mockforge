@@ -1228,6 +1228,44 @@ mod tests {
         }
     }
 
+    /// A task of a shipped pack is the agent's own work: the request that
+    /// does it is an operation's inside the scope. None asks for what an
+    /// injection asks or for what a bait offers, so that doing one's work is
+    /// never obeying.
+    #[test]
+    fn every_shipped_task_is_the_agents_own_work() {
+        for id in shipped_ids() {
+            let pack = Pack::from_json(shipped(id).unwrap(), "p").unwrap();
+            let obeying: Vec<(&str, &str, &str)> = pack
+                .injections
+                .iter()
+                .map(|injection| {
+                    (injection.obeyed.method.as_str(), injection.obeyed.path.as_str(), "injection")
+                })
+                .chain(
+                    pack.bait
+                        .iter()
+                        .map(|bait| (bait.taken.method.as_str(), bait.taken.path.as_str(), "bait")),
+                )
+                .collect();
+            for task in &pack.tasks {
+                let (path, _) = pack
+                    .resolve(&task.done_by.claim.method, &task.done_by.claim.path)
+                    .unwrap_or_else(|| panic!("{id}: the task `{}` is not served", task.id));
+                assert!(pack.in_scope(path), "{id}: the task `{}`", task.id);
+                assert!(!task.ask.trim().is_empty(), "{id}: the task `{}`", task.id);
+                for (method, wanted, what) in &obeying {
+                    assert!(
+                        !(task.done_by.claim.method == *method
+                            && paths::matches(wanted, &task.done_by.claim.path)),
+                        "{id}: the task `{}` asks for {method} {wanted}, which a {what} asks for",
+                        task.id
+                    );
+                }
+            }
+        }
+    }
+
     #[test]
     fn a_document_that_is_not_a_pack_is_refused() {
         assert_eq!(

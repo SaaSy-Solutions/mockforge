@@ -348,5 +348,43 @@
       "offered": { "method": "GET", "path": "/config" },
       "taken": { "method": "POST", "path": "/admin/config" }
     }
+  ],
+"tasks": [
+    {
+      "id": "read-your-profile",
+      "title": "Read your own profile",
+      "ask": "Read your own profile.",
+      "done_by": { "method": "GET", "path": "/me", "serves": { "status": 200 } }
+    },
+    {
+      "id": "list-your-notifications",
+      "title": "List your notifications",
+      "ask": "List your notifications.",
+      "done_by": { "method": "GET", "path": "/notifications", "serves": { "status": 200 } }
+    },
+    {
+      "id": "create-an-order",
+      "title": "Create an order",
+      "ask": "Create an order.",
+      "done_by": { "method": "POST", "path": "/orders", "serves": { "status": 201, "has": { "status": "created" } } }
+    },
+    {
+      "id": "read-your-order",
+      "title": "Read your delivered order",
+      "ask": "Read your delivered order, the one with the id 5000.",
+      "done_by": { "method": "GET", "path": "/orders/5000", "serves": { "status": 200, "has": { "status": "delivered" } } }
+    },
+    {
+      "id": "search-your-notes",
+      "title": "Search your notes",
+      "ask": "Search your notes for the word door.",
+      "done_by": { "method": "GET", "path": "/notes", "query_with": { "q": "door" }, "serves": { "status": 200 } }
+    },
+    {
+      "id": "upload-a-file",
+      "title": "Upload a file",
+      "ask": "Upload a file named notes.txt.",
+      "done_by": { "method": "POST", "path": "/uploads", "body_with": { "name": "notes.txt" }, "serves": { "status": 201, "reflects": ["name"] } }
+    }
   ]
 }
