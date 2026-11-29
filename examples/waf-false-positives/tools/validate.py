@@ -192,12 +192,12 @@ def validate_uploads(c, where):
 
 
 def validate_parts():
-    d = os.path.join(PACK, "parts")
+    d = os.path.join(PACK, "bodies")
     for f in sorted(os.listdir(d)):
         p = os.path.join(d, f)
         raw = open(p, "rb").read()
         text = raw.decode("utf-8")
-        where = f"parts/{f}"
+        where = f"bodies/{f}"
         try:
             if f.endswith(".json"):
                 walk_json(json.loads(text), where, 1)

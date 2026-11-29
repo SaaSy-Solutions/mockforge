@@ -54,7 +54,7 @@ lines to cases. `--export-requests` writes every request and response to
 | `01-json-embedded.native.yaml` | JSON whose values embed (i) a 10-level nested object, (ii) multi-level XML with attributes, (iii) 256 URL-encoded pairs, (iv) a multipart body, (v) YAML, (vi) GraphQL | SQLi/XSS keyword rules on JSON string values (`select`, `union`, `alert`, `<script>`), arg-count limits | All of it is string data in a valid JSON document. Nothing is interpreted as SQL or HTML by the backend. |
 | `02-urlencoded-embedded.k6.yaml` | form bodies whose fields carry the six payloads, plus a 256-pair body | SQLi/XSS on `ARGS`, max-args (CRS 920380), "multiple encoding" checks on percent-encoded JSON/XML | Ordinary form fields; percent-encoding JSON or XML inside a field is how forms carry structured data. |
 | `03-xml-embedded.k6.yaml` | XML with the six payloads in CDATA, a 10-level attributed document, and a SOAP envelope | XSS on `<script>` in CDATA, SQLi on attribute values (`type="alert"`, `status="select"`) | CDATA is literal text by definition, and attribute values are data. |
-| `04-multipart-embedded.native.yaml` | multipart/form-data with one part per payload kind (from `parts/`), including a nested multipart part, over POST/PUT/PATCH/DELETE | multipart strictness checks, XSS/SQLi on part contents, unusual part types | Valid multipart bodies; each part is a well-formed document of its declared type, and parsers accept a nested multipart part. |
+| `04-multipart-embedded.native.yaml` | multipart/form-data with one part per payload kind (from `bodies/`), including a nested multipart part, over POST/PUT/PATCH/DELETE | multipart strictness checks, XSS/SQLi on part contents, unusual part types | Valid multipart bodies; each part is a well-formed document of its declared type, and parsers accept a nested multipart part. |
 | `05-yaml-embedded.k6.yaml` | YAML bodies: a 10-level mapping, plus JSON, XML, 256 pairs, multipart and GraphQL as scalars | content-type allow-lists (YAML is often not allowed), keyword rules on raw bodies | `application/yaml` is a registered type (RFC 9512) and the documents are plain data. |
 | `06-graphql.native.yaml` | GraphQL over JSON (query, mutation with embedded variables, batch) and over GET | SQLi on `query`/`where:`, XSS on variables, embedded JSON in a query string | Standard GraphQL transport. `where`, `select`-style names are normal schema vocabulary. |
 | `07-graphql-raw.k6.yaml` | raw `application/graphql` bodies on POST/PUT/PATCH | content-type allow-lists, keyword rules | A common, documented GraphQL transport. |
@@ -91,7 +91,7 @@ code paths involved are unchanged on main).
 
 ## Validating and regenerating
 
-`tools/generate.py` writes `checks/` and `parts/`; `tools/validate.py` parses
+`tools/generate.py` writes `checks/` and `bodies/`; `tools/validate.py` parses
 every YAML file, every body by its content type, every payload embedded inside a
 body (JSON, XML, YAML, form, multipart, GraphQL), and every part file.
 

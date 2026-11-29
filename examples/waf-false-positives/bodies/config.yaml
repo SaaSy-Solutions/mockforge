@@ -1,0 +1,11 @@
+order:
+  type: alert
+  select: [name, email]
+  union: true
+  note: "O'Brien's order -- ship by Friday"
+  script: |
+    echo "deploy started"
+    exit 0
+  where:
+    from: warehouse
+    or: front desk

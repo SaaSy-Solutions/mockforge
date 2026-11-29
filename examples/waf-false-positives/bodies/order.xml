@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<order id="1001" type="alert" status="select">
+  <customer name="O&apos;Brien" tier="union">
+    <address kind="shipping" region="or">
+      <region code="script-hill" lang="en">
+        <store branch="drop-off" open="true">
+          <aisle n="7" sort="desc">
+            <shelf from="top" where="left">
+              <bin exec="no" sleep="0">
+                <item sku="INS-42" action="insert">
+                  <label text="type=alert" style="color:red">
+                    <note><![CDATA[Use the <script> tag to load app.js; select a type, then alert the team.]]></note>
+                  </label>
+                </item>
+              </bin>
+            </shelf>
+          </aisle>
+        </store>
+      </region>
+    </address>
+  </customer>
+</order>

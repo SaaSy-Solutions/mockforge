@@ -22,11 +22,11 @@ send() {
   printf '%s  %s\n' "${code}" "${case_name}"
 }
 
-XML=parts/order.xml
-FORM=parts/form.txt
-YAML=parts/config.yaml
-GQL=parts/query.graphql
-MP=parts/raw-multipart-body.txt   # CRLF line endings, boundary fp-boundary-79
+XML=bodies/order.xml
+FORM=bodies/form.txt
+YAML=bodies/config.yaml
+GQL=bodies/query.graphql
+MP=bodies/raw-multipart-body.txt   # CRLF line endings, boundary fp-boundary-79
 
 # 1. Two separate Content-Type header lines with a non-JSON payload matching one.
 send dup-ct-json-then-xml   -X POST -H 'Content-Type: application/json' -H 'Content-Type: application/xml' \

@@ -8,7 +8,7 @@ query value, and so on). None of it is an attack payload.
 
 Usage: python3 tools/generate.py [PACK_DIR]   (default: the parent of tools/)
 
-Writes checks/*.yaml (mockforge custom-check files) and parts/* (multipart
+Writes checks/*.yaml (mockforge custom-check files) and bodies/* (multipart
 part files referenced by the upload checks). Run tools/validate.py after.
 """
 
@@ -19,7 +19,7 @@ from urllib.parse import quote, quote_plus, urlencode
 
 PACK = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else os.path.join(os.path.dirname(__file__), ".."))
 CHECKS = os.path.join(PACK, "checks")
-PARTS = os.path.join(PACK, "parts")
+PARTS = os.path.join(PACK, "bodies")
 
 # --------------------------------------------------------------------------
 # Building blocks: benign content that looks suspicious to signature rules.
@@ -274,7 +274,7 @@ def main():
     # A raw multipart body (CRLF) for curl workarounds.
     with open(os.path.join(PARTS, "raw-multipart-body.txt"), "w", encoding="utf-8", newline="") as f:
         f.write(multipart_text(crlf=True))
-    uploads_all = [{"path": f"parts/{f}", "content_type": ct, "field_name": field} for f, _, ct, field in part_specs]
+    uploads_all = [{"path": f"bodies/{f}", "content_type": ct, "field_name": field} for f, _, ct, field in part_specs]
 
     # --------------------------------------------- 01 JSON with six embedded
     f = "01-json-embedded.native.yaml"
@@ -349,13 +349,13 @@ def main():
     checks = []
     for fname, _, ct, field in part_specs:
         checks.append(check(f"multipart-part-{field}", "POST", f"/waf-fp/multipart/{field}",
-                            uploads=[{"path": f"parts/{fname}", "content_type": ct, "field_name": field}],
-                            comment=f"one part: parts/{fname} ({ct})"))
+                            uploads=[{"path": f"bodies/{fname}", "content_type": ct, "field_name": field}],
+                            comment=f"one part: bodies/{fname} ({ct})"))
     for m in ["POST", "PUT", "PATCH", "DELETE"]:
         checks.append(check(f"multipart-all-six-{m.lower()}", m, f"/waf-fp/multipart/all-{m.lower()}", uploads=uploads_all,
                             comment=f"all six parts in one multipart/form-data {m}"))
     write(f, "multipart/form-data bodies whose parts are the six payload kinds.\n"
-             "Part files live in parts/; paths are relative, so run from the pack directory.\n"
+             "Part files live in bodies/; paths are relative, so run from the pack directory.\n"
              "The native executor honours the method (PUT/PATCH/DELETE too). The k6 path\n"
              "always sends uploads as POST and needs absolute paths (#1766).\n\n" + note(NATIVE_NOTE, f), checks)
 
@@ -420,7 +420,7 @@ def main():
                       "not fixed; #1767 asks for proper repeated-header support."),
         check("two-content-type-lines-multipart", "PUT", "/waf-fp/multi-ct/two-lines-multipart", None, None,
               headers={"Content-Type": "application/json"},
-              uploads=[{"path": "parts/nested.json", "content_type": "application/json", "field_name": "doc"}],
+              uploads=[{"path": "bodies/nested.json", "content_type": "application/json", "field_name": "doc"}],
               comment="An upload plus an explicit Content-Type header: the wire carries\n"
                       "Content-Type: application/json AND Content-Type: multipart/form-data; boundary=...\n"
                       "The body is multipart, matching the second one."),
@@ -464,8 +464,8 @@ def main():
             checks.append(check(f"custom-ct-json-{slug}-{m.lower()}", m, f"/waf-fp/custom-ct/{slug}/json", jp({"note": PHRASES[3], "nested": nested_json()}), ct,
                                 comment=f"JSON as {ct} over {m}"))
         checks.append(check(f"custom-ct-multipart-part-{slug}", "POST", f"/waf-fp/custom-ct/{slug}/multipart",
-                            uploads=[{"path": "parts/nested.json", "content_type": ct, "field_name": "doc"},
-                                     {"path": "parts/order.xml", "content_type": ct, "field_name": "order"}],
+                            uploads=[{"path": "bodies/nested.json", "content_type": ct, "field_name": "doc"},
+                                     {"path": "bodies/order.xml", "content_type": ct, "field_name": "order"}],
                             comment=f"multipart/form-data whose parts are typed {ct}\n(for a multipart body under a custom top-level type, see workarounds.sh)"))
     write(f, "Custom (unregistered) content types carrying JSON payloads.\n\n" + note(NATIVE_NOTE, f), checks)
 

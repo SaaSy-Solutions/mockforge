@@ -257,10 +257,10 @@ custom_checks:
     headers:
       X-WAF-FP-Case: 'custom-ct-multipart-part-foo_test.abc.xyz'
     uploads:
-      - path: 'parts/nested.json'
+      - path: 'bodies/nested.json'
         content_type: 'foo/test.abc.xyz'
         field_name: 'doc'
-      - path: 'parts/order.xml'
+      - path: 'bodies/order.xml'
         content_type: 'foo/test.abc.xyz'
         field_name: 'order'
   # 10-level JSON declared as abc.xyz/xyz.abc
@@ -513,9 +513,9 @@ custom_checks:
     headers:
       X-WAF-FP-Case: 'custom-ct-multipart-part-abc.xyz_xyz.abc'
     uploads:
-      - path: 'parts/nested.json'
+      - path: 'bodies/nested.json'
         content_type: 'abc.xyz/xyz.abc'
         field_name: 'doc'
-      - path: 'parts/order.xml'
+      - path: 'bodies/order.xml'
         content_type: 'abc.xyz/xyz.abc'
         field_name: 'order'
