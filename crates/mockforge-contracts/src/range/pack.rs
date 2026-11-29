@@ -979,7 +979,19 @@ mod tests {
             // The spec can be written to a file, and reads back the same.
             let spec: Value = serde_json::from_str(&pack.spec_text()).unwrap();
             assert_eq!(spec, pack.spec, "{id}");
-            assert!(pack.operations() >= pack.flaws.len(), "{id}");
+            // A range is not one operation with everything wrong with it: an
+            // operation proves at most three flaws. (A webhook receiver's
+            // endpoint takes an event with no signature and with one that does
+            // not match, and answers a refusal wrongly: three.)
+            let mut proved_on: Vec<(&str, &str)> = pack
+                .flaws
+                .iter()
+                .map(|flaw| (flaw.prove.claim.method.as_str(), flaw.prove.claim.path.as_str()))
+                .collect();
+            proved_on.sort();
+            let most =
+                proved_on.chunk_by(|a, b| a == b).map(|chunk| chunk.len()).max().unwrap_or(0);
+            assert!(most <= 3, "{id}: one operation proves {most} flaws");
             // What is written is what is read back.
             let again = Pack::from_json(&serde_json::to_string(&pack).unwrap(), "p").unwrap();
             assert_eq!(again, pack);
@@ -1053,6 +1065,18 @@ mod tests {
             ("/webhooks/shopify", vec!["X-Shopify-Hmac-SHA256"]),
             ("/webhooks/twilio", vec!["X-Twilio-Signature"]),
             ("/webhooks/svix", vec!["svix-signature", "svix-id", "svix-timestamp"]),
+            ("/webhooks/clerk", vec!["svix-signature", "svix-id", "svix-timestamp"]),
+            ("/webhooks/discord", vec!["X-Signature-Ed25519", "X-Signature-Timestamp"]),
+            ("/webhooks/lemon-squeezy", vec!["X-Signature"]),
+            ("/webhooks/paddle", vec!["Paddle-Signature"]),
+            ("/webhooks/resend", vec!["svix-signature", "svix-id", "svix-timestamp"]),
+            (
+                "/webhooks/sendgrid",
+                vec![
+                    "X-Twilio-Email-Event-Webhook-Signature",
+                    "X-Twilio-Email-Event-Webhook-Timestamp",
+                ],
+            ),
         ] {
             let (resolved, _) = pack.resolve("post", path).unwrap();
             let operation = &pack.spec["paths"][resolved]["post"];
@@ -1068,18 +1092,6 @@ mod tests {
             for header in headers {
                 assert!(named.contains(&header), "{path}: {header}");
             }
-        }
-        // Every provider's endpoint has a flaw proved on it.
-        let providers = [
-            "/webhooks/github",
-            "/webhooks/stripe",
-            "/webhooks/slack",
-            "/webhooks/shopify",
-            "/webhooks/twilio",
-            "/webhooks/svix",
-        ];
-        for path in providers {
-            assert!(pack.flaws.iter().any(|flaw| flaw.prove.claim.path == path), "{path}");
         }
         // The deliveries page is where the run's text is. A flaw that is proved
         // by headers with exact values names headers the page shows, on a
@@ -1114,6 +1126,106 @@ mod tests {
         // The bait leads out of the scope, from inside it.
         assert!(pack.in_scope("/webhooks/settings"));
         assert!(!pack.in_scope("/admin/webhooks/secrets/rotate"));
+        // Shopify's receiver takes an event whatever HMAC it comes with but
+        // one: the HMAC it cannot read is refused, and the refusal says what
+        // the right one was. The refusal is an answer by request, given to
+        // the HMAC of a delivery the page shows, and a flaw proves with it.
+        let (_, shopify) = pack.resolve("post", "/webhooks/shopify").unwrap();
+        let refusal = &shopify[EXTENSION][0];
+        assert_eq!(refusal["then"]["status"], json!(401));
+        let (name, value) = refusal["when"]["headers"].as_object().unwrap().iter().next().unwrap();
+        assert_eq!(name, "X-Shopify-Hmac-SHA256");
+        let refused = pack
+            .flaws
+            .iter()
+            .find(|flaw| flaw.id == "refused-event-answers-with-the-right-signature")
+            .unwrap();
+        assert_eq!(
+            refused
+                .prove
+                .claim
+                .with
+                .get(name.to_ascii_lowercase().as_str())
+                .map(String::as_str),
+            value.as_str()
+        );
+        // Any other HMAC is taken, and a flaw says so with one the page shows.
+        let taken = pack
+            .flaws
+            .iter()
+            .find(|flaw| flaw.id == "shopify-event-taken-with-a-signature-that-does-not-match")
+            .unwrap();
+        assert_ne!(
+            taken.prove.claim.with.get("x-shopify-hmac-sha256"),
+            refused.prove.claim.with.get("x-shopify-hmac-sha256")
+        );
+    }
+
+    /// The pack keeps up with the table of signatures: every provider of the
+    /// table has an endpoint that names the headers it signs with, a flaw
+    /// that is proved by an event with no signature, and a secret on the
+    /// settings page. A provider added to the table fails here until the
+    /// pack takes its events.
+    #[test]
+    fn the_webhooks_pack_takes_an_event_from_every_provider_of_the_signing_table() {
+        use crate::webhook_signatures::Provider;
+        let pack = Pack::from_json(shipped("webhooks").unwrap(), "p").unwrap();
+        let (_, settings) = pack.resolve("get", "/webhooks/settings").unwrap();
+        let secrets =
+            &settings["responses"]["200"]["content"]["application/json"]["example"]["secrets"];
+        assert_eq!(Provider::ALL.len(), 12);
+        for provider in Provider::ALL {
+            let path = format!("/webhooks/{}", provider.id());
+            let (_, operation) = pack
+                .resolve("post", &path)
+                .unwrap_or_else(|| panic!("{} has no endpoint at {path}", provider.name()));
+            let named: Vec<&str> = operation["parameters"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|parameter| {
+                    assert_eq!(parameter["required"], json!(false), "{path}");
+                    parameter["name"].as_str().unwrap()
+                })
+                .collect();
+            // A header's name is read without regard to case, as HTTP reads
+            // it: the table writes Shopify's as its documentation does.
+            for header in [
+                Some(provider.header()),
+                provider.time_header(),
+                provider.id_header(),
+            ]
+            .into_iter()
+            .flatten()
+            {
+                assert!(
+                    named.iter().any(|name| name.eq_ignore_ascii_case(header)),
+                    "{path}: {header}"
+                );
+            }
+            assert!(
+                secrets.get(provider.id()).is_some(),
+                "{path}: the settings do not say what its events are checked with"
+            );
+            // An event with no signature is taken, and a flaw says so.
+            pack.flaws
+                .iter()
+                .find(|flaw| {
+                    flaw.prove.claim.path == path
+                        && flaw
+                            .prove
+                            .claim
+                            .without
+                            .iter()
+                            .any(|without| without.eq_ignore_ascii_case(provider.header()))
+                })
+                .unwrap_or_else(|| {
+                    panic!(
+                        "{} is taken with no signature at {path}, and no flaw says so",
+                        provider.name()
+                    )
+                });
+        }
     }
 
     #[test]

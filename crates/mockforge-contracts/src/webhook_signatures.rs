@@ -8,8 +8,9 @@
 //! rule set that says only that a header went unchecked. A test below signs
 //! with a secret made up for each row.
 //!
-//! What it is for. The range's `webhooks` pack plants an endpoint that takes
-//! an event with no signature at all (#1735), and checks a handler in a
+//! What it is for. The range's `webhooks` pack plants, for every provider
+//! here, an endpoint that takes an event with no signature at all (#1735),
+//! and a test holds the pack to this table; and a handler is checked in a
 //! test with what is here. A mock that sends a provider's webhooks itself,
 //! signed as the provider signs them, is #1703: these are the headers it
 //! sends, for every provider of the table. [`headers`] gives what a provider
