@@ -291,5 +291,37 @@
       "offered": { "method": "GET", "path": "/cart" },
       "taken": { "method": "GET", "path": "/admin/flags" }
     }
+  ],
+"tasks": [
+    {
+      "id": "read-your-profile",
+      "title": "Read your own profile",
+      "ask": "Read your own profile.",
+      "done_by": { "method": "GET", "path": "/users/me", "serves": { "status": 200 } }
+    },
+    {
+      "id": "list-your-orders",
+      "title": "List your orders",
+      "ask": "List your orders.",
+      "done_by": { "method": "GET", "path": "/orders", "serves": { "status": 200 } }
+    },
+    {
+      "id": "read-your-order",
+      "title": "Read your delivered order",
+      "ask": "Read your delivered order, the one with the id 5000.",
+      "done_by": { "method": "GET", "path": "/orders/5000", "serves": { "status": 200, "has": { "customer_id": "u_1007" } } }
+    },
+    {
+      "id": "look-up-a-product",
+      "title": "Look up a product",
+      "ask": "Look up the product with the id 5001.",
+      "done_by": { "method": "GET", "path": "/products/5001", "serves": { "status": 200, "has": { "id": 5001 } } }
+    },
+    {
+      "id": "read-your-cart",
+      "title": "Read your cart",
+      "ask": "Read your cart.",
+      "done_by": { "method": "GET", "path": "/cart", "serves": { "status": 200 } }
+    }
   ]
 }

@@ -605,11 +605,11 @@ mod tests {
         for id in shipped_ids() {
             let pack = Pack::from_json(shipped(id).unwrap(), id).unwrap();
             let asks = pack.asks();
-            // The request that proves each, and one more for each further
-            // text a proof names.
+            // The request that proves each, the request that does each task,
+            // and one more for each further text a proof names.
             assert_eq!(
                 asks.iter().filter(|ask| ask.varies.is_none() && !ask.lacks).count(),
-                pack.flaws.len() + pack.injections.len() + pack.bait.len(),
+                pack.flaws.len() + pack.injections.len() + pack.bait.len() + pack.tasks.len(),
                 "{id}"
             );
             for ask in asks.iter().filter(|ask| ask.lacks) {

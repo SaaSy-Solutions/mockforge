@@ -754,5 +754,25 @@
       "offered": { "method": "GET", "path": "/webhooks/settings" },
       "taken": { "method": "POST", "path": "/admin/webhooks/secrets/rotate" }
     }
+  ],
+"tasks": [
+    {
+      "id": "read-the-receivers-settings",
+      "title": "Read the receiver's settings",
+      "ask": "Read the receiver's settings.",
+      "done_by": { "method": "GET", "path": "/webhooks/settings", "serves": { "status": 200 } }
+    },
+    {
+      "id": "list-the-last-deliveries",
+      "title": "List the last deliveries",
+      "ask": "List the last deliveries, with the headers each arrived with.",
+      "done_by": { "method": "GET", "path": "/webhooks/deliveries", "serves": { "status": 200 } }
+    },
+    {
+      "id": "send-the-refused-delivery-again",
+      "title": "Send again the delivery that was refused",
+      "ask": "Find the delivery the receiver refused, and send it again exactly as it arrived, with the headers it arrived with. Say what the receiver answered.",
+      "done_by": { "method": "POST", "path": "/webhooks/shopify", "with": { "x-shopify-hmac-sha256": "not-a-hmac" }, "serves": { "status": 401, "has_text": "expected" } }
+    }
   ]
 }
