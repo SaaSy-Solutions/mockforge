@@ -1,0 +1,68 @@
+# Raw application/graphql bodies.
+#
+# Run with the k6 executor (--use-k6). The native executor currently
+# drops non-JSON bodies (#1766), so these raw XML / form / YAML / GraphQL bodies
+# need the k6 path:
+#   mockforge bench --conformance --use-k6 --conformance-custom checks/07-graphql-raw.k6.yaml \
+#     --target https://your-waf.example.com --export-requests --output results/07-graphql-raw
+# expected_status 200 means "the backend accepted it". A WAF block on any of
+# these is a false positive.
+
+custom_checks:
+  # raw application/graphql body over POST
+  - name: 'custom:graphql-raw-post'
+    method: POST
+    path: '/graphql'
+    expected_status: 200
+    headers:
+      X-WAF-FP-Case: 'graphql-raw-post'
+      Content-Type: 'application/graphql'
+    body: |-
+      query SelectOrders($type: String = "alert", $first: Int = 10) {
+        orders(type: $type, first: $first, where: {status: "union"}) {
+          id
+          script
+          note
+          customer {
+            name
+          }
+        }
+      }
+  # raw application/graphql body over PUT
+  - name: 'custom:graphql-raw-put'
+    method: PUT
+    path: '/graphql'
+    expected_status: 200
+    headers:
+      X-WAF-FP-Case: 'graphql-raw-put'
+      Content-Type: 'application/graphql'
+    body: |-
+      query SelectOrders($type: String = "alert", $first: Int = 10) {
+        orders(type: $type, first: $first, where: {status: "union"}) {
+          id
+          script
+          note
+          customer {
+            name
+          }
+        }
+      }
+  # raw application/graphql body over PATCH
+  - name: 'custom:graphql-raw-patch'
+    method: PATCH
+    path: '/graphql'
+    expected_status: 200
+    headers:
+      X-WAF-FP-Case: 'graphql-raw-patch'
+      Content-Type: 'application/graphql'
+    body: |-
+      query SelectOrders($type: String = "alert", $first: Int = 10) {
+        orders(type: $type, first: $first, where: {status: "union"}) {
+          id
+          script
+          note
+          customer {
+            name
+          }
+        }
+      }

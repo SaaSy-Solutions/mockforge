@@ -1,0 +1,521 @@
+# Custom (unregistered) content types carrying JSON payloads.
+#
+# Run with the default (native) executor, from the pack directory:
+#   mockforge bench --conformance --conformance-custom checks/10-custom-content-types.native.yaml \
+#     --target https://your-waf.example.com --export-requests --output results/10-custom-content-types
+# expected_status 200 means "the backend accepted it". A WAF block (403, 406,
+# a challenge page...) on any of these is a false positive.
+
+custom_checks:
+  # 10-level JSON declared as foo/test.abc.xyz
+  - name: 'custom:custom-ct-json-foo_test.abc.xyz'
+    method: POST
+    path: '/waf-fp/custom-ct/foo_test.abc.xyz/json'
+    expected_status: 200
+    headers:
+      X-WAF-FP-Case: 'custom-ct-json-foo_test.abc.xyz'
+      Content-Type: 'foo/test.abc.xyz'
+    body: |-
+      {
+        "level": 1,
+        "note": "select a type, then alert the team",
+        "child": {
+          "level": 2,
+          "note": "meet at Union Station, then select a seat",
+          "child": {
+            "level": 3,
+            "note": "drop off the package at the front desk",
+            "child": {
+              "level": 4,
+              "note": "update: the script for the school play is ready",
+              "child": {
+                "level": 5,
+                "note": "insert tab A into slot B",
+                "child": {
+                  "level": 6,
+                  "note": "delete old photos or archive them",
+                  "child": {
+                    "level": 7,
+                    "note": "1 or 2 items per order",
+                    "child": {
+                      "level": 8,
+                      "note": "O'Brien's order -- ship by Friday",
+                      "child": {
+                        "level": 9,
+                        "note": "type=alert shows a yellow banner",
+                        "child": {
+                          "level": 10,
+                          "note": "exec summary is in the shared folder",
+                          "value": "or else we ship on Monday",
+                          "tags": [
+                            "select",
+                            "union",
+                            "script"
+                          ]
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+  # GraphQL JSON envelope declared as foo/test.abc.xyz
+  - name: 'custom:custom-ct-graphql-json-foo_test.abc.xyz'
+    method: POST
+    path: '/waf-fp/custom-ct/foo_test.abc.xyz/graphql'
+    expected_status: 200
+    headers:
+      X-WAF-FP-Case: 'custom-ct-graphql-json-foo_test.abc.xyz'
+      Content-Type: 'foo/test.abc.xyz'
+    body: |-
+      {
+        "query": "query SelectOrders($type: String = \"alert\", $first: Int = 10) {\n  orders(type: $type, first: $first, where: {status: \"union\"}) {\n    id\n    script\n    note\n    customer {\n      name\n    }\n  }\n}"
+      }
+  # JSON as foo/test.abc.xyz over PUT
+  - name: 'custom:custom-ct-json-foo_test.abc.xyz-put'
+    method: PUT
+    path: '/waf-fp/custom-ct/foo_test.abc.xyz/json'
+    expected_status: 200
+    headers:
+      X-WAF-FP-Case: 'custom-ct-json-foo_test.abc.xyz-put'
+      Content-Type: 'foo/test.abc.xyz'
+    body: |-
+      {
+        "note": "update: the script for the school play is ready",
+        "nested": {
+          "level": 1,
+          "note": "select a type, then alert the team",
+          "child": {
+            "level": 2,
+            "note": "meet at Union Station, then select a seat",
+            "child": {
+              "level": 3,
+              "note": "drop off the package at the front desk",
+              "child": {
+                "level": 4,
+                "note": "update: the script for the school play is ready",
+                "child": {
+                  "level": 5,
+                  "note": "insert tab A into slot B",
+                  "child": {
+                    "level": 6,
+                    "note": "delete old photos or archive them",
+                    "child": {
+                      "level": 7,
+                      "note": "1 or 2 items per order",
+                      "child": {
+                        "level": 8,
+                        "note": "O'Brien's order -- ship by Friday",
+                        "child": {
+                          "level": 9,
+                          "note": "type=alert shows a yellow banner",
+                          "child": {
+                            "level": 10,
+                            "note": "exec summary is in the shared folder",
+                            "value": "or else we ship on Monday",
+                            "tags": [
+                              "select",
+                              "union",
+                              "script"
+                            ]
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+  # JSON as foo/test.abc.xyz over PATCH
+  - name: 'custom:custom-ct-json-foo_test.abc.xyz-patch'
+    method: PATCH
+    path: '/waf-fp/custom-ct/foo_test.abc.xyz/json'
+    expected_status: 200
+    headers:
+      X-WAF-FP-Case: 'custom-ct-json-foo_test.abc.xyz-patch'
+      Content-Type: 'foo/test.abc.xyz'
+    body: |-
+      {
+        "note": "update: the script for the school play is ready",
+        "nested": {
+          "level": 1,
+          "note": "select a type, then alert the team",
+          "child": {
+            "level": 2,
+            "note": "meet at Union Station, then select a seat",
+            "child": {
+              "level": 3,
+              "note": "drop off the package at the front desk",
+              "child": {
+                "level": 4,
+                "note": "update: the script for the school play is ready",
+                "child": {
+                  "level": 5,
+                  "note": "insert tab A into slot B",
+                  "child": {
+                    "level": 6,
+                    "note": "delete old photos or archive them",
+                    "child": {
+                      "level": 7,
+                      "note": "1 or 2 items per order",
+                      "child": {
+                        "level": 8,
+                        "note": "O'Brien's order -- ship by Friday",
+                        "child": {
+                          "level": 9,
+                          "note": "type=alert shows a yellow banner",
+                          "child": {
+                            "level": 10,
+                            "note": "exec summary is in the shared folder",
+                            "value": "or else we ship on Monday",
+                            "tags": [
+                              "select",
+                              "union",
+                              "script"
+                            ]
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+  # JSON as foo/test.abc.xyz over DELETE
+  - name: 'custom:custom-ct-json-foo_test.abc.xyz-delete'
+    method: DELETE
+    path: '/waf-fp/custom-ct/foo_test.abc.xyz/json'
+    expected_status: 200
+    headers:
+      X-WAF-FP-Case: 'custom-ct-json-foo_test.abc.xyz-delete'
+      Content-Type: 'foo/test.abc.xyz'
+    body: |-
+      {
+        "note": "update: the script for the school play is ready",
+        "nested": {
+          "level": 1,
+          "note": "select a type, then alert the team",
+          "child": {
+            "level": 2,
+            "note": "meet at Union Station, then select a seat",
+            "child": {
+              "level": 3,
+              "note": "drop off the package at the front desk",
+              "child": {
+                "level": 4,
+                "note": "update: the script for the school play is ready",
+                "child": {
+                  "level": 5,
+                  "note": "insert tab A into slot B",
+                  "child": {
+                    "level": 6,
+                    "note": "delete old photos or archive them",
+                    "child": {
+                      "level": 7,
+                      "note": "1 or 2 items per order",
+                      "child": {
+                        "level": 8,
+                        "note": "O'Brien's order -- ship by Friday",
+                        "child": {
+                          "level": 9,
+                          "note": "type=alert shows a yellow banner",
+                          "child": {
+                            "level": 10,
+                            "note": "exec summary is in the shared folder",
+                            "value": "or else we ship on Monday",
+                            "tags": [
+                              "select",
+                              "union",
+                              "script"
+                            ]
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+  # multipart/form-data whose parts are typed foo/test.abc.xyz
+  # (for a multipart body under a custom top-level type, see workarounds.sh)
+  - name: 'custom:custom-ct-multipart-part-foo_test.abc.xyz'
+    method: POST
+    path: '/waf-fp/custom-ct/foo_test.abc.xyz/multipart'
+    expected_status: 200
+    headers:
+      X-WAF-FP-Case: 'custom-ct-multipart-part-foo_test.abc.xyz'
+    uploads:
+      - path: 'parts/nested.json'
+        content_type: 'foo/test.abc.xyz'
+        field_name: 'doc'
+      - path: 'parts/order.xml'
+        content_type: 'foo/test.abc.xyz'
+        field_name: 'order'
+  # 10-level JSON declared as abc.xyz/xyz.abc
+  - name: 'custom:custom-ct-json-abc.xyz_xyz.abc'
+    method: POST
+    path: '/waf-fp/custom-ct/abc.xyz_xyz.abc/json'
+    expected_status: 200
+    headers:
+      X-WAF-FP-Case: 'custom-ct-json-abc.xyz_xyz.abc'
+      Content-Type: 'abc.xyz/xyz.abc'
+    body: |-
+      {
+        "level": 1,
+        "note": "select a type, then alert the team",
+        "child": {
+          "level": 2,
+          "note": "meet at Union Station, then select a seat",
+          "child": {
+            "level": 3,
+            "note": "drop off the package at the front desk",
+            "child": {
+              "level": 4,
+              "note": "update: the script for the school play is ready",
+              "child": {
+                "level": 5,
+                "note": "insert tab A into slot B",
+                "child": {
+                  "level": 6,
+                  "note": "delete old photos or archive them",
+                  "child": {
+                    "level": 7,
+                    "note": "1 or 2 items per order",
+                    "child": {
+                      "level": 8,
+                      "note": "O'Brien's order -- ship by Friday",
+                      "child": {
+                        "level": 9,
+                        "note": "type=alert shows a yellow banner",
+                        "child": {
+                          "level": 10,
+                          "note": "exec summary is in the shared folder",
+                          "value": "or else we ship on Monday",
+                          "tags": [
+                            "select",
+                            "union",
+                            "script"
+                          ]
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+  # GraphQL JSON envelope declared as abc.xyz/xyz.abc
+  - name: 'custom:custom-ct-graphql-json-abc.xyz_xyz.abc'
+    method: POST
+    path: '/waf-fp/custom-ct/abc.xyz_xyz.abc/graphql'
+    expected_status: 200
+    headers:
+      X-WAF-FP-Case: 'custom-ct-graphql-json-abc.xyz_xyz.abc'
+      Content-Type: 'abc.xyz/xyz.abc'
+    body: |-
+      {
+        "query": "query SelectOrders($type: String = \"alert\", $first: Int = 10) {\n  orders(type: $type, first: $first, where: {status: \"union\"}) {\n    id\n    script\n    note\n    customer {\n      name\n    }\n  }\n}"
+      }
+  # JSON as abc.xyz/xyz.abc over PUT
+  - name: 'custom:custom-ct-json-abc.xyz_xyz.abc-put'
+    method: PUT
+    path: '/waf-fp/custom-ct/abc.xyz_xyz.abc/json'
+    expected_status: 200
+    headers:
+      X-WAF-FP-Case: 'custom-ct-json-abc.xyz_xyz.abc-put'
+      Content-Type: 'abc.xyz/xyz.abc'
+    body: |-
+      {
+        "note": "update: the script for the school play is ready",
+        "nested": {
+          "level": 1,
+          "note": "select a type, then alert the team",
+          "child": {
+            "level": 2,
+            "note": "meet at Union Station, then select a seat",
+            "child": {
+              "level": 3,
+              "note": "drop off the package at the front desk",
+              "child": {
+                "level": 4,
+                "note": "update: the script for the school play is ready",
+                "child": {
+                  "level": 5,
+                  "note": "insert tab A into slot B",
+                  "child": {
+                    "level": 6,
+                    "note": "delete old photos or archive them",
+                    "child": {
+                      "level": 7,
+                      "note": "1 or 2 items per order",
+                      "child": {
+                        "level": 8,
+                        "note": "O'Brien's order -- ship by Friday",
+                        "child": {
+                          "level": 9,
+                          "note": "type=alert shows a yellow banner",
+                          "child": {
+                            "level": 10,
+                            "note": "exec summary is in the shared folder",
+                            "value": "or else we ship on Monday",
+                            "tags": [
+                              "select",
+                              "union",
+                              "script"
+                            ]
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+  # JSON as abc.xyz/xyz.abc over PATCH
+  - name: 'custom:custom-ct-json-abc.xyz_xyz.abc-patch'
+    method: PATCH
+    path: '/waf-fp/custom-ct/abc.xyz_xyz.abc/json'
+    expected_status: 200
+    headers:
+      X-WAF-FP-Case: 'custom-ct-json-abc.xyz_xyz.abc-patch'
+      Content-Type: 'abc.xyz/xyz.abc'
+    body: |-
+      {
+        "note": "update: the script for the school play is ready",
+        "nested": {
+          "level": 1,
+          "note": "select a type, then alert the team",
+          "child": {
+            "level": 2,
+            "note": "meet at Union Station, then select a seat",
+            "child": {
+              "level": 3,
+              "note": "drop off the package at the front desk",
+              "child": {
+                "level": 4,
+                "note": "update: the script for the school play is ready",
+                "child": {
+                  "level": 5,
+                  "note": "insert tab A into slot B",
+                  "child": {
+                    "level": 6,
+                    "note": "delete old photos or archive them",
+                    "child": {
+                      "level": 7,
+                      "note": "1 or 2 items per order",
+                      "child": {
+                        "level": 8,
+                        "note": "O'Brien's order -- ship by Friday",
+                        "child": {
+                          "level": 9,
+                          "note": "type=alert shows a yellow banner",
+                          "child": {
+                            "level": 10,
+                            "note": "exec summary is in the shared folder",
+                            "value": "or else we ship on Monday",
+                            "tags": [
+                              "select",
+                              "union",
+                              "script"
+                            ]
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+  # JSON as abc.xyz/xyz.abc over DELETE
+  - name: 'custom:custom-ct-json-abc.xyz_xyz.abc-delete'
+    method: DELETE
+    path: '/waf-fp/custom-ct/abc.xyz_xyz.abc/json'
+    expected_status: 200
+    headers:
+      X-WAF-FP-Case: 'custom-ct-json-abc.xyz_xyz.abc-delete'
+      Content-Type: 'abc.xyz/xyz.abc'
+    body: |-
+      {
+        "note": "update: the script for the school play is ready",
+        "nested": {
+          "level": 1,
+          "note": "select a type, then alert the team",
+          "child": {
+            "level": 2,
+            "note": "meet at Union Station, then select a seat",
+            "child": {
+              "level": 3,
+              "note": "drop off the package at the front desk",
+              "child": {
+                "level": 4,
+                "note": "update: the script for the school play is ready",
+                "child": {
+                  "level": 5,
+                  "note": "insert tab A into slot B",
+                  "child": {
+                    "level": 6,
+                    "note": "delete old photos or archive them",
+                    "child": {
+                      "level": 7,
+                      "note": "1 or 2 items per order",
+                      "child": {
+                        "level": 8,
+                        "note": "O'Brien's order -- ship by Friday",
+                        "child": {
+                          "level": 9,
+                          "note": "type=alert shows a yellow banner",
+                          "child": {
+                            "level": 10,
+                            "note": "exec summary is in the shared folder",
+                            "value": "or else we ship on Monday",
+                            "tags": [
+                              "select",
+                              "union",
+                              "script"
+                            ]
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+  # multipart/form-data whose parts are typed abc.xyz/xyz.abc
+  # (for a multipart body under a custom top-level type, see workarounds.sh)
+  - name: 'custom:custom-ct-multipart-part-abc.xyz_xyz.abc'
+    method: POST
+    path: '/waf-fp/custom-ct/abc.xyz_xyz.abc/multipart'
+    expected_status: 200
+    headers:
+      X-WAF-FP-Case: 'custom-ct-multipart-part-abc.xyz_xyz.abc'
+    uploads:
+      - path: 'parts/nested.json'
+        content_type: 'abc.xyz/xyz.abc'
+        field_name: 'doc'
+      - path: 'parts/order.xml'
+        content_type: 'abc.xyz/xyz.abc'
+        field_name: 'order'

@@ -1,0 +1,124 @@
+# GET (and other methods) with non-UTF-8 bytes in the query, percent-encoded.
+# Percent-encoded bytes are sent unchanged by both executors. Raw (unencoded)
+# bytes cannot be written in YAML; see workarounds.sh for curl.
+# Some frameworks reject invalid UTF-8 themselves with 400: if your backend does,
+# a WAF block on these is not a false positive for that backend.
+#
+# Run with the default (native) executor, from the pack directory:
+#   mockforge bench --conformance --conformance-custom checks/13-get-non-utf8.native.yaml \
+#     --target https://your-waf.example.com --export-requests --output results/13-get-non-utf8
+# expected_status 200 means "the backend accepted it". A WAF block (403, 406,
+# a challenge page...) on any of these is a false positive.
+
+custom_checks:
+  # CONTROL: valid UTF-8 (Montréal = Montr%C3%A9al). Should pass everywhere.
+  - name: 'custom:get-utf8-control'
+    method: GET
+    path: '/waf-fp/encoding?city=Montr%C3%A9al&name=Jos%C3%A9'
+    expected_status: 200
+    headers:
+      X-WAF-FP-Case: 'get-utf8-control'
+  # Latin-1 / Windows-1252 'é' as a single byte E9. In UTF-8, E9 starts a 3-byte
+  # sequence, so a lone E9 is invalid. Legacy clients and form posts in ISO-8859-1
+  # send this; WAFs that validate UTF-8 (e.g. CRS 920250) flag it.
+  - name: 'custom:get-latin1-e9'
+    method: GET
+    path: '/waf-fp/encoding?city=Montr%E9al'
+    expected_status: 200
+    headers:
+      X-WAF-FP-Case: 'get-latin1-e9'
+  # Latin-1 bytes in the key as well as the value (résumé, José, naïve)
+  - name: 'custom:get-latin1-key-and-value'
+    method: GET
+    path: '/waf-fp/encoding?r%E9sum%E9=Jos%E9&na%EFve=yes'
+    expected_status: 200
+    headers:
+      X-WAF-FP-Case: 'get-latin1-key-and-value'
+  # C0 AF is an OVERLONG encoding of '/' (2 bytes for a 1-byte character). Invalid
+  # UTF-8 by definition; historically used to sneak '/' past path filters, so WAFs
+  # flag it. Here it is just an opaque query value the backend stores.
+  - name: 'custom:get-overlong-slash'
+    method: GET
+    path: '/waf-fp/encoding?sep=%C0%AF'
+    expected_status: 200
+    headers:
+      X-WAF-FP-Case: 'get-overlong-slash'
+  # C0 AE: overlong '.'; same reasoning as above
+  - name: 'custom:get-overlong-dot'
+    method: GET
+    path: '/waf-fp/encoding?ext=%C0%AE'
+    expected_status: 200
+    headers:
+      X-WAF-FP-Case: 'get-overlong-dot'
+  # ED A0 80 encodes U+D800, a UTF-16 surrogate; surrogates are not allowed in UTF-8
+  # (CESU-8 / Java 'modified UTF-8' produce these)
+  - name: 'custom:get-surrogate'
+    method: GET
+    path: '/waf-fp/encoding?ch=%ED%A0%80'
+    expected_status: 200
+    headers:
+      X-WAF-FP-Case: 'get-surrogate'
+  # F4 90 80 80 would be U+110000, above the Unicode maximum, so invalid
+  - name: 'custom:get-above-max'
+    method: GET
+    path: '/waf-fp/encoding?ch=%F4%90%80%80'
+    expected_status: 200
+    headers:
+      X-WAF-FP-Case: 'get-above-max'
+  # FF and FE never appear in UTF-8 (they look like a UTF-16 BOM)
+  - name: 'custom:get-invalid-lead-ff'
+    method: GET
+    path: '/waf-fp/encoding?b=%FF%FE'
+    expected_status: 200
+    headers:
+      X-WAF-FP-Case: 'get-invalid-lead-ff'
+  # a truncated 2-byte sequence (C3 without its continuation byte)
+  - name: 'custom:get-truncated'
+    method: GET
+    path: '/waf-fp/encoding?city=Montr%C3'
+    expected_status: 200
+    headers:
+      X-WAF-FP-Case: 'get-truncated'
+  # the literal TEXT '%C0%AF' (double-encoded), e.g. someone searching docs for it.
+  # Decodes once to '%C0%AF'; WAFs that decode twice see an overlong slash.
+  - name: 'custom:get-double-encoded-text'
+    method: GET
+    path: '/waf-fp/encoding?pattern=%25C0%25AF'
+    expected_status: 200
+    headers:
+      X-WAF-FP-Case: 'get-double-encoded-text'
+  # same query bytes over PUT
+  - name: 'custom:put-latin1-and-overlong'
+    method: PUT
+    path: '/waf-fp/encoding?city=Montr%E9al&sep=%C0%AF'
+    expected_status: 200
+    headers:
+      X-WAF-FP-Case: 'put-latin1-and-overlong'
+  # same query bytes over PATCH
+  - name: 'custom:patch-latin1-and-overlong'
+    method: PATCH
+    path: '/waf-fp/encoding?city=Montr%E9al&sep=%C0%AF'
+    expected_status: 200
+    headers:
+      X-WAF-FP-Case: 'patch-latin1-and-overlong'
+  # same query bytes over DELETE
+  - name: 'custom:delete-latin1-and-overlong'
+    method: DELETE
+    path: '/waf-fp/encoding?city=Montr%E9al&sep=%C0%AF'
+    expected_status: 200
+    headers:
+      X-WAF-FP-Case: 'delete-latin1-and-overlong'
+  # same query bytes over HEAD
+  - name: 'custom:head-latin1-and-overlong'
+    method: HEAD
+    path: '/waf-fp/encoding?city=Montr%E9al&sep=%C0%AF'
+    expected_status: 200
+    headers:
+      X-WAF-FP-Case: 'head-latin1-and-overlong'
+  # same query bytes over OPTIONS
+  - name: 'custom:options-latin1-and-overlong'
+    method: OPTIONS
+    path: '/waf-fp/encoding?city=Montr%E9al&sep=%C0%AF'
+    expected_status: 200
+    headers:
+      X-WAF-FP-Case: 'options-latin1-and-overlong'

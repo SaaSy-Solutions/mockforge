@@ -1,0 +1,75 @@
+# Requests that declare more than one Content-Type, with the payload matching one.
+#
+# Run with the default (native) executor, from the pack directory:
+#   mockforge bench --conformance --conformance-custom checks/08-multiple-content-types.native.yaml \
+#     --target https://your-waf.example.com --export-requests --output results/08-multiple-content-types
+# expected_status 200 means "the backend accepted it". A WAF block (403, 406,
+# a challenge page...) on any of these is a false positive.
+
+custom_checks:
+  # Two separate Content-Type header lines (application/json and application/xml),
+  # JSON payload. This works because the two keys differ only in case and the
+  # native executor sends both. Undocumented, and the order of the two lines is
+  # not fixed; #1767 asks for proper repeated-header support.
+  - name: 'custom:two-content-type-lines-json'
+    method: POST
+    path: '/waf-fp/multi-ct/two-lines-json'
+    expected_status: 200
+    headers:
+      X-WAF-FP-Case: 'two-content-type-lines-json'
+      Content-Type: 'application/json'
+      content-type: 'application/xml'
+    body: |-
+      {
+        "note": "select a type, then alert the team"
+      }
+  # An upload plus an explicit Content-Type header: the wire carries
+  # Content-Type: application/json AND Content-Type: multipart/form-data; boundary=...
+  # The body is multipart, matching the second one.
+  - name: 'custom:two-content-type-lines-multipart'
+    method: PUT
+    path: '/waf-fp/multi-ct/two-lines-multipart'
+    expected_status: 200
+    headers:
+      X-WAF-FP-Case: 'two-content-type-lines-multipart'
+      Content-Type: 'application/json'
+    uploads:
+      - path: 'parts/nested.json'
+        content_type: 'application/json'
+        field_name: 'doc'
+  # one header, a comma-separated list of two types; JSON payload
+  - name: 'custom:comma-list-json-first'
+    method: POST
+    path: '/waf-fp/multi-ct/list-json'
+    expected_status: 200
+    headers:
+      X-WAF-FP-Case: 'comma-list-json-first'
+      Content-Type: 'application/json, application/xml'
+    body: |-
+      {
+        "note": "meet at Union Station, then select a seat"
+      }
+  # JSON payload matching the second type in the list
+  - name: 'custom:comma-list-json-second'
+    method: POST
+    path: '/waf-fp/multi-ct/list-json-second'
+    expected_status: 200
+    headers:
+      X-WAF-FP-Case: 'comma-list-json-second'
+      Content-Type: 'text/plain, application/json'
+    body: |-
+      {
+        "note": "drop off the package at the front desk"
+      }
+  # GraphQL JSON envelope declared as both graphql and json
+  - name: 'custom:comma-list-graphql-json'
+    method: POST
+    path: '/graphql'
+    expected_status: 200
+    headers:
+      X-WAF-FP-Case: 'comma-list-graphql-json'
+      Content-Type: 'application/graphql, application/json'
+    body: |-
+      {
+        "query": "query SelectOrders($type: String = \"alert\", $first: Int = 10) {\n  orders(type: $type, first: $first, where: {status: \"union\"}) {\n    id\n    script\n    note\n    customer {\n      name\n    }\n  }\n}"
+      }
