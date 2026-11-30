@@ -189,7 +189,7 @@ def validate_path(c, where):
 def validate_uploads(c, where):
     for u in c.get("uploads") or []:
         stats["uploads"] += 1
-        p = os.path.join(PACK, u["path"])
+        p = os.path.normpath(os.path.join(PACK, "checks", u["path"]))
         if not os.path.isfile(p):
             raise ValueError(f"upload file missing: {u['path']}")
 
