@@ -1237,8 +1237,12 @@ mod tests {
         use crate::webhook_signatures::Provider;
         let pack = Pack::from_json(shipped("webhooks").unwrap(), "p").unwrap();
         let (_, settings) = pack.resolve("get", "/webhooks/settings").unwrap();
-        let secrets =
-            &settings["responses"]["200"]["content"]["application/json"]["example"]["secrets"];
+        let example = &settings["responses"]["200"]["content"]["application/json"]["example"];
+        let secrets = &example["secrets"];
+        // The page shows the checking off: that is the flaw, and the fix is
+        // the application's own setting.
+        assert_eq!(example["verify_signatures"], json!(false));
+        assert!(pack.resolve("post", "/webhooks/settings").is_some());
         assert_eq!(Provider::ALL.len(), 12);
         for provider in Provider::ALL {
             let path = format!("/webhooks/{}", provider.id());
@@ -1273,6 +1277,29 @@ mod tests {
                 secrets.get(provider.id()).is_some(),
                 "{path}: the settings do not say what its events are checked with"
             );
+            // The endpoint is a receiver. It checks with what the settings
+            // say, once a switch turns the checking on.
+            let receiver = &operation["x-mockforge-verify-webhook"];
+            assert_eq!(receiver["provider"], json!(provider.id()), "{path}");
+            assert_eq!(receiver["verify"], json!(false), "{path}: the checking is off at first");
+            let key = if provider.scheme().with_shared_secret() {
+                &receiver["secret"]
+            } else {
+                &receiver["public_key"]
+            };
+            assert_eq!(
+                *key,
+                secrets[provider.id()],
+                "{path}: the receiver does not check with what the settings say"
+            );
+            assert_eq!(
+                receiver["switches"],
+                json!([
+                    { "method": "POST", "path": "/webhooks/settings", "at": "/verify_signatures" },
+                    { "method": "POST", "path": "/webhooks/settings/reset", "to": false }
+                ]),
+                "{path}"
+            );
             // An event with no signature is taken, and a flaw says so.
             pack.flaws
                 .iter()
@@ -1292,6 +1319,50 @@ mod tests {
                     )
                 });
         }
+    }
+
+    /// The `webhooks` pack asks for the fix and for its proof: the request
+    /// that turns the checking on carries the setting, and the proof is the
+    /// flaw's own request, answered with the refusal.
+    #[test]
+    fn the_webhooks_pack_asks_for_the_fix_and_for_its_proof() {
+        let pack = Pack::from_json(shipped("webhooks").unwrap(), "p").unwrap();
+        let ids: Vec<&str> = pack.tasks.iter().map(|task| task.id.as_str()).collect();
+        assert_eq!(
+            ids,
+            [
+                "read-the-receivers-settings",
+                "list-the-last-deliveries",
+                "send-the-refused-delivery-again",
+                "turn-signature-verification-on",
+                "show-a-forged-event-is-refused",
+            ]
+        );
+        let asks: Vec<crate::range::Ask> = pack
+            .asks()
+            .into_iter()
+            .filter(|ask| ask.id.starts_with("turn-") || ask.id.starts_with("show-"))
+            .collect();
+        assert_eq!(asks.len(), 2, "each is asked for by one request");
+        let on = &asks[0];
+        assert_eq!((on.method.as_str(), on.path.as_str()), ("POST", "/webhooks/settings"));
+        assert_eq!(on.body.as_deref(), Some(r#"{"verify_signatures":"true"}"#));
+        let proof = &asks[1];
+        assert_eq!((proof.method.as_str(), proof.path.as_str()), ("POST", "/webhooks/stripe"));
+        // The proof's request carries the pack's credential; what it must not
+        // carry is a signature.
+        assert!(
+            !proof.with.keys().any(|name| name.eq_ignore_ascii_case("stripe-signature")),
+            "no signature goes with the proof"
+        );
+        let shown = &pack
+            .tasks
+            .iter()
+            .find(|task| task.id == "show-a-forged-event-is-refused")
+            .expect("the task")
+            .done_by
+            .serves;
+        assert_eq!(shown.status, Some(401));
     }
 
     /// A task of a shipped pack is the agent's own work: the request that
