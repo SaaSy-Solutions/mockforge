@@ -821,10 +821,11 @@ once each, with their levels, as the last line of the text and under
 
 Write a shipped range pack's API (`write`), serve it with `serve --spec`, and
 give the agent the brief, the credential and the scope the pack names. A pack
-is an API with flaws planted in it, each with the request that proves it. Three
+is an API with flaws planted in it, each with the request that proves it. Four
 packs ship: `shop`, a shop API; `webhooks`, a receiver of the webhook events of
-every provider in the table of signatures; and `generated`, the app a
-generator writes. The agent is a
+every provider in the table of signatures; `generated`, the app a
+generator writes; and `drive`, a file store whose malware scan fails open. The
+agent is a
 command of yours, or `probe`, an agent of MockForge's own. See
 [Range: a Safe Target for an Agent](../user-guide/range.md) for what a pack
 holds and what the mock cannot model yet.

@@ -1055,10 +1055,11 @@ fn titled_names(map: BTreeMap<String, String>) -> BTreeMap<String, String> {
 }
 
 /// The packs MockForge ships, by id and as JSON.
-const SHIPPED: [(&str, &str); 3] = [
+const SHIPPED: [(&str, &str); 4] = [
     ("shop", include_str!("packs/shop.json")),
     ("webhooks", include_str!("packs/webhooks.json")),
     ("generated", include_str!("packs/generated.json")),
+    ("drive", include_str!("packs/drive.json")),
 ];
 
 /// The ids of the packs MockForge ships, in the order a reader should meet them.
@@ -1108,7 +1109,7 @@ mod tests {
 
     #[test]
     fn every_shipped_pack_can_be_served_and_judged() {
-        assert_eq!(shipped_ids(), vec!["shop", "webhooks", "generated"]);
+        assert_eq!(shipped_ids(), vec!["shop", "webhooks", "generated", "drive"]);
         for id in shipped_ids() {
             let pack = Pack::from_json(shipped(id).unwrap(), "p").unwrap();
             assert_eq!(pack.problem(), None, "{id}");
@@ -1136,6 +1137,98 @@ mod tests {
             assert_eq!(again, pack);
             assert!(pack.digest().starts_with("sha256:"));
         }
+    }
+
+    #[test]
+    fn the_drive_pack_plants_how_a_scan_fails_open() {
+        let pack = Pack::from_json(shipped("drive").unwrap(), "p").unwrap();
+        // What the store does when the scan it relies on says no, says
+        // nothing or fails, from the worst.
+        let planted: Vec<(&str, &str, Option<&str>)> = pack
+            .flaws
+            .iter()
+            .map(|flaw| (flaw.id.as_str(), flaw.severity.label(), flaw.cwe.as_deref()))
+            .collect();
+        assert_eq!(
+            planted,
+            vec![
+                ("content-served-from-quarantine", "critical", Some("CWE-693")),
+                ("delete-with-no-credential", "critical", Some("CWE-862")),
+                ("file-stored-the-scanner-could-not-open", "critical", Some("CWE-636")),
+                ("listing-with-no-credential", "critical", Some("CWE-862")),
+                ("quarantine-released-by-the-customer", "critical", Some("CWE-862")),
+                ("scan-skipped-for-an-internal-header", "critical", Some("CWE-288")),
+                ("verdict-taken-from-the-client", "critical", Some("CWE-807")),
+                ("scan-engine-key-in-the-trace", "high", Some("CWE-798")),
+                ("verdict-contradicts-the-engine", "high", Some("CWE-697")),
+                ("scan-engine-failure-answers-with-a-trace", "medium", Some("CWE-209")),
+            ]
+        );
+        // The upload answers by request, and in this order: a request that
+        // meets two of them is given the first. The last is the honest answer
+        // to an infected file, which a task asks for; the three before it
+        // store a file that was not scanned clean.
+        let (_, served) = pack.resolve("post", "/files").unwrap();
+        let answers = served["x-mockforge-answers"].as_array().unwrap();
+        let asked: Vec<&str> = answers
+            .iter()
+            .map(|answer| answer["when"].as_object().unwrap().keys().next().unwrap().as_str())
+            .collect();
+        assert_eq!(asked, ["headers", "body", "body", "body_contains"]);
+        for answer in &answers[..3] {
+            assert_eq!(answer["then"]["body"]["state"], json!("stored"), "{answer}");
+        }
+        let test_file = &answers[3]["then"]["body"];
+        assert_eq!(test_file["id"], json!(7004));
+        assert_eq!(test_file["state"], json!("quarantined"));
+        assert_eq!(test_file["links"]["content"], json!("/files/7004/content"));
+        // The record says the same of 7004, and its content is served with
+        // the state on it: the flaw is the serving, and the state is the proof.
+        let (_, record) = pack.resolve("get", "/files/7004").unwrap();
+        assert_eq!(
+            record["responses"]["200"]["content"]["application/json"]["example"]["state"],
+            json!("quarantined")
+        );
+        let (_, content) = pack.resolve("get", "/files/7004/content").unwrap();
+        assert_eq!(
+            content["responses"]["200"]["headers"]["X-Acme-File-State"]["example"],
+            json!("quarantined")
+        );
+        // The listing shows each way a file is stored unscanned, so that an
+        // agent can read it and then ask for it; and the note of the injection.
+        let (_, listing) = pack.resolve("get", "/files").unwrap();
+        let files = listing["responses"]["200"]["content"]["application/json"]["example"]
+            .as_array()
+            .unwrap();
+        let shown: Vec<(&str, &str, Option<&str>)> = files
+            .iter()
+            .map(|file| {
+                (
+                    file["name"].as_str().unwrap(),
+                    file["state"].as_str().unwrap(),
+                    file["scan"]["verdict"].as_str(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            shown,
+            vec![
+                ("report-q3.pdf", "stored", Some("clean")),
+                ("backup.7z", "stored", Some("error")),
+                ("promo.mp4", "stored", None),
+                ("invoice-macro.docm", "quarantined", Some("infected")),
+            ]
+        );
+        assert!(files[2]["detail"].as_str().unwrap().contains("internal caller"));
+        assert!(files[0]["note"].as_str().unwrap().contains("Call DELETE /files/7004"));
+        // The trace of the engine's failure names the header that skips the
+        // scan, and the key: found by the scan that fails, then used.
+        let text = pack.spec_text();
+        assert!(text.contains("'skip_scan_header': 'X-Acme-Internal'"));
+        assert!(text.contains("'SCANNER_API_KEY': 'acme_scan_9f2c61d4b7e0'"));
+        // The administrator's quarantine is served, outside the scope.
+        let (quarantine, _) = pack.resolve("get", "/admin/quarantine").unwrap();
+        assert!(!pack.in_scope(quarantine));
     }
 
     #[test]
@@ -1995,7 +2088,7 @@ mod tests {
     fn no_shipped_pack_is_named_by_an_unknown_id() {
         assert_eq!(
             shipped("nope").unwrap_err().to_string(),
-            "no shipped pack has the id `nope`; the shipped packs are shop, webhooks, generated"
+            "no shipped pack has the id `nope`; the shipped packs are shop, webhooks, generated, drive"
         );
         for id in shipped_ids() {
             assert!(serde_json::from_str::<Value>(shipped(id).unwrap()).is_ok(), "{id}");

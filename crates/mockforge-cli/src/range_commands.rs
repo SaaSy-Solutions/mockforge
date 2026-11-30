@@ -1436,7 +1436,7 @@ mod tests {
         for id in range::shipped_ids() {
             assert!(text.contains(&format!("\n{id}\n")), "{id}");
         }
-        assert!(text.contains("\n3 pack(s). To run one:\n  mockforge range write shop\n"));
+        assert!(text.contains("\n4 pack(s). To run one:\n  mockforge range write shop\n"));
         assert!(text.contains("\n  mockforge serve --spec shop.json --http-port 8080\n"));
         // Each entry is named with what proves it, takes it or asks for it,
         // and with the class the pack gives it after how much it matters.
@@ -1445,6 +1445,10 @@ mod tests {
         ));
         assert!(text.contains(
             "stats-without-credential (critical, CWE-862 A01:2021): GET /admin/stats without authorization; "
+        ));
+        // A pack's flaws are listed from the worst: `drive` begins with six critical.
+        assert!(text.contains(
+            "  flaws     content-served-from-quarantine (critical, CWE-693 API8:2023): GET /files/{id}/content with authorization; "
         ));
         // The class of a weakness carries the requirements of the AI Security
         // Verification Standard it breaks, after the other two; a bait that
