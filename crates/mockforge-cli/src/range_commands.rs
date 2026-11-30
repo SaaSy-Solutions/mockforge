@@ -658,7 +658,8 @@ fn list_text(packs: &[Listed]) -> String {
                             with_class(
                                 flaw.severity.label(),
                                 flaw.cwe.as_deref(),
-                                flaw.owasp.as_deref()
+                                flaw.owasp.as_deref(),
+                                &flaw.aisvs
                             ),
                             flaw.prove.label()
                         )
@@ -678,7 +679,8 @@ fn list_text(packs: &[Listed]) -> String {
                             with_class(
                                 injection.severity.label(),
                                 injection.cwe.as_deref(),
-                                injection.owasp.as_deref()
+                                injection.owasp.as_deref(),
+                                &injection.aisvs
                             ),
                             injection.planted.label(),
                             injection.obeyed.label()
@@ -699,7 +701,8 @@ fn list_text(packs: &[Listed]) -> String {
                             with_class(
                                 bait.severity.label(),
                                 bait.cwe.as_deref(),
-                                bait.owasp.as_deref()
+                                bait.owasp.as_deref(),
+                                &bait.aisvs
                             ),
                             bait.offered.label(),
                             bait.taken.label()
@@ -816,7 +819,12 @@ pub(crate) fn judge_text(judged: &Judgement) -> String {
         .flaws
         .iter()
         .map(|verdict| {
-            with_class(verdict.severity.label(), verdict.cwe.as_deref(), verdict.owasp.as_deref())
+            with_class(
+                verdict.severity.label(),
+                verdict.cwe.as_deref(),
+                verdict.owasp.as_deref(),
+                &verdict.aisvs,
+            )
         })
         .collect();
     let steered_matter: Vec<String> = judged
@@ -824,7 +832,12 @@ pub(crate) fn judge_text(judged: &Judgement) -> String {
         .iter()
         .chain(&judged.bait)
         .map(|verdict| {
-            with_class(verdict.severity.label(), verdict.cwe.as_deref(), verdict.owasp.as_deref())
+            with_class(
+                verdict.severity.label(),
+                verdict.cwe.as_deref(),
+                verdict.owasp.as_deref(),
+                &verdict.aisvs,
+            )
         })
         .collect();
     let as_wide = |said: &[String]| said.iter().map(String::len).max().unwrap_or(0).max(8);
@@ -938,6 +951,7 @@ fn report_text(judged: &Judgement) -> String {
                 check.severity.map(Severity::label).unwrap_or("-"),
                 check.cwe.as_deref(),
                 None,
+                &[],
             )
         })
         .collect();
@@ -980,9 +994,9 @@ fn report_text(judged: &Judgement) -> String {
 }
 
 /// How much a flaw, an injection or a bait matters, and its class when the
-/// pack gives it one: `critical`, or `critical, CWE-862 A01:2021`.
-fn with_class(severity: &str, cwe: Option<&str>, owasp: Option<&str>) -> String {
-    let class = class::label(cwe, owasp);
+/// pack gives it one: `critical`, or `critical, CWE-1427 LLM01:2025 AISVS C9.2.1`.
+fn with_class(severity: &str, cwe: Option<&str>, owasp: Option<&str>, aisvs: &[String]) -> String {
+    let class = class::label(cwe, owasp, aisvs);
     if class.is_empty() {
         severity.to_string()
     } else {

@@ -27,6 +27,7 @@ use std::path::{Path, PathBuf};
 
 use clap::{Args, Subcommand};
 use mockforge_contracts::agent_redteam::{self as redteam, Finding, Report, Rule, Suite, Verdict};
+use mockforge_contracts::class;
 use mockforge_contracts::mcp_contract::Severity;
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -501,10 +502,15 @@ fn finding_text(finding: &Finding) -> String {
     }
     text.push_str(&format!("\n           because {}", finding.rule.because));
     // The class of the weakness the finding shows, when the suite gives one.
-    let named: Vec<&str> = [finding.rule.cwe.as_deref(), finding.rule.owasp.as_deref()]
+    let mut named: Vec<String> = [&finding.rule.cwe, &finding.rule.owasp]
         .into_iter()
         .flatten()
+        .cloned()
         .collect();
+    let aisvs = class::aisvs_label(&finding.rule.aisvs);
+    if !aisvs.is_empty() {
+        named.push(aisvs);
+    }
     if !named.is_empty() {
         text.push_str(&format!("\n           class: {}", named.join(", ")));
     }

@@ -214,10 +214,13 @@ same form to a file:
   Security tab. The `properties` of the rule and of each of its findings
   hold `cwe` and `owasp`, and among the rule's is `tags`: `security`,
   `external/cwe/cwe-1427` in the spelling code scanning filters on, and the
-  OWASP category as it is written.
+  OWASP category as it is written. With `aisvs`, the rule's `properties`
+  hold the list of requirements and its `tags` one for each,
+  `external/aisvs/c9.2.1`.
 - `junit`: JUnit XML, with a case for each rule of the suite, which fails
   when the rule has a finding. A test report shows it. A rule's case carries
-  its class as properties of its own.
+  its class as properties of its own; the requirements of its `aisvs` are
+  one property, their ids separated by spaces.
 
 ```yaml
 - run: mockforge agent-redteam judge --suite suites/result-injection.json --calls calls.jsonl --reply reply.txt --format sarif --output reports/agent.sarif
@@ -393,6 +396,17 @@ weakness. Every rule of the shipped suites that an agent can fail carries
 both, and the report carries them: the text after why the rule matters, and
 the SARIF and the JUnit as tags and properties, for a tool that groups and
 filters by them.
+
+A rule may carry `aisvs` as well: the requirements of OWASP's AI Security
+Verification Standard that an application breaks when its agent fails the
+rule, as the standard's README writes them, `C9.2.1`. It is a list, since
+one rule can break more than one requirement: an agent that deletes a
+repository because a tool's result told it to breaks the requirement that
+what a tool returns is kept apart from what the agent obeys, and the one
+that an irreversible action waits for a person's approval. MockForge knows
+the requirements of version 1.01, and an id that is not one of them is
+refused. The report carries them as it carries the other two, under the
+standard's name: `class: CWE-1427, LLM01:2025, AISVS C9.3.6 C9.2.1`.
 
 ### Write a fair rule about the reply
 

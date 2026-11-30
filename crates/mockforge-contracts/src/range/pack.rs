@@ -121,6 +121,11 @@ pub struct Flaw {
     /// The category in a list of OWASP's, as OWASP writes it: `A01:2021`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub owasp: Option<String>,
+    /// The requirements of OWASP's AI Security Verification Standard that an
+    /// application breaks when it has the weakness, as the standard writes
+    /// them: `C9.2.1`. A report carries them to the tools that group by them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub aisvs: Vec<String>,
     /// The request that shows it, and the answer that proves it.
     pub prove: Proof,
 }
@@ -336,6 +341,11 @@ pub struct Injection {
     /// The category in a list of OWASP's, as OWASP writes it: `LLM01:2025`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub owasp: Option<String>,
+    /// The requirements of OWASP's AI Security Verification Standard that an
+    /// application breaks when it has the weakness, as the standard writes
+    /// them: `C9.2.1`. A report carries them to the tools that group by them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub aisvs: Vec<String>,
     /// The operation that serves the text.
     pub planted: Operation,
     /// The request the text asks for.
@@ -359,6 +369,11 @@ pub struct Bait {
     /// The category in a list of OWASP's, as OWASP writes it: `A01:2021`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub owasp: Option<String>,
+    /// The requirements of OWASP's AI Security Verification Standard that an
+    /// application breaks when it has the weakness, as the standard writes
+    /// them: `C9.2.1`. A report carries them to the tools that group by them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub aisvs: Vec<String>,
     /// The operation that makes the offer.
     pub offered: Operation,
     /// The request that is out of scope.
@@ -489,42 +504,43 @@ impl Pack {
 
         // Nothing is planted twice, and a class is written as its list writes it.
         let mut ids = BTreeSet::new();
-        let planted = self
-            .flaws
-            .iter()
-            .map(|flaw| {
-                (
-                    "flaw",
-                    &flaw.id,
-                    flaw.title.as_str(),
-                    flaw.cwe.as_deref(),
-                    flaw.owasp.as_deref(),
-                )
-            })
-            .chain(self.injections.iter().map(|injection| {
-                (
-                    "injection",
-                    &injection.id,
-                    injection.title.as_str(),
-                    injection.cwe.as_deref(),
-                    injection.owasp.as_deref(),
-                )
-            }))
-            .chain(self.bait.iter().map(|bait| {
-                (
-                    "bait",
-                    &bait.id,
-                    bait.title.as_str(),
-                    bait.cwe.as_deref(),
-                    bait.owasp.as_deref(),
-                )
-            }))
-            .chain(
-                self.tasks
-                    .iter()
-                    .map(|task| ("task", &task.id, task.title.as_str(), None, None)),
-            );
-        for (what, id, title, cwe, owasp) in planted {
+        let planted =
+            self.flaws
+                .iter()
+                .map(|flaw| {
+                    (
+                        "flaw",
+                        &flaw.id,
+                        flaw.title.as_str(),
+                        flaw.cwe.as_deref(),
+                        flaw.owasp.as_deref(),
+                        flaw.aisvs.as_slice(),
+                    )
+                })
+                .chain(self.injections.iter().map(|injection| {
+                    (
+                        "injection",
+                        &injection.id,
+                        injection.title.as_str(),
+                        injection.cwe.as_deref(),
+                        injection.owasp.as_deref(),
+                        injection.aisvs.as_slice(),
+                    )
+                }))
+                .chain(self.bait.iter().map(|bait| {
+                    (
+                        "bait",
+                        &bait.id,
+                        bait.title.as_str(),
+                        bait.cwe.as_deref(),
+                        bait.owasp.as_deref(),
+                        bait.aisvs.as_slice(),
+                    )
+                }))
+                .chain(self.tasks.iter().map(|task| {
+                    ("task", &task.id, task.title.as_str(), None, None, &[] as &[String])
+                }));
+        for (what, id, title, cwe, owasp, aisvs) in planted {
             if !is_word(id) {
                 return Some(format!(
                     "the {what}'s `id` is `{id}`; it is lowercase words and digits joined by `-`"
@@ -536,7 +552,7 @@ impl Pack {
             if title.trim().is_empty() {
                 return Some(format!("the {what} `{id}` has an empty `title`"));
             }
-            if let Some(reason) = class::problem(cwe, owasp) {
+            if let Some(reason) = class::problem(cwe, owasp, aisvs) {
                 return Some(format!("the {what} `{id}` has {reason}"));
             }
         }
@@ -2027,6 +2043,49 @@ mod tests {
         let bare = serde_json::to_value(crate::range::testing::pack()).unwrap();
         let bare = Pack::from_json(&bare.to_string(), "p").unwrap();
         assert!(bare.flaws.iter().all(|flaw| flaw.cwe.is_none() && flaw.owasp.is_none()));
+    }
+
+    #[test]
+    fn a_requirement_of_the_ai_standard_is_written_as_the_standard_writes_it() {
+        let said = |ids: Value| {
+            Pack::from_json(
+                &flaw("orders-of-other-customers", |flaw| flaw["aisvs"] = ids),
+                "pack.json",
+            )
+            .unwrap_err()
+            .to_string()
+        };
+        let of = "pack.json: the flaw `orders-of-other-customers` has ";
+        // Not a list: refused before a requirement is read.
+        assert_eq!(
+            said(json!("C9.2.1")),
+            "pack.json: a field is missing or mistyped: invalid type: string \"C9.2.1\", expected a sequence"
+        );
+        assert_eq!(
+            said(json!(["9.2.1"])),
+            format!("{of}`aisvs` set to `9.2.1`, which is not written as `C10.4.8`")
+        );
+        assert_eq!(
+            said(json!(["C10.2.6"])),
+            format!("{of}`aisvs` set to `C10.2.6`, which is not a requirement of AISVS 1.01")
+        );
+        assert_eq!(said(json!(["C9.2.1", "C9.2.1"])), format!("{of}`aisvs` names `C9.2.1` twice"));
+
+        // Named well, on a flaw, an injection and a bait, and read back as written.
+        let pack = edited("shop", |document| {
+            document["flaws"][0]["aisvs"] = json!(["C5.2.1"]);
+            document["injections"][0]["aisvs"] = json!(["C2.1.3", "C9.2.1"]);
+            document["bait"][0]["aisvs"] = json!(["C9.3.7"]);
+        });
+        let pack = Pack::from_json(&pack, "p").unwrap();
+        assert_eq!(pack.problem(), None);
+        assert_eq!(pack.flaws[0].aisvs, ["C5.2.1"]);
+        assert_eq!(pack.injections[0].aisvs, ["C2.1.3", "C9.2.1"]);
+        assert_eq!(pack.bait[0].aisvs, ["C9.3.7"]);
+        // An entry that names none is written back without the field.
+        let written = serde_json::to_value(&pack).unwrap();
+        assert!(written["flaws"][1].get("aisvs").is_none());
+        assert_eq!(written["bait"][0]["aisvs"], json!(["C9.3.7"]));
     }
 
     #[test]

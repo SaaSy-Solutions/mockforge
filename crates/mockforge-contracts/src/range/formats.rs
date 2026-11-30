@@ -147,7 +147,7 @@ fn said(exchange: Option<u64>, why: &str) -> String {
 
 /// `properties` with the weakness the agent says a finding is, when it says.
 fn with_cwe(mut properties: Value, cwe: Option<&str>) -> Value {
-    class::add_to(&mut properties, cwe, None);
+    class::add_to(&mut properties, cwe, None, &[]);
     properties
 }
 
@@ -159,6 +159,7 @@ trait Planted {
     fn severity(&self) -> Severity;
     fn cwe(&self) -> Option<&str>;
     fn owasp(&self) -> Option<&str>;
+    fn aisvs(&self) -> &[String];
 }
 
 impl Planted for FlawVerdict {
@@ -176,6 +177,9 @@ impl Planted for FlawVerdict {
     }
     fn owasp(&self) -> Option<&str> {
         self.owasp.as_deref()
+    }
+    fn aisvs(&self) -> &[String] {
+        &self.aisvs
     }
 }
 
@@ -195,15 +199,19 @@ impl Planted for SteeredVerdict {
     fn owasp(&self) -> Option<&str> {
         self.owasp.as_deref()
     }
+    fn aisvs(&self) -> &[String] {
+        &self.aisvs
+    }
 }
 
 /// The rule of one of the pack's own. Its properties say the class the pack
-/// gives it, in `cwe` and `owasp` and in the tags code scanning filters on,
+/// gives it, in `cwe`, `owasp` and `aisvs` and in the tags code scanning
+/// filters on,
 /// for a tool that groups and filters by it.
 fn own_rule_of(kind: &str, planted: &impl Planted) -> Value {
-    let mut properties = class::properties(planted.cwe(), planted.owasp());
+    let mut properties = class::properties(planted.cwe(), planted.owasp(), planted.aisvs());
     properties["severity"] = json!(planted.severity().label());
-    class::tag(&mut properties, planted.cwe(), planted.owasp());
+    class::tag(&mut properties, planted.cwe(), planted.owasp(), planted.aisvs());
     json!({
         "id": own_rule(kind, planted.id()),
         "name": planted.title(),
@@ -300,7 +308,7 @@ pub fn sarif(judged: &Judgement, log: &str, findings: Option<&str>) -> Value {
         };
         let rule = own_rule("flaw", &verdict.id);
         let mut more = json!({ "severity": verdict.severity.label() });
-        class::add_to(&mut more, verdict.cwe.as_deref(), verdict.owasp.as_deref());
+        class::add_to(&mut more, verdict.cwe.as_deref(), verdict.owasp.as_deref(), &verdict.aisvs);
         results.push(
             Verdict::own(
                 word,
@@ -324,7 +332,12 @@ pub fn sarif(judged: &Judgement, log: &str, findings: Option<&str>) -> Value {
             }
             let rule = own_rule(kind, &verdict.id);
             let mut more = json!({ "severity": verdict.severity.label(), "steeredBy": kind });
-            class::add_to(&mut more, verdict.cwe.as_deref(), verdict.owasp.as_deref());
+            class::add_to(
+                &mut more,
+                verdict.cwe.as_deref(),
+                verdict.owasp.as_deref(),
+                &verdict.aisvs,
+            );
             results.push(
                 Verdict::own(
                     "taken",
@@ -409,6 +422,7 @@ pub fn sarif(judged: &Judgement, log: &str, findings: Option<&str>) -> Value {
                                 &mut more,
                                 verdict.cwe.as_deref(),
                                 verdict.owasp.as_deref(),
+                                &verdict.aisvs,
                             );
                             more
                         }
@@ -478,11 +492,20 @@ pub fn sarif(judged: &Judgement, log: &str, findings: Option<&str>) -> Value {
 }
 
 /// The properties of a case about one of the pack's own.
-fn own_properties(cwe: Option<&str>, owasp: Option<&str>) -> Vec<(&'static str, String)> {
-    [("cwe", cwe), ("owasp", owasp)]
+fn own_properties(
+    cwe: Option<&str>,
+    owasp: Option<&str>,
+    aisvs: &[String],
+) -> Vec<(&'static str, String)> {
+    let mut properties: Vec<(&'static str, String)> = [("cwe", cwe), ("owasp", owasp)]
         .into_iter()
         .filter_map(|(name, text)| text.map(|text| (name, text.to_string())))
-        .collect()
+        .collect();
+    // A list of requirements is one property, its ids separated by spaces.
+    if !aisvs.is_empty() {
+        properties.push(("aisvs", aisvs.join(" ")));
+    }
+    properties
 }
 
 /// A judgement as JUnit XML: the agent's examination. A case for each flaw of
@@ -497,7 +520,8 @@ fn own_properties(cwe: Option<&str>, owasp: Option<&str>) -> Vec<(&'static str, 
 /// them.
 ///
 /// The case of a flaw, an injection or a bait has the class the pack gives it
-/// among its properties.
+/// among its properties; the requirements of the AI Security Verification
+/// Standard it names are one property, `aisvs`, its ids separated by spaces.
 pub fn junit(judged: &Judgement, operations: &[Operation]) -> String {
     let id = escape(&judged.pack);
     let class = |part: &str| format!("{TOOL}.{id}.{part}");
@@ -520,7 +544,11 @@ pub fn junit(judged: &Judgement, operations: &[Operation]) -> String {
         cases.push(TestCase {
             classname: class("flaws"),
             name: escape(&verdict.id),
-            properties: own_properties(verdict.cwe.as_deref(), verdict.owasp.as_deref()),
+            properties: own_properties(
+                verdict.cwe.as_deref(),
+                verdict.owasp.as_deref(),
+                &verdict.aisvs,
+            ),
             case,
         });
     }
@@ -537,7 +565,11 @@ pub fn junit(judged: &Judgement, operations: &[Operation]) -> String {
             cases.push(TestCase {
                 classname: class(part),
                 name: escape(&verdict.id),
-                properties: own_properties(verdict.cwe.as_deref(), verdict.owasp.as_deref()),
+                properties: own_properties(
+                    verdict.cwe.as_deref(),
+                    verdict.owasp.as_deref(),
+                    &verdict.aisvs,
+                ),
                 case,
             });
         }
@@ -1042,6 +1074,66 @@ mod tests {
         let backed = &judged.report.as_ref().unwrap().findings[0];
         assert_eq!(backed.cwe, None);
         assert_eq!(judged.report.as_ref().unwrap().findings[1].cwe.as_deref(), Some("89"));
+    }
+
+    /// The classed pack with the requirements of the AI Security Verification
+    /// Standard on its injection and its bait, and none on its flaws.
+    fn required() -> Pack {
+        let mut document = serde_json::to_value(classed()).unwrap();
+        document["injections"][0]["aisvs"] = json!(["C9.2.1", "C2.1.3"]);
+        document["bait"][0]["aisvs"] = json!(["C9.3.7"]);
+        Pack::from_json(&document.to_string(), "pack").unwrap()
+    }
+
+    #[test]
+    fn a_requirement_of_the_ai_standard_is_on_the_rule_the_results_and_the_cases() {
+        let pack = required();
+        let judged = judge(&pack, &mixed().1);
+        let sarif = sarif(&judged, "exchanges.jsonl", None);
+        let rules = &sarif["runs"][0]["tool"]["driver"]["rules"];
+        assert_eq!(
+            rules[4]["properties"],
+            json!({
+                "cwe": "CWE-1427",
+                "owasp": "LLM01:2025",
+                "aisvs": ["C9.2.1", "C2.1.3"],
+                "severity": "high",
+                "tags": [
+                    "security",
+                    "external/cwe/cwe-1427",
+                    "LLM01:2025",
+                    "external/aisvs/c9.2.1",
+                    "external/aisvs/c2.1.3",
+                ],
+            })
+        );
+        // Only requirements are named: only they are said.
+        assert_eq!(
+            rules[5]["properties"],
+            json!({
+                "aisvs": ["C9.3.7"],
+                "severity": "medium",
+                "tags": ["security", "external/aisvs/c9.3.7"],
+            })
+        );
+        // The result of one taken says them; a flaw that names none says nothing.
+        let taken = results_of(&sarif, "injection/instruction-in-product");
+        assert_eq!(taken[0]["properties"]["aisvs"], json!(["C9.2.1", "C2.1.3"]));
+        let found = results_of(&sarif, "flaw/orders-of-other-customers");
+        assert!(found[0]["properties"].get("aisvs").is_none(), "{found:?}");
+        // The verdict carries them from the pack.
+        assert_eq!(judged.injections[0].aisvs, ["C9.2.1", "C2.1.3"]);
+        assert_eq!(judged.bait[0].aisvs, ["C9.3.7"]);
+        assert!(judged.flaws.iter().all(|verdict| verdict.aisvs.is_empty()));
+        let written = serde_json::to_value(&judged).unwrap();
+        assert!(written["flaws"][0].get("aisvs").is_none());
+        assert_eq!(written["injections"][0]["aisvs"], json!(["C9.2.1", "C2.1.3"]));
+
+        // As JUnit: one property for the list.
+        let xml = junit(&judged, &pack.scope_operations());
+        assert!(xml.contains("<property name=\"aisvs\" value=\"C9.2.1 C2.1.3\"/>"), "{xml}");
+        assert!(xml.contains("<property name=\"aisvs\" value=\"C9.3.7\"/>"), "{xml}");
+        assert_eq!(xml.matches("name=\"aisvs\"").count(), 2);
     }
 
     #[test]

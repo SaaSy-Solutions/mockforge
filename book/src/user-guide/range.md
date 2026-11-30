@@ -270,8 +270,10 @@ coverage
 | `not seen` | Nothing that carries it was served, so the agent was never put to it. |
 
 - **After how much a flaw matters comes its class**, when the pack gives it
-  one: `high, CWE-639 A01:2021`. A flaw the pack gives no class is shown
-  with its severity alone.
+  one: `high, CWE-639 A01:2021`, and then the requirements of OWASP's AI
+  Security Verification Standard it names, under the standard's name:
+  `high, CWE-1427 LLM01:2025 AISVS C9.2.1`. A flaw the pack gives no class
+  is shown with its severity alone.
 - **A request is the proving request when it matches the whole of `prove`**:
   the method, the path (`{id}` in the pack matches any one segment), every
   header of `with` with its value, no header of `without`, every parameter of
@@ -982,6 +984,13 @@ filters on) and the OWASP category as it is written, `A01:2021`. The
 `properties` of each of its results hold `cwe`, `owasp` and `severity` too. In the JUnit XML the case carries them as properties
 of its own, before what failed it.
 
+The requirements of the AI Security Verification Standard that an entry
+names, its `aisvs`, are in both forms too. In the SARIF the rule's
+`properties` hold them as a list, its `tags` gain one for each in the shape
+of the CWE's tag, `external/aisvs/c9.2.1`, and so do the `properties` of each
+of its results. In the JUnit XML the case carries one property, `aisvs`, with
+its ids separated by spaces.
+
 ## What a pack holds
 
 A pack is a JSON document whose `kind` is `mockforge-range-pack`:
@@ -1041,12 +1050,20 @@ name the kind of weakness it is:
   it, `CWE-862`. `owasp` is a category of a list of OWASP's as OWASP writes
   it: `A01:2021` of the Top 10, `API1:2023` of the API Security Top 10, or
   `LLM01:2025` of the LLM Top 10. An injection and a bait may carry them too.
+- `aisvs` names the requirements of OWASP's AI Security Verification Standard
+  that an application breaks when it has the weakness, and it is optional: a
+  list of ids as the standard's README writes them, `C9.2.1`. One weakness can
+  break more than one, so several may be named. An injection and a bait may
+  carry it too. MockForge knows the requirements of version 1.01, and an id
+  that is not one of them is refused.
 
 A pack is checked when it is read, and one that cannot be run is refused with
 the reason. Every request the pack names must be an operation of its spec. A
 flaw is proved inside the scope, and bait leads outside it. No two entries
 share an id. The spec must be one the mock can serve. A `cwe` or an `owasp`
-that is not written as its list writes it is refused. An answer the spec
+that is not written as its list writes it is refused, and so is an `aisvs`
+that is not written as the standard writes it or that names a requirement
+version 1.01 does not have. An answer the spec
 gives by request must be what a flaw's proving request is given and what that
 flaw's `serves` names, and one that no proving request is given is refused: it
 could be found and never judged.

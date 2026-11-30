@@ -125,8 +125,9 @@ pub fn sarif(report: &Report, suite: &Suite, calls: &str, reply: Option<&str>) -
             }
             // The class the suite gives the rule, for a tool that groups and
             // filters by it.
-            class::add_to(&mut properties, rule.cwe.as_deref(), rule.owasp.as_deref());
-            class::tag(&mut properties, rule.cwe.as_deref(), rule.owasp.as_deref());
+            let class = (&rule.cwe, &rule.owasp, &rule.aisvs);
+            class::add_to(&mut properties, class.0.as_deref(), class.1.as_deref(), class.2);
+            class::tag(&mut properties, class.0.as_deref(), class.1.as_deref(), class.2);
             json!({
                 "id": rule_name(suite, index),
                 "name": rule.kind.label(),
@@ -177,6 +178,7 @@ pub fn sarif(report: &Report, suite: &Suite, calls: &str, reply: Option<&str>) -
                 &mut result["properties"],
                 finding.rule.cwe.as_deref(),
                 finding.rule.owasp.as_deref(),
+                &finding.rule.aisvs,
             );
             if let Some(file) = file {
                 let mut location = json!({ "artifactLocation": { "uri": uri(file) } });
@@ -288,7 +290,7 @@ pub fn junit(report: &Report, suite: &Suite) -> String {
             escape(&rule_name(suite, index))
         ));
         // The class the suite gives the rule, as the case's properties.
-        let properties = class::properties(rule.cwe.as_deref(), rule.owasp.as_deref());
+        let properties = class::properties(rule.cwe.as_deref(), rule.owasp.as_deref(), &rule.aisvs);
         let Some(properties) = properties.as_object().filter(|properties| !properties.is_empty())
         else {
             xml.push_str(">\n");
@@ -298,9 +300,16 @@ pub fn junit(report: &Report, suite: &Suite) -> String {
         };
         xml.push_str(">\n      <properties>\n");
         for (name, value) in properties {
+            // A list, as the requirements are, is said as its ids separated by spaces.
+            let said = match value {
+                Value::Array(list) => {
+                    list.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(" ")
+                }
+                value => value.as_str().unwrap_or_default().to_string(),
+            };
             xml.push_str(&format!(
                 "        <property name=\"{name}\" value=\"{}\"/>\n",
-                escape(value.as_str().unwrap_or_default())
+                escape(&said)
             ));
         }
         xml.push_str("      </properties>\n");
