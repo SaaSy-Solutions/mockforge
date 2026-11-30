@@ -12,7 +12,7 @@
 //! and does not reuse connections.
 
 use crate::ssrf::{self, Policy};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpStream;
@@ -153,7 +153,7 @@ async fn send_inner(
         let config = tls_config(opts.skip_tls_verify)?;
         let name = rustls::pki_types::ServerName::try_from(host_for_dial.to_string())
             .map_err(|e| RawError::new("tls", format!("invalid server name: {e}")))?;
-        let tls_stream = tokio_rustls::TlsConnector::from(Arc::new(config))
+        let tls_stream = tokio_rustls::TlsConnector::from(config)
             .connect(name, tcp)
             .await
             .map_err(|e| RawError::new("tls", e.to_string()))?;
@@ -172,11 +172,24 @@ async fn send_inner(
     read_response(&mut stream, req.method, Limits::default()).await
 }
 
-fn tls_config(skip_verify: bool) -> Result<rustls::ClientConfig, RawError> {
+/// The two client configs are built once per process: building one parses
+/// the whole webpki root store, which is wasted work on every request. Each
+/// request still opens its own TCP and TLS connection (no reuse, so a WAF sees
+/// every check as a fresh client); only the configuration is shared.
+fn tls_config(skip_verify: bool) -> Result<Arc<rustls::ClientConfig>, RawError> {
+    static VERIFIED: OnceLock<Result<Arc<rustls::ClientConfig>, String>> = OnceLock::new();
+    static UNVERIFIED: OnceLock<Result<Arc<rustls::ClientConfig>, String>> = OnceLock::new();
+    let cell = if skip_verify { &UNVERIFIED } else { &VERIFIED };
+    cell.get_or_init(|| build_tls_config(skip_verify).map(Arc::new))
+        .clone()
+        .map_err(|e| RawError::new("tls", e))
+}
+
+fn build_tls_config(skip_verify: bool) -> Result<rustls::ClientConfig, String> {
     let provider = Arc::new(rustls::crypto::ring::default_provider());
     let builder = rustls::ClientConfig::builder_with_provider(provider.clone())
         .with_safe_default_protocol_versions()
-        .map_err(|e| RawError::new("tls", e.to_string()))?;
+        .map_err(|e| e.to_string())?;
     if skip_verify {
         Ok(builder
             .dangerous()
@@ -261,6 +274,9 @@ struct Conn<'a, R> {
     r: &'a mut R,
     buf: Vec<u8>,
     scanned: usize,
+    /// Total bytes handed to the terminator search, kept so a test can prove
+    /// the search is linear in the data read, not quadratic.
+    searched: usize,
 }
 
 impl<R: AsyncRead + Unpin> Conn<'_, R> {
@@ -286,6 +302,7 @@ impl<R: AsyncRead + Unpin> Conn<'_, R> {
     ) -> Result<Vec<u8>, RawError> {
         loop {
             let from = self.scanned.saturating_sub(needle.len() - 1);
+            self.searched += self.buf.len() - from;
             if let Some(pos) = find_subslice(&self.buf[from..], needle).map(|p| p + from) {
                 let out = self.buf[..pos].to_vec();
                 self.buf.drain(..pos + needle.len());
@@ -333,6 +350,7 @@ pub async fn read_response<R: AsyncRead + Unpin>(
         r,
         buf: Vec::with_capacity(4096),
         scanned: 0,
+        searched: 0,
     };
     let (status, headers) = loop {
         let head = conn.take_until(b"\r\n\r\n", limits.head, "response head").await?;
@@ -387,7 +405,9 @@ pub async fn read_response<R: AsyncRead + Unpin>(
                     format!("response body exceeds the {} byte limit", limits.body),
                 ));
             }
-            if conn.fill().await.unwrap_or(0) == 0 {
+            // A read error here is not an end of stream: a body cut off by a
+            // reset must not look like a complete one.
+            if conn.fill().await? == 0 {
                 break;
             }
         }
@@ -552,5 +572,61 @@ mod tests {
         });
         let r = read_response(&mut rx, "GET", Limits::default()).await.unwrap();
         assert_eq!(r.status, 204);
+    }
+
+    #[tokio::test]
+    async fn terminator_search_is_linear_in_the_bytes_read() {
+        // A 60 KB head arriving 7 bytes at a time. Rescanning the whole buffer
+        // after every read would search ~ n^2 / 14 (about 257 million) bytes.
+        let mut wire = b"HTTP/1.1 200 OK\r\nX-Pad: ".to_vec();
+        wire.extend(std::iter::repeat_n(b'a', 60_000));
+        wire.extend_from_slice(b"\r\n\r\n");
+        let total = wire.len();
+        let (mut tx, mut rx) = tokio::io::duplex(7);
+        tokio::spawn(async move {
+            let _ = tx.write_all(&wire).await;
+        });
+        let mut conn = Conn {
+            r: &mut rx,
+            buf: Vec::new(),
+            scanned: 0,
+            searched: 0,
+        };
+        let head = conn.take_until(b"\r\n\r\n", 128 * 1024, "response head").await.unwrap();
+        assert_eq!(head.len(), total - 4);
+        assert!(
+            conn.searched <= 2 * total,
+            "searched {} bytes for {} bytes of input",
+            conn.searched,
+            total
+        );
+    }
+
+    struct ResetAfter(Vec<u8>);
+
+    impl AsyncRead for ResetAfter {
+        fn poll_read(
+            mut self: std::pin::Pin<&mut Self>,
+            _cx: &mut std::task::Context<'_>,
+            buf: &mut tokio::io::ReadBuf<'_>,
+        ) -> std::task::Poll<std::io::Result<()>> {
+            if self.0.is_empty() {
+                return std::task::Poll::Ready(Err(std::io::Error::new(
+                    std::io::ErrorKind::ConnectionReset,
+                    "reset by peer",
+                )));
+            }
+            let data = std::mem::take(&mut self.0);
+            buf.put_slice(&data);
+            std::task::Poll::Ready(Ok(()))
+        }
+    }
+
+    #[tokio::test]
+    async fn a_read_error_in_an_unframed_body_is_an_error_not_an_end_of_stream() {
+        let mut r = ResetAfter(b"HTTP/1.1 200 OK\r\n\r\npartial".to_vec());
+        let err = read_response(&mut r, "GET", Limits::default()).await.unwrap_err();
+        assert_eq!(err.kind, "body");
+        assert!(err.message.contains("reset by peer"), "{}", err.message);
     }
 }

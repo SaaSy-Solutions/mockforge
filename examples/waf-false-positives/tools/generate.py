@@ -483,7 +483,7 @@ def main():
               comment="the overlong two-byte encoding of '/' (C0 AF), unencoded"),
         check("raw-latin1-key", "GET", "/waf-fp/encoding", raw_path="/waf-fp/encoding?r\\xE9sum\\xE9=yes",
               comment="raw Latin-1 bytes in a query KEY"),
-        check("raw-latin1-path", "GET", "/waf-fp/encoding", raw_path="/waf-fp/encoding/caf\\xE9",
+        check("raw-latin1-path", "GET", "/waf-fp/encoding", raw_path="/waf-fp/encoding/r\\xE9sum",
               comment="a raw 0xE9 in the PATH"),
         check("raw-quotes-in-json-query", "GET", "/waf-fp/json-raw", raw_path='/waf-fp/json-raw?parameter={"bar":42}',
               comment="raw double quotes in the query, as a browser-less client sends them\n"

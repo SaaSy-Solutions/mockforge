@@ -36,7 +36,7 @@ custom_checks:
   - name: 'custom:raw-latin1-path'
     method: GET
     path: '/waf-fp/encoding'
-    raw_path: '/waf-fp/encoding/caf\xE9'
+    raw_path: '/waf-fp/encoding/r\xE9sum'
     expected_status: 200
     headers:
       X-WAF-FP-Case: 'raw-latin1-path'

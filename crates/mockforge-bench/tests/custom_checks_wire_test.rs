@@ -688,25 +688,25 @@ async fn the_waf_false_positive_pack_loads_and_sends_on_both_executors() {
 
 // ------------------------------------------------ script injection and response headers
 
-// The payloads print "PWNED" only when executed: the source text spells it
-// 'PW'+'NED', so a k6 summary that echoes a check name never contains it.
-const INJECTION_BODY: &str = "${x`); console.log('PW'+'NED'); //}";
+// The payloads print "BREAKOUT" only when executed: the source text spells it
+// 'BREAK'+'OUT', so a k6 summary that echoes a check name never contains it.
+const INJECTION_BODY: &str = "${x`); console.log('BREAK'+'OUT'); //}";
 
 fn injection_yaml() -> String {
     format!(
         r#"custom_checks:
-  - name: "custom:inj\nconsole.log('PW'+'NED2');//"
+  - name: "custom:inj\nconsole.log('BREAK'+'OUT2');//"
     method: POST
-    path: '/inj/${{a${{console.log(''PW''+''NED1'')}}'
+    path: '/inj/${{a${{console.log(''BREAK''+''OUT1'')}}'
     expected_status: 200
-    expected_headers: {{"X'); console.log('PW'+'NED3'); //": '.*'}}
+    expected_headers: {{"X'); console.log('BREAK'+'OUT3'); //": '.*'}}
     headers:
       X-Case: inj
     body: {body:?}
   - name: "custom:inj-raw"
     method: GET
     path: /inj-raw
-    raw_path: '/inj-raw/b${{a${{console.log(''PW''+''NED7'')}}'
+    raw_path: '/inj-raw/b${{a${{console.log(''BREAK''+''OUT7'')}}'
     expected_status: 200
     headers:
       X-Case: inj-raw
@@ -724,13 +724,19 @@ async fn a_hostile_yaml_cannot_run_code_in_the_generated_k6_script() {
         .expect("script generates");
     // Pure check, no k6 needed: no injected statement starts a line.
     assert!(
-        !script.lines().any(|x| x.trim_start().starts_with("console.log('PW'+'NED")),
+        !script.lines().any(|x| x.trim_start().starts_with("console.log('BREAK'+'OUT")),
         "an injected statement reached the script"
     );
     let Some(out) = run_k6_output(&l, &fx).await else {
         return;
     };
-    for marker in ["PWNED", "PWNED1", "PWNED2", "PWNED3", "PWNED7"] {
+    for marker in [
+        "BREAKOUT",
+        "BREAKOUT1",
+        "BREAKOUT2",
+        "BREAKOUT3",
+        "BREAKOUT7",
+    ] {
         assert!(!out.contains(marker), "{marker} ran in k6:\n{out}");
     }
     // The body went out as the literal text it was written as.
@@ -745,4 +751,62 @@ async fn expected_headers_match_case_insensitively_on_the_raw_client() {
     let y = "custom_checks:\n  - name: 'custom:hdrs'\n    method: GET\n    path: '/h'\n    expected_status: 200\n    expected_headers:\n      content-type: 'text/plain'\n      'X-MIXED': '^A$'\n    headers:\n      - ['X-Case', 'hdrs']\n";
     let fx = Fixture::new(y, &[]);
     run_native(&l, &fx).await;
+}
+
+// ------------------------------------------- native and k6 agree on a hard target
+
+fn target_yaml(path: &str) -> String {
+    format!(
+        "custom_checks:\n  - name: 'custom:tgt'\n    method: GET\n    path: \"{}\"\n    expected_status: 200\n    headers:\n      X-Case: tgt\n",
+        path.replace('\\', "\\\\").replace('"', "\\\"")
+    )
+}
+
+#[tokio::test]
+async fn native_and_k6_send_the_same_bytes_for_braces_pipes_backticks_and_quotes() {
+    // `|` in the path part: the native URL parser leaves it, Go would send
+    // %7C, so k6 refuses instead of differing.
+    let hard = "/p/{a}|b`c'd?q={x}|'y'`z";
+    let fx = Fixture::new(&target_yaml(hard), &[]);
+    let l = Listener::start().await;
+    run_native(&l, &fx).await;
+    assert_eq!(
+        l.request_for("tgt").request_line(),
+        b"GET /p/%7Ba%7D|b%60c'd?q={x}|%27y%27`z HTTP/1.1".as_slice()
+    );
+    let cfg = CustomConformanceConfig::from_file(&fx.yaml()).unwrap();
+    let err = cfg.validate_for_k6().unwrap_err().to_string();
+    assert!(err.contains("'|'") && err.contains("k6 would re-encode"), "{err}");
+
+    // With the pipe percent-encoded both executors send identical bytes.
+    let ok = "/p/{a}%7Cb`c'd?q={x}|'y'`z";
+    let want: &[u8] = b"GET /p/%7Ba%7D%7Cb%60c'd?q={x}|%27y%27`z HTTP/1.1";
+    let fx = Fixture::new(&target_yaml(ok), &[]);
+    let l = Listener::start().await;
+    run_native(&l, &fx).await;
+    assert_eq!(l.request_for("tgt").request_line(), want, "native");
+    let l2 = Listener::start().await;
+    if !run_k6(&l2, &fx).await {
+        return;
+    }
+    assert_eq!(l2.request_for("tgt").request_line(), want, "k6");
+}
+
+#[tokio::test]
+async fn native_and_k6_send_an_allowed_printable_raw_path_as_written() {
+    let raw = "/rp/a-._~%41!$&'()*+,;=:@[]/b?x={a}|b\"c^d`e<f>g";
+    let y = format!(
+        "custom_checks:\n  - name: 'custom:rp'\n    method: GET\n    path: /rp\n    raw_path: \"{}\"\n    expected_status: 200\n    headers:\n      X-Case: rp\n",
+        raw.replace('"', "\\\"")
+    );
+    let fx = Fixture::new(&y, &[]);
+    let want = format!("GET {raw} HTTP/1.1");
+    let l = Listener::start().await;
+    run_native(&l, &fx).await;
+    assert_eq!(l.request_for("rp").request_line(), want.as_bytes(), "native");
+    let l2 = Listener::start().await;
+    if !run_k6(&l2, &fx).await {
+        return;
+    }
+    assert_eq!(l2.request_for("rp").request_line(), want.as_bytes(), "k6");
 }

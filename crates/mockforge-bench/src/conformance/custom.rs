@@ -178,12 +178,17 @@ impl HeaderSpec {
     }
 }
 
-/// Decode a `raw_path` into the bytes to put in the request line (#1767).
-///
-/// `\xHH` is one byte, `\\` is a backslash, anything else is its UTF-8
-/// bytes. Rejects bytes that would end the request target early (space,
-/// control characters), because the result would not be a request line.
-pub fn decode_raw_path(raw: &str) -> std::result::Result<Vec<u8>, String> {
+/// One piece of a `raw_path` template: literal bytes, or a chain token
+/// (`${var:NAME}` and friends, kept as the text between the braces).
+#[derive(Debug, Clone, PartialEq)]
+pub enum RawSeg {
+    Bytes(Vec<u8>),
+    Token(String),
+}
+
+/// Decode `\xHH` (one byte) and `\\` (a backslash) escapes; every other
+/// character stands for its UTF-8 bytes.
+fn decode_escapes(raw: &str) -> std::result::Result<Vec<u8>, String> {
     let bytes = raw.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
@@ -219,15 +224,75 @@ pub fn decode_raw_path(raw: &str) -> std::result::Result<Vec<u8>, String> {
             i += 1;
         }
     }
-    if out.first() != Some(&b'/') {
+    Ok(out)
+}
+
+/// Split a `raw_path` template into literal bytes and chain tokens.
+///
+/// Tokens are found in the text as written, before any escape is decoded, so
+/// `\x24{var:t}` is the four literal bytes `${var` ... and not a token, on
+/// both executors. Escapes are decoded inside the literal pieces only.
+pub fn parse_raw_path_template(raw: &str) -> std::result::Result<Vec<RawSeg>, String> {
+    let mut segs = Vec::new();
+    let mut rest = raw;
+    while let Some(start) = rest.find("${") {
+        let after = &rest[start + 2..];
+        let Some(end) = after.find('}') else {
+            break;
+        };
+        if start > 0 {
+            segs.push(RawSeg::Bytes(decode_escapes(&rest[..start])?));
+        }
+        segs.push(RawSeg::Token(after[..end].to_string()));
+        rest = &after[end + 1..];
+    }
+    if !rest.is_empty() {
+        segs.push(RawSeg::Bytes(decode_escapes(rest)?));
+    }
+    Ok(segs)
+}
+
+/// The request target must start with `/` and hold no space or control byte.
+fn validate_raw_target(bytes: &[u8]) -> std::result::Result<(), String> {
+    if bytes.first() != Some(&b'/') {
         return Err("must start with `/`".to_string());
     }
-    if let Some(b) = out.iter().find(|b| **b <= 0x20 || **b == 0x7f) {
+    if let Some(b) = bytes.iter().find(|b| **b <= 0x20 || **b == 0x7f) {
         return Err(format!(
             "contains byte 0x{b:02X} (space or control character), which would end the request target"
         ));
     }
+    Ok(())
+}
+
+/// Join template segments into the request-target bytes, inserting each
+/// token's value (from `value`, given the text between the braces) as
+/// literal bytes, then validate the result. A captured value is never
+/// re-read as an escape or a token.
+pub fn render_raw_path(
+    segs: &[RawSeg],
+    value: impl Fn(&str) -> Vec<u8>,
+) -> std::result::Result<Vec<u8>, String> {
+    let mut out = Vec::new();
+    for seg in segs {
+        match seg {
+            RawSeg::Bytes(b) => out.extend_from_slice(b),
+            RawSeg::Token(t) => out.extend_from_slice(&value(t)),
+        }
+    }
+    validate_raw_target(&out)?;
     Ok(out)
+}
+
+/// Decode a `raw_path` into the bytes to put in the request line (#1767),
+/// leaving any chain token as its own text.
+///
+/// `\xHH` is one byte, `\\` is a backslash, anything else is its UTF-8
+/// bytes. Rejects bytes that would end the request target early (space,
+/// control characters), because the result would not be a request line.
+pub fn decode_raw_path(raw: &str) -> std::result::Result<Vec<u8>, String> {
+    let segs = parse_raw_path_template(raw)?;
+    render_raw_path(&segs, |t| format!("${{{t}}}").into_bytes())
 }
 
 impl CustomCheck {
@@ -265,6 +330,11 @@ impl CustomCheck {
     /// The decoded `raw_path` bytes, if the check has one.
     pub fn raw_path_bytes(&self) -> Option<Vec<u8>> {
         self.raw_path.as_deref().and_then(|r| decode_raw_path(r).ok())
+    }
+
+    /// The `raw_path` template as literal pieces and chain tokens.
+    pub fn raw_path_segments(&self) -> Option<Vec<RawSeg>> {
+        self.raw_path.as_deref().and_then(|r| parse_raw_path_template(r).ok())
     }
 }
 
@@ -460,13 +530,19 @@ impl CustomConformanceConfig {
                     check.name, name
                 )));
             }
-            if let Some(bytes) = check.raw_path_bytes() {
-                if let Some(b) = bytes.iter().find(|b| !(0x21..=0x7e).contains(*b)) {
+            if let Some(segs) = check.raw_path_segments() {
+                if let Some(problem) = k6_raw_path_problem(&segs) {
                     return Err(BenchError::Other(format!(
-                        "custom check '{}': `raw_path` contains byte 0x{:02X}, which the k6 \
-                         executor cannot send (k6 URLs are UTF-8 strings). Percent-encode it \
-                         in `path`, or run without --use-k6.",
-                        check.name, b
+                        "custom check '{}': `raw_path` {}. Run without --use-k6 to send it as written.",
+                        check.name, problem
+                    )));
+                }
+            }
+            if check.raw_path.is_none() {
+                if let Err(e) = encode_target_like_native(&check.path) {
+                    return Err(BenchError::Other(format!(
+                        "custom check '{}': `path` {}. Percent-encode it, or run without --use-k6.",
+                        check.name, e
                     )));
                 }
             }
@@ -896,11 +972,28 @@ fn write_k6_group_body(
         // `path` is percent-encoded the way the native executor's URL parser
         // does, so both executors send the same request target. `raw_path`
         // is ASCII-checked by `validate_for_k6` and goes out unchanged.
-        let target = match check.raw_path_bytes() {
-            Some(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
-            None => encode_target_like_native(&check.path),
+        let url_substituted = match check.raw_path_segments() {
+            // Literal pieces are escaped as text; tokens interpolate. A token
+            // is found in the template as written, so an escape such as
+            // `\x24{var:t}` stays literal text, as it does natively.
+            Some(segs) => {
+                let mut out = String::new();
+                for seg in &segs {
+                    match seg {
+                        RawSeg::Bytes(b) => push_tpl_escaped(&mut out, &String::from_utf8_lossy(b)),
+                        RawSeg::Token(t) => {
+                            out.push_str(&substitute_chain_tokens(&format!("${{{t}}}")))
+                        }
+                    }
+                }
+                out
+            }
+            None => {
+                let target =
+                    encode_target_like_native(&check.path).unwrap_or_else(|_| check.path.clone());
+                substitute_chain_tokens(&target)
+            }
         };
-        let url_substituted = substitute_chain_tokens(&target);
         let url = format!("${{{}}}{}", base_url, url_substituted);
         let method_js = js_escape_sq(&method);
         let escaped_name = js_escape_sq(&check.name);
@@ -1309,16 +1402,61 @@ fn upload_call(method: &str, url: &str, form_name: &str, params_js: &str) -> Str
     }
 }
 
-/// Percent-encode the characters the native executor's URL parser encodes
-/// in a request target (space, `"`, `<`, `>`, controls, non-ASCII), and
-/// nothing else, so the k6 path sends the same target as the native one
-/// (#1767). Existing `%XX` sequences and `${...}` chain tokens are kept.
-fn encode_target_like_native(path: &str) -> String {
+/// Why a `path` cannot be sent identically by k6, if it cannot.
+///
+/// k6 hands the URL to Go, which keeps `!$&'()*+,;=:@[]` and `%XX` in a path
+/// as written but re-encodes everything else. The native executor's URL
+/// parser (the `url` crate) leaves some of those characters alone (`|`), so
+/// the two would send different targets; refuse rather than differ.
+const GO_PATH_SAFE: &str = "-._~%!$&'()*+,;=:@[]/";
+
+/// Percent-encode a `path` the way the native executor's URL parser does for
+/// an http(s) request target, so the k6 path sends the same bytes:
+///
+/// - path part: controls, space, `"`, `<`, `>`, `^`, backtick, `{`, `}` and
+///   non-ASCII are encoded, `\` becomes `/`;
+/// - query part (after the first `?`): controls, space, `"`, `<`, `>`, `'`
+///   and non-ASCII are encoded;
+/// - a fragment (`#...`) is dropped, and tab, CR and LF are removed;
+/// - `%XX` and `${...}` chain tokens are kept.
+///
+/// Fails for a character in the path part that k6 would encode differently.
+fn encode_target_like_native(path: &str) -> std::result::Result<String, String> {
     let mut out = String::with_capacity(path.len());
-    for ch in path.chars() {
+    let mut in_query = false;
+    let mut rest = path;
+    while !rest.is_empty() {
+        // Keep a chain token whole.
+        if let Some(tail) = rest.strip_prefix("${") {
+            if let Some(end) = tail.find('}') {
+                out.push_str(&rest[..end + 3]);
+                rest = &tail[end + 1..];
+                continue;
+            }
+        }
+        let ch = rest.chars().next().unwrap();
+        rest = &rest[ch.len_utf8()..];
         match ch {
+            '#' => break,
+            '\t' | '\r' | '\n' => {}
+            '?' if !in_query => {
+                in_query = true;
+                out.push('?');
+            }
+            '\\' if !in_query => out.push('/'),
             ' ' | '"' | '<' | '>' => out.push_str(&format!("%{:02X}", ch as u32)),
-            c if c.is_ascii() && !c.is_ascii_control() => out.push(c),
+            '\'' if in_query => out.push_str("%27"),
+            '^' | '`' | '{' | '}' if !in_query => out.push_str(&format!("%{:02X}", ch as u32)),
+            c if c.is_ascii() && !c.is_ascii_control() => {
+                if !in_query && !c.is_ascii_alphanumeric() && !GO_PATH_SAFE.contains(c) {
+                    return Err(format!(
+                        "contains {c:?} in the path part, which k6 would re-encode but the native \
+                         executor would not"
+                    ));
+                }
+                out.push(c);
+            }
+            c if c.is_ascii() => out.push_str(&format!("%{:02X}", c as u32)),
             c => {
                 let mut buf = [0u8; 4];
                 for b in c.encode_utf8(&mut buf).as_bytes() {
@@ -1327,7 +1465,45 @@ fn encode_target_like_native(path: &str) -> String {
             }
         }
     }
-    out
+    Ok(out)
+}
+
+/// Why a `raw_path` cannot be sent as written by k6, if it cannot: a byte
+/// that is not printable ASCII (k6 URLs are UTF-8 strings), or, in the path
+/// part, a byte Go's URL handling would re-encode. The query part after the
+/// first `?` is sent as written.
+fn k6_raw_path_problem(segs: &[RawSeg]) -> Option<String> {
+    let mut in_query = false;
+    for seg in segs {
+        let RawSeg::Bytes(bytes) = seg else {
+            continue;
+        };
+        for (i, &b) in bytes.iter().enumerate() {
+            if !(0x21..=0x7e).contains(&b) {
+                return Some(format!(
+                    "contains byte 0x{b:02X}, which the k6 executor cannot send (k6 URLs are UTF-8 strings)"
+                ));
+            }
+            if in_query {
+                continue;
+            }
+            let c = b as char;
+            if c == '?' {
+                in_query = true;
+            } else if c == '%' {
+                let ok =
+                    bytes.get(i + 1..i + 3).is_some_and(|h| h.iter().all(u8::is_ascii_hexdigit));
+                if !ok {
+                    return Some("has a `%` not followed by two hex digits in the path part, which k6 rejects".to_string());
+                }
+            } else if !c.is_ascii_alphanumeric() && !GO_PATH_SAFE.contains(c) {
+                return Some(format!(
+                    "contains {c:?} in the path part, which k6 would re-encode (it sends only unreserved characters, `%`, and `!$&'()*+,;=:@[]/` as written there); percent-encode it"
+                ));
+            }
+        }
+    }
+    None
 }
 
 /// Generate a JavaScript expression to access a field in a parsed JSON body.
@@ -1671,7 +1847,7 @@ custom_checks:
     fn decode_raw_path_handles_hex_escapes_and_rejects_bad_input() {
         assert_eq!(decode_raw_path("/a\\xE9\\xc0\\xAFb").unwrap(), b"/a\xE9\xC0\xAFb".to_vec());
         assert_eq!(decode_raw_path("/a\\\\b").unwrap(), b"/a\\b".to_vec());
-        assert_eq!(decode_raw_path("/caf\u{e9}").unwrap(), "/caf\u{e9}".as_bytes().to_vec());
+        assert_eq!(decode_raw_path("/na\u{ef}ve").unwrap(), "/na\u{ef}ve".as_bytes().to_vec());
         assert!(decode_raw_path("/a\\xZZ").unwrap_err().contains("hex"));
         assert!(decode_raw_path("/a\\x4").unwrap_err().contains("hex"));
         assert!(decode_raw_path("/a\\q").unwrap_err().contains("only"));
@@ -1728,7 +1904,10 @@ custom_checks:
             script.contains("/sp?p={%22a%22:%22b%22,%20%22c%22:1}&x=${__ctx_var_t}"),
             "{script}"
         );
-        assert_eq!(encode_target_like_native("/caf\u{e9}?q=a b%20c"), "/caf%C3%A9?q=a%20b%20c");
+        assert_eq!(
+            encode_target_like_native("/na\u{ef}ve?q=a b%20c").unwrap(),
+            "/na%C3%AFve?q=a%20b%20c"
+        );
     }
 
     #[test]
@@ -1807,8 +1986,8 @@ custom_checks:
     fn chain_token_text_cannot_break_out_of_the_template_literal() {
         // An unknown token used to be copied raw, so a backtick or a nested
         // `${` in it closed the literal or started an interpolation.
-        let out = substitute_chain_tokens("${x`); console.log('PWNED'); //}");
-        assert_eq!(out, "\\${x\\`); console.log('PWNED'); //}");
+        let out = substitute_chain_tokens("${x`); console.log('BREAKOUT'); //}");
+        assert_eq!(out, "\\${x\\`); console.log('BREAKOUT'); //}");
         let out = substitute_chain_tokens("/b${a${console.log(1)}");
         assert_eq!(out, "/b\\${a\\${console.log(1)}");
         // Unterminated: the rest is escaped too.
@@ -1822,19 +2001,22 @@ custom_checks:
         let c = parse(
             r#"
 custom_checks:
-  - name: "custom:a\nconsole.log('PWNED');//\u2028console.log('PWNED2')"
+  - name: "custom:a\nconsole.log('BREAKOUT');//\u2028console.log('BREAKOUT2')"
     method: POST
     path: /p
     expected_status: 200
     upload: {path: /nonexistent/f.bin}
-    expected_headers: {"X'); console.log('PWNED3'); //": '.*'}
+    expected_headers: {"X'); console.log('BREAKOUT3'); //": '.*'}
     expected_body_fields:
-      - {name: "a'] ); console.log('PWNED4'); //", type: "string'); console.log('PWNED5'); //"}
+      - {name: "a'] ); console.log('BREAKOUT4'); //", type: "string'); console.log('BREAKOUT5'); //"}
 "#,
         );
         let emit = c.emit_k6_with_options("BASE_URL", &[], true);
         let all = format!("{}{}", emit.init_code, emit.group_body);
-        assert!(!all.lines().any(|l| l.trim_start().starts_with("console.log('PWNED")), "{all}");
+        assert!(
+            !all.lines().any(|l| l.trim_start().starts_with("console.log('BREAKOUT")),
+            "{all}"
+        );
         assert!(!all.contains('\u{2028}'), "U+2028 must be escaped");
         // Mid-line breakouts: the quote that would close a string literal
         // must be escaped wherever a key or name is placed in one.
@@ -1844,5 +2026,99 @@ custom_checks:
             }
         }
         assert_eq!(comment_safe("a\nb\r\u{2028}c\u{2029}"), "a b  c ");
+    }
+
+    #[test]
+    fn raw_path_template_finds_tokens_before_decoding_escapes() {
+        assert_eq!(
+            parse_raw_path_template("/a/\\x24{var:t}/${var:t}?q=\\xE9").unwrap(),
+            vec![
+                RawSeg::Bytes(b"/a/${var:t}/".to_vec()),
+                RawSeg::Token("var:t".into()),
+                RawSeg::Bytes(b"?q=\xE9".to_vec()),
+            ]
+        );
+        // Unterminated `${` is plain text.
+        assert_eq!(
+            parse_raw_path_template("/a${b").unwrap(),
+            vec![RawSeg::Bytes(b"/a${b".to_vec())]
+        );
+        // Captured values go in as literal bytes and the result is validated.
+        let segs = parse_raw_path_template("/a/${var:t}").unwrap();
+        assert_eq!(render_raw_path(&segs, |_| b"\\x41".to_vec()).unwrap(), b"/a/\\x41".to_vec());
+        assert!(render_raw_path(&segs, |_| b"x y".to_vec()).unwrap_err().contains("0x20"));
+    }
+
+    #[test]
+    fn k6_script_keeps_an_escaped_dollar_in_raw_path_literal() {
+        // On k6 `\x24{var:t}` must be the literal text, not a chain token.
+        let c = parse(
+            "custom_checks:\n  - {name: 'custom:r', method: GET, raw_path: '/a/\\x24{var:t}', expected_status: 200}\n",
+        );
+        let script = c.generate_k6_group("BASE_URL", &[]);
+        assert!(script.contains("${BASE_URL}/a/\\${var:t}`"), "{script}");
+        assert!(!script.contains("__ctx_var_t"), "{script}");
+    }
+
+    #[test]
+    fn k6_refuses_raw_path_bytes_go_would_reencode_in_the_path_but_not_the_query() {
+        let bad = parse(
+            "custom_checks:\n  - {name: 'custom:r', method: GET, raw_path: '/a{b}|c\"d^e\\\\f', expected_status: 200}\n",
+        );
+        let err = bad.validate_for_k6().unwrap_err().to_string();
+        assert!(err.contains("path part") && err.contains("percent-encode"), "{err}");
+        for ch in ['{', '}', '|', '"', '^', '\\', '`', '<', '>', '#', '%'] {
+            let raw = if ch == '\\' {
+                "/a\\\\b".to_string()
+            } else {
+                format!("/a{ch}b")
+            };
+            let segs = parse_raw_path_template(&raw).unwrap();
+            assert!(
+                k6_raw_path_problem(&segs).is_some(),
+                "{ch:?} in the path part must be refused"
+            );
+        }
+        // Allowed in the path part, and anything printable in the query.
+        for ok in ["/a-._~%41!$&'()*+,;=:@[]/b", "/a?x={a}|b\"c^d`e\\\\f g#h"] {
+            let ok = ok.replace(' ', "");
+            let segs = parse_raw_path_template(&ok).unwrap();
+            assert_eq!(k6_raw_path_problem(&segs), None, "{ok}");
+        }
+    }
+
+    /// The encoder must agree with the `url` crate (what reqwest uses) for
+    /// every ASCII character, in the path and in the query.
+    #[test]
+    fn encode_target_like_native_matches_the_url_crate_for_every_ascii_char() {
+        for b in 0u8..=0x7f {
+            let c = b as char;
+            if matches!(c, '?' | '#') {
+                continue;
+            }
+            // Path part.
+            let input = format!("/p{c}x");
+            let native = url::Url::parse(&format!("http://h{input}")).unwrap().path().to_string();
+            match encode_target_like_native(&input) {
+                Ok(ours) => assert_eq!(ours, native, "path char 0x{b:02X}"),
+                Err(_) => {
+                    // Refused only where k6 and the url crate would differ:
+                    // the url crate leaves the character as it is.
+                    assert_eq!(native, input, "path char 0x{b:02X} refused but native encodes it");
+                    assert!(!c.is_ascii_alphanumeric() && !GO_PATH_SAFE.contains(c), "0x{b:02X}");
+                }
+            }
+            // Query part.
+            let input = format!("/p?q{c}x");
+            let u = url::Url::parse(&format!("http://h{input}")).unwrap();
+            let native = format!("{}?{}", u.path(), u.query().unwrap_or(""));
+            assert_eq!(encode_target_like_native(&input).unwrap(), native, "query char 0x{b:02X}");
+        }
+        // Non-ASCII, fragment, and a token kept whole.
+        assert_eq!(encode_target_like_native("/\u{fc}?q=\u{fc}#frag").unwrap(), "/%C3%BC?q=%C3%BC");
+        assert_eq!(
+            encode_target_like_native("/a/${var:t}?q=${var:u}").unwrap(),
+            "/a/${var:t}?q=${var:u}"
+        );
     }
 }

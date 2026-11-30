@@ -165,6 +165,10 @@ backslash. Use single-quoted YAML so the backslashes reach the bench:
 ```
 
 Space and control bytes are refused (they would end the request line).
+Chain tokens (`${var:NAME}`) are found in the text as written, before escapes
+are decoded, so `\x24{var:t}` is the literal text `${var:t}`. A captured value
+is inserted as literal bytes and never read again as an escape or a token; the
+finished target is checked again for space and control bytes.
 Percent-encoded input (`%C0%AF`, `%E9`) needs no `raw_path`; a plain `path`
 passes it through unchanged. A plain `path` is parsed as a URL, so a literal
 space in it is sent as `%20` and a `"` as `%22`; use `raw_path` to send a raw
@@ -180,8 +184,9 @@ space in it is sent as `%20` and a `"` as `%22`; use `raw_path` to send a raw
 | `headers` as a list, in order | yes | sent, but k6 chooses the wire order |
 | repeated header names | repeated lines | refused at load time: k6 joins repeats into one comma-separated header |
 | `raw_path` with non-ASCII bytes | sent raw | refused at load time: k6 URLs are UTF-8 strings |
-| `raw_path` printable ASCII | sent raw | sent as is |
+| `raw_path`, printable ASCII | sent raw | query part as written; in the path part only unreserved characters, `%XX` and `!$&'()*+,;=:@[]/` (any other byte is refused at load time, because Go would re-encode it) |
 | literal space or `"` in `path` | `%20` and `%22` | `%20` and `%22` (same) |
+| a pipe character in the path part of `path` | sent raw | refused at load time (Go would send `%7C`); write `%7C` |
 | `upload`/`uploads` with `method: PUT` etc. | honoured | honoured |
 | redirects | followed (map headers); not followed (header list or `raw_path`) | followed (k6 default) |
 

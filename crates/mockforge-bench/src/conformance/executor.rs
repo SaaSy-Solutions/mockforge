@@ -51,10 +51,11 @@ pub struct ConformanceCheck {
 /// Wire-exact request options for a custom check (#1767).
 #[derive(Debug, Clone, Default)]
 pub struct WireSpec {
-    /// The check's `raw_path` as written (with `\xHH` escapes and any chain
-    /// tokens), decoded at send time after chain substitution. `None`: use
-    /// the normalized target a URL parser would produce.
-    pub raw_path: Option<String>,
+    /// The check's `raw_path` as literal bytes and chain tokens. Tokens are
+    /// replaced by captured values as literal bytes (never re-read as escapes
+    /// or tokens), and the result is validated at send time. `None`: use the
+    /// normalized target a URL parser would produce.
+    pub raw_path: Option<Vec<super::custom::RawSeg>>,
 }
 
 /// Request body variants
@@ -1237,11 +1238,13 @@ impl NativeConformanceExecutor {
             }
         }
         let target: Vec<u8> = match &wire.raw_path {
-            Some(raw) => {
-                // Decoded after chain substitution, and checked again: a
-                // substituted value must not add a space or control byte.
-                let t = super::custom::decode_raw_path(raw)
-                    .map_err(|e| RawError::new("request", format!("invalid raw_path: {e}")))?;
+            Some(segs) => {
+                // Captured values were inserted as literal bytes; validate the
+                // whole target: a value must not add a space or control byte.
+                // A token no capture filled in stays as its own text.
+                let t =
+                    super::custom::render_raw_path(segs, |tok| format!("${{{tok}}}").into_bytes())
+                        .map_err(|e| RawError::new("request", format!("invalid raw_path: {e}")))?;
                 let mut v = base.path().trim_end_matches('/').as_bytes().to_vec();
                 v.extend_from_slice(&t);
                 v
@@ -1982,7 +1985,7 @@ impl NativeConformanceExecutor {
             )));
         }
         let wire = needs_wire.then(|| WireSpec {
-            raw_path: check.raw_path.clone(),
+            raw_path: check.raw_path_segments(),
         });
         let path = if check.path.is_empty() {
             check.raw_path.clone().unwrap_or_default()
@@ -2051,7 +2054,16 @@ fn apply_chain_context(check: &ConformanceCheck, ctx: &ChainContext) -> Conforma
         body,
         validation: check.validation.clone(),
         wire: check.wire.as_ref().map(|w| WireSpec {
-            raw_path: w.raw_path.as_ref().map(|r| ctx.substitute(r)),
+            raw_path: w.raw_path.as_ref().map(|segs| {
+                segs.iter()
+                    .map(|seg| match seg {
+                        super::custom::RawSeg::Token(t) => super::custom::RawSeg::Bytes(
+                            ctx.substitute(&format!("${{{t}}}")).into_bytes(),
+                        ),
+                        other => other.clone(),
+                    })
+                    .collect()
+            }),
         }),
     }
 }
@@ -2749,7 +2761,8 @@ custom_checks:
     fn wire_check(headers: Vec<(&str, &str)>, raw_path: Option<&str>) -> ConformanceCheck {
         ConformanceCheck {
             wire: Some(WireSpec {
-                raw_path: raw_path.map(str::to_string),
+                raw_path: raw_path
+                    .map(|r| crate::conformance::custom::parse_raw_path_template(r).unwrap()),
             }),
             name: "custom:w".into(),
             method: Method::GET,
@@ -2770,7 +2783,20 @@ custom_checks:
     fn raw_path_gets_chain_substitution() {
         let check = wire_check(vec![], Some("/a/${var:t}?x=\\xE9"));
         let out = apply_chain_context(&check, &ctx_with("t", "tok"));
-        assert_eq!(out.wire.unwrap().raw_path.as_deref(), Some("/a/tok?x=\\xE9"));
+        let segs = out.wire.unwrap().raw_path.unwrap();
+        let bytes = crate::conformance::custom::render_raw_path(&segs, |_| unreachable!()).unwrap();
+        assert_eq!(bytes, b"/a/tok?x=\xE9".to_vec());
+    }
+
+    #[test]
+    fn a_captured_value_is_never_reread_as_an_escape_or_a_token() {
+        // `\x24{var:t}` is literal text, not a token; a captured value that
+        // looks like an escape or a token stays literal bytes.
+        let check = wire_check(vec![], Some("/a/\\x24{var:t}/${var:t}"));
+        let out = apply_chain_context(&check, &ctx_with("t", "\\x41${var:t}"));
+        let segs = out.wire.unwrap().raw_path.unwrap();
+        let bytes = crate::conformance::custom::render_raw_path(&segs, |_| unreachable!()).unwrap();
+        assert_eq!(bytes, b"/a/${var:t}/\\x41${var:t}".to_vec());
     }
 
     #[tokio::test]
