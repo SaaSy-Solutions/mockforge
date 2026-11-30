@@ -609,11 +609,17 @@ jobs:
         cargo-audit --version
         cargo-deny --version
 
+    - name: Verify the audit wrapper over every lockfile
+      # What it audits, and what it refuses, without running cargo-audit:
+      # the wrapper is what the next step runs.
+      run: timeout 120 python3 -m unittest discover -s scripts/tests -p test_cargo_audit.py -v
+
     - name: Run RustSec advisory scan
       # Delegate to scripts/precommit/cargo_audit.py so audit.toml is the
       # single source of truth for ignored advisories (the cargo-audit CLI
       # has no native config-file support). Keeps CI in sync with the
-      # pre-commit hook.
+      # pre-commit hook. The wrapper audits every lockfile of the
+      # repository, not the root's alone (#1631).
       run: python3 scripts/precommit/cargo_audit.py
 
     - name: Run license and source compliance check

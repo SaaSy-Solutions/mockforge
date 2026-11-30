@@ -106,11 +106,13 @@ repos:
   - id: cargo-audit
     name: cargo audit
     # Wrapper reads ignores from audit.toml (single source of truth). See
-    # scripts/precommit/cargo_audit.py and the header of audit.toml.
+    # scripts/precommit/cargo_audit.py and the header of audit.toml. It
+    # audits every lockfile of the repository, so any Cargo.toml or
+    # Cargo.lock brings it on (#1631).
     entry: python3 scripts/precommit/cargo_audit.py
     language: system
     pass_filenames: false
-    files: ^(Cargo\.(toml|lock)|audit\.toml)$
+    files: (^|/)(Cargo\.(toml|lock)|audit\.toml)$
   - id: publish-drift
     name: publish-list drift guard
     # PRE-PUSH ONLY (overrides default_stages: [pre-commit]). Blocks a push when
