@@ -196,6 +196,15 @@ def run(args):
         "tls_verify": not args.skip_tls_verify,
         "verdict": "inconclusive",
         "pack_verified": bool(pack.get("verified", False)),
+        # What the run got to, so that a run that made no determination
+        # can say which phase ran and which did not: whether the target was
+        # ever contacted is the first thing asked of such a run.
+        "phases": {
+            "setup": "not finished",
+            "baseline": "not run",
+            "target": "not run" if args.target else "not requested",
+        },
+        "target_contacted": False,
         "runtime_patch_evidence": "unverified",
         "sent_requests": "sent_requests.jsonl",
         "scope": "Selected CVE lab reproduction and request-blocking regression, not comprehensive CVE coverage",
@@ -273,6 +282,7 @@ def run(args):
                     flush=True,
                 )
                 direct_baseline_started = True
+                report["phases"].update(setup="finished", baseline="ran")
                 baseline_control = control(
                     pack, origin, run_id, "baseline-control", context=tls_context
                 )
@@ -314,8 +324,11 @@ def run(args):
                             + ", ".join(not_reproducing)
                         )
                 direct_baseline_complete = True
+                report["phases"]["baseline"] = "reproduced"
                 if args.target:
                     target_start = len(records)
+                    report["phases"]["target"] = "ran"
+                    report["target_contacted"] = True
                     before = control(pack, args.target, run_id, "before", context=tls_context)
                     tested = TARGET_EXPLOITS[pack.get("target_exploit", "nuclei")](
                         args.engine,
@@ -399,6 +412,7 @@ def run(args):
                             }
                             for variant_id, label in variant_verdicts.items()
                         }
+                    report["phases"]["target"] = "tested"
                     report.update(
                         verdict=verdict,
                         reason=reason,
@@ -421,6 +435,11 @@ def run(args):
         subprocess.TimeoutExpired,
     ) as exc:
         reason = str(exc)
+        where = evidence.stopped_where(report["phases"], report["target"])
+        if where:
+            if not reason.endswith((".", "!", "?")):
+                reason += "."
+            reason = f"{reason} {where}"
         if (
             direct_baseline_started
             and not direct_baseline_complete

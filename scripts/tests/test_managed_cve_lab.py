@@ -1049,6 +1049,32 @@ class VerdictDescriptionTests(unittest.TestCase):
         text = evidence.describe(self.base_report)
         self.assertIn("no exposure determination could be made for https://lb.example", text)
 
+    def test_a_determination_prints_no_phases_and_an_old_report_still_prints(self):
+        # The phases are said only where they answer a question: a run that
+        # made a determination, and a report written before phases were
+        # written down, print as before.
+        self.base_report["phases"] = {
+            "setup": "finished",
+            "baseline": "reproduced",
+            "target": "tested",
+        }
+        self.assertNotIn("Phases:", evidence.describe(self.base_report))
+        self.assertNotIn("Phases:", evidence.describe({"verdict": "inconclusive", "reason": "r"}))
+
+    def test_an_inconclusive_run_that_reached_its_target_says_so(self):
+        self.base_report.update(
+            verdict="inconclusive",
+            reason="LB controls did not match this application's benign control responses",
+            phases={"setup": "finished", "baseline": "reproduced", "target": "tested"},
+        )
+        said = evidence.describe(self.base_report)
+        self.assertIn("Reason: LB controls did not match", said)
+        self.assertIn(
+            "  - baseline reproduction against the reference container: reproduced\n",
+            said,
+        )
+        self.assertIn("  - the target phase: ran against https://lb.example", said)
+
     def test_baseline_confirmed_mentions_no_lb_was_tested(self):
         report = {"verdict": "baseline-confirmed", "reason": "Direct lab reproduction only; no LB tested", "pack": {"cve": "CVE-2025-29927"}}
         text = evidence.describe(report)
@@ -1891,8 +1917,13 @@ class HostNetworkTests(unittest.TestCase):
             )
             report = json.loads((output / "report.json").read_text())
         self.assertTrue(report["host_network"]["shared"])
-        # The run proceeded past the probe; the failure is the mocked one.
-        self.assertEqual(report["reason"], "mocked engine failure")
+        # The run proceeded past the probe; the failure is the mocked one,
+        # and the reason says where the run stopped.
+        self.assertEqual(
+            report["reason"],
+            "mocked engine failure. Setup did not finish, so the baseline was "
+            "not run against the reference container.",
+        )
 
     def test_doctor_reports_pinned_images_and_a_shared_host_network(self):
         pack = catalog.PACKS["CVE-2025-29927"]
@@ -4571,13 +4602,67 @@ class UnverifiedRunReasonTests(unittest.TestCase):
         # Unverified, because its lab image is still pending review, so it is
         # not named as a pack that runs end to end.
         self.assertNotIn("CVE-2024-4577", reason)
+        self.assertEqual(
+            report["phases"],
+            {"setup": "finished", "baseline": "ran", "target": "not requested"},
+        )
+
+    def test_a_target_never_contacted_is_said_so_and_which_phases_ran(self):
+        # The case a customer asked about: a run with a target whose baseline
+        # did not reproduce never reaches the target, and the verdict says
+        # so without a packet capture: which phase ran, which was skipped,
+        # and the classifier's own reason first.
+        exit_code, report = self._run_pack(
+            "CVE-2026-109618",
+            pre=("--include-unverified",),
+            post=("--target", "http://lb.test"),
+        )
+        self.assertEqual(exit_code, 1)
+        self.assertEqual(report["verdict"], "inconclusive")
+        self.assertIs(report["target_contacted"], False)
+        reason = report["reason"]
+        self.assertTrue(reason.startswith("baseline control unreachable. "), reason)
+        self.assertIn(
+            "The baseline did not reproduce on the reference container, so the "
+            "target phase was skipped: http://lb.test was not contacted.",
+            reason,
+        )
+        self.assertEqual(
+            report["phases"],
+            {"setup": "finished", "baseline": "ran", "target": "not run"},
+        )
+        # The printed verdict stands alone.
+        said = evidence.describe(report)
+        self.assertIn("inconclusive: no exposure determination could be made", said)
+        self.assertIn(
+            "  - setup: the engine, the images, the network and the lab: finished\n",
+            said,
+        )
+        self.assertIn(
+            "  - baseline reproduction against the reference container: ran, and "
+            "did not reproduce\n",
+            said,
+        )
+        self.assertIn(
+            "  - the target phase: skipped, http://lb.test was not contacted", said
+        )
+        self.assertLess(said.index("Reason:"), said.index("Phases:"))
 
     def test_verified_pack_baseline_failure_keeps_the_plain_reason(self):
         exit_code, report = self._run_pack("CVE-2025-29927")
         self.assertEqual(exit_code, 1)
         self.assertEqual(report["verdict"], "inconclusive")
         self.assertIs(report["pack_verified"], True)
-        self.assertEqual(report["reason"], "baseline control unreachable")
+        self.assertEqual(
+            report["reason"],
+            "baseline control unreachable. The baseline did not reproduce on "
+            "the reference container.",
+        )
+        self.assertIs(report["target_contacted"], False)
+        self.assertEqual(
+            report["phases"],
+            {"setup": "finished", "baseline": "ran", "target": "not requested"},
+        )
 
     def test_unverified_pack_setup_failure_gets_no_known_state_note(self):
         # A failure before the lab is up (engine, image pull, ports) is a
@@ -4591,7 +4676,12 @@ class UnverifiedRunReasonTests(unittest.TestCase):
         self.assertEqual(exit_code, 1)
         self.assertEqual(report["verdict"], "inconclusive")
         self.assertIs(report["pack_verified"], False)
-        self.assertEqual(report["reason"], "image pull failed: engine unreachable")
+        self.assertEqual(
+            report["reason"],
+            "image pull failed: engine unreachable. Setup did not finish, so the "
+            "baseline was not run against the reference container.",
+        )
+        self.assertEqual(report["phases"]["baseline"], "not run")
 
     def test_unverified_pack_target_phase_failure_gets_no_known_state_note(self):
         # The unverified note covers only an uncompleted direct baseline;
@@ -4616,7 +4706,17 @@ class UnverifiedRunReasonTests(unittest.TestCase):
         self.assertEqual(exit_code, 1)
         self.assertEqual(report["verdict"], "inconclusive")
         self.assertIs(report["pack_verified"], False)
-        self.assertEqual(report["reason"], "target controls unreachable")
+        self.assertEqual(
+            report["reason"],
+            "target controls unreachable. The target phase started against "
+            "http://lb.test and did not finish: http://lb.test was contacted, "
+            "and what was sent to it is in sent_requests.jsonl.",
+        )
+        self.assertIs(report["target_contacted"], True)
+        self.assertEqual(
+            report["phases"],
+            {"setup": "finished", "baseline": "reproduced", "target": "ran"},
+        )
 
 
 class SentRequestsLogTests(unittest.TestCase):
