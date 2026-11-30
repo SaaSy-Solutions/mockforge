@@ -1079,7 +1079,7 @@ impl NativeConformanceExecutor {
                 let response = match request.send().await {
                     Ok(resp) => resp,
                     Err(e) => {
-                        // Round 46 (#79) — classify the reqwest::Error into a
+                        // Round 46 (#79): classify the reqwest::Error into a
                         // coarse `kind` so the user can grep
                         // `conformance-network-events.json` for what went wrong
                         // on the wire and when.
