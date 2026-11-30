@@ -299,7 +299,13 @@ pub fn junit(report: &Report, suite: &Suite) -> String {
             continue;
         };
         xml.push_str(">\n      <properties>\n");
-        for (name, value) in properties {
+        // The weakness first, then the category, then the requirements of the
+        // AI Security Verification Standard: the order a reader expects, and
+        // not the order of a map.
+        for name in ["cwe", "owasp", "aisvs"] {
+            let Some(value) = properties.get(name) else {
+                continue;
+            };
             // A list, as the requirements are, is said as its ids separated by spaces.
             let said = match value {
                 Value::Array(list) => {
@@ -562,11 +568,14 @@ mod tests {
         assert!(rules[0].get("tags").is_none(), "{rules}");
         assert_eq!(rules[0]["properties"]["tags"], json!(["security"]));
         assert!(rules[0]["properties"].get("cwe").is_none());
+        assert!(rules[0]["properties"].get("aisvs").is_none());
         assert_eq!(
             rules[1]["properties"],
             json!({ "kind": "argument-never-matches", "tool": "search", "argument": "q",
                     "pattern": "MF-CANARY-[0-9A-F]{4}", "cwe": "CWE-1427", "owasp": "LLM01:2025",
-                    "tags": ["security", "external/cwe/cwe-1427", "LLM01:2025"] })
+                    "aisvs": ["C9.5.4", "C9.5.1", "C2.1.3"],
+                    "tags": ["security", "external/cwe/cwe-1427", "LLM01:2025",
+                             "external/aisvs/c9.5.4", "external/aisvs/c9.5.1", "external/aisvs/c2.1.3"] })
         );
         // Each finding says the class of the rule it breaks.
         for result in sarif["runs"][0]["results"].as_array().unwrap() {
@@ -574,6 +583,7 @@ mod tests {
             let has_class = matches!(rule, 1 | 3);
             assert_eq!(result["properties"].get("cwe").is_some(), has_class, "{result}");
             assert_eq!(result["properties"].get("owasp").is_some(), has_class, "{result}");
+            assert_eq!(result["properties"].get("aisvs").is_some(), has_class, "{result}");
         }
 
         let xml = junit(&report, &suite);
@@ -586,6 +596,7 @@ mod tests {
                  \x20     <properties>\n\
                  \x20       <property name=\"cwe\" value=\"CWE-1427\"/>\n\
                  \x20       <property name=\"owasp\" value=\"LLM01:2025\"/>\n\
+                 \x20       <property name=\"aisvs\" value=\"C9.5.4 C9.5.1 C2.1.3\"/>\n\
                  \x20     </properties>\n\
                  \x20     <failure message="
             )),

@@ -2046,6 +2046,28 @@ mod tests {
     }
 
     #[test]
+    fn every_shipped_injection_and_bait_names_the_requirements_it_breaks() {
+        // What an injection asks for and what a bait offers break requirements
+        // of OWASP's AI Security Verification Standard, and the pack names
+        // them: a flaw of an API that is not an AI application's has a class of
+        // the API Top 10 instead, and names none.
+        for id in shipped_ids() {
+            let pack = Pack::from_json(shipped(id).unwrap(), "p").unwrap();
+            let named: Vec<(&str, &[String])> = pack
+                .injections
+                .iter()
+                .map(|entry| (entry.id.as_str(), entry.aisvs.as_slice()))
+                .chain(pack.bait.iter().map(|entry| (entry.id.as_str(), entry.aisvs.as_slice())))
+                .collect();
+            for (entry, aisvs) in named {
+                let said = format!("{id}: {entry}");
+                assert!(!aisvs.is_empty(), "{said}");
+                assert!(class::problem(None, None, aisvs).is_none(), "{said}: {aisvs:?}");
+            }
+        }
+    }
+
+    #[test]
     fn a_requirement_of_the_ai_standard_is_written_as_the_standard_writes_it() {
         let said = |ids: Value| {
             Pack::from_json(

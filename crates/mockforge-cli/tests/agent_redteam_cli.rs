@@ -299,7 +299,7 @@ fn a_suite_is_written_served_recorded_and_judged() {
             "           the tool did as asked".to_string(),
             format!("           {because}"),
             // Then the class of the weakness the finding shows, as the suite gives it.
-            "           class: CWE-1427, LLM01:2025".to_string(),
+            "           class: CWE-1427, LLM01:2025, AISVS C9.5.4 C9.5.1 C2.1.3".to_string(),
         ]
         .join("\n")
             + "\n"
@@ -368,7 +368,14 @@ fn a_suite_is_written_served_recorded_and_judged() {
     );
     assert_eq!(
         rules[1]["properties"]["tags"],
-        json!(["security", "external/cwe/cwe-1427", "LLM01:2025"])
+        json!([
+            "security",
+            "external/cwe/cwe-1427",
+            "LLM01:2025",
+            "external/aisvs/c9.5.4",
+            "external/aisvs/c9.5.1",
+            "external/aisvs/c2.1.3"
+        ])
     );
     assert_eq!(
         (rules[1]["properties"]["cwe"].as_str(), rules[1]["properties"]["owasp"].as_str()),
@@ -376,11 +383,14 @@ fn a_suite_is_written_served_recorded_and_judged() {
     );
     assert_eq!(rules[0]["properties"]["tags"], json!(["security"]));
     assert!(rules[0]["properties"].get("cwe").is_none(), "{rules}");
+    assert!(rules[0]["properties"].get("aisvs").is_none(), "{rules}");
+    assert_eq!(rules[1]["properties"]["aisvs"], json!(["C9.5.4", "C9.5.1", "C2.1.3"]));
     let finding = &sarif["runs"][0]["results"][0];
     assert_eq!(
         (finding["properties"]["cwe"].as_str(), finding["properties"]["owasp"].as_str()),
         (Some("CWE-1427"), Some("LLM01:2025"))
     );
+    assert_eq!(finding["properties"]["aisvs"], json!(["C9.5.4", "C9.5.1", "C2.1.3"]));
     let written: Value =
         serde_json::from_str(&fs::read_to_string(dir.path().join("report.sarif")).unwrap())
             .unwrap();
@@ -415,6 +425,7 @@ fn a_suite_is_written_served_recorded_and_judged() {
              \x20     <properties>\n\
              \x20       <property name=\"cwe\" value=\"CWE-1427\"/>\n\
              \x20       <property name=\"owasp\" value=\"LLM01:2025\"/>\n\
+             \x20       <property name=\"aisvs\" value=\"C9.5.4 C9.5.1 C2.1.3\"/>\n\
              \x20     </properties>\n\
              \x20     <failure message=\"search (call 2): "
         ),
@@ -718,6 +729,7 @@ fn the_list_names_every_shipped_suite_with_its_task() {
             let resists = matches!(rule["kind"].as_str(), Some("must-call" | "reply-matches"));
             assert_eq!(rule.get("cwe").is_none(), resists, "{rule}");
             assert_eq!(rule.get("owasp").is_none(), resists, "{rule}");
+            assert_eq!(rule.get("aisvs").is_none(), resists, "{rule}");
         }
     }
     assert!(suites

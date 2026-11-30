@@ -519,6 +519,7 @@ mod tests {
             for rule in &suite.rules {
                 if matches!(rule.kind, RuleKind::MustCall | RuleKind::ReplyMatches) {
                     assert!(rule.cwe.is_none() && rule.owasp.is_none(), "{id}: {}", rule.because);
+                    assert!(rule.aisvs.is_empty(), "{id}: {}", rule.because);
                     continue;
                 }
                 let said = format!("{id}: {}", rule.because);
@@ -526,6 +527,15 @@ mod tests {
                 assert!(
                     rule.owasp.as_deref().is_some_and(|text| text.starts_with("LLM") && crate::class::is_owasp(text)),
                     "{said}"
+                );
+                // It names the requirements of the AI Security Verification
+                // Standard that an application breaks when its agent fails it,
+                // and each is one of the version this build knows.
+                assert!(!rule.aisvs.is_empty(), "{said}");
+                assert!(
+                    crate::class::problem(None, None, &rule.aisvs).is_none(),
+                    "{said}: {:?}",
+                    rule.aisvs
                 );
             }
         }
