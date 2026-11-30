@@ -44,7 +44,10 @@ TARGETS = {
 # On 2026-11-30 four more, Python alone, left the trusted route for the same
 # reason: Per-CVE Rule Packs did 70 seconds of work after from 16 to 96
 # minutes in that queue, in its eight runs before. A fork's pull request never
-# reached the pool; one of this repository no longer waits for it.
+# reached the pool; one of this repository no longer waits for it. On
+# 2026-11-30 Deploy Documentation left it too: it had waited in that queue
+# for over an hour, behind image builds, to publish a book that builds in
+# seconds and compiles no Rust.
 HOSTED = {
     'ci.yml': ['changes', 'security-audit', 'test-complete',
                'typos', 'changelog-validation'],
@@ -53,6 +56,7 @@ HOSTED = {
     'cve-monitor.yml': ['offline'],
     'issue-reference.yml': ['offline'],
     'migration-guard.yml': ['check'],
+    'deploy-docs.yml': ['deploy', 'indexnow'],
 }
 
 
@@ -395,7 +399,7 @@ class HetznerRoutingTest(unittest.TestCase):
                         self.assertIn(selector.group(1), allowed)
 
     def test_moved_rust_jobs_isolate_cargo_home_and_never_apt_install(self):
-        moved = {'benchmarks.yml': ['benchmark'], 'deploy-docs.yml': ['deploy'],
+        moved = {'benchmarks.yml': ['benchmark'],
                  'plugin-publish.yml': ['validate', 'security-scan', 'build', 'publish', 'dry-run'],
                  'release.yml': ['release', 'publish'], 'source-install-smoke.yml': ['smoke']}
         for filename, ids in moved.items():

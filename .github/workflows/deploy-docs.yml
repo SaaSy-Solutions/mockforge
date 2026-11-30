@@ -25,25 +25,22 @@ concurrency:
 
 jobs:
   deploy:
-    runs-on: [self-hosted, linux, x64, rust]
+    # A Markdown build and a Pages deployment, which compile no Rust, so the
+    # job runs on a GitHub-hosted runner and does not wait in the pool's queue
+    # behind image builds: on 2026-11-30 it waited there for over an hour to
+    # publish a book that builds in seconds. The docs check builds the same
+    # book the same way on a hosted runner.
+    runs-on: ubuntu-latest
     timeout-minutes: 30
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
-    - name: Set per-runner CARGO_HOME on Hetzner
-      # Keep rustup/cargo state off the shared `actions` user's ~/.cargo (#1191).
-      if: runner.environment == 'self-hosted'
-      run: echo "CARGO_HOME=/tmp/cargo-mockforge-${{ runner.name }}" >> "$GITHUB_ENV"
-
     - name: Checkout repository
       uses: actions/checkout@v7
 
     - name: Setup mdBook
       uses: ./.github/actions/setup-mdbook
-
-    - name: Install Rust toolchain
-      uses: ./.github/actions/rust-toolchain
 
     - name: Inject PostHog key
       # Project keys are public by design; unset leaves the placeholder, which
@@ -93,7 +90,7 @@ jobs:
   # failure here never fails the deploy.
   indexnow:
     timeout-minutes: 10
-    runs-on: [self-hosted, linux, x64, rust]
+    runs-on: ubuntu-latest
     needs: deploy
     if: github.ref == 'refs/heads/main'
     continue-on-error: true
