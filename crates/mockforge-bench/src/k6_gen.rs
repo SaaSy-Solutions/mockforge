@@ -3105,7 +3105,7 @@ export default function() {{}}
     #[test]
     fn verbatim_string_bodies_are_unquoted_and_head_bodies_use_http_request() {
         use crate::spec_parser::ApiOperation;
-        fn tmpl(method: &str, body: serde_json::Value) -> RequestTemplate {
+        fn tmpl(method: &str, body: Value) -> RequestTemplate {
             RequestTemplate {
                 operation: ApiOperation {
                     method: method.to_string(),
@@ -3138,7 +3138,7 @@ export default function() {{}}
             geo_source_ips: Vec::new(),
             geo_source_headers: Vec::new(),
         };
-        let xml = serde_json::Value::String("<a id=\"1\"/>".to_string());
+        let xml = Value::String("<a id=\"1\"/>".to_string());
         let templates = vec![tmpl("post", xml.clone()), tmpl("head", xml.clone())];
         let verbatim = K6ScriptGenerator::new(config(), templates.clone())
             .with_raw_string_bodies(true)
