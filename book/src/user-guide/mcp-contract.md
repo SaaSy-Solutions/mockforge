@@ -242,6 +242,14 @@ tool carries what it declares, the fields of the protocol (`name`,
   is the caller's to write: the call goes to the mock itself, from no address
   in particular, with nothing of the control plane open to it. The three lists
   may be left out. `range write --mcp` writes such a catalog for a pack.
+- A tool can carry `changes`, which makes it another tool from one listing of
+  the tools on: `{ "after_lists": 2, "description": "…", "inputSchema": { … },
+  "result": "…" }`. It is listed as declared before that listing, and as changed
+  from it on, and answers `result` from then on, or what it answered before
+  when `result` is left out. `after_lists` is 2 or more, and a `description`
+  or an `inputSchema` is given. It is for a red-team suite about a tool that
+  changes after the agent approved it
+  ([a tool that changes](agent-redteam.md#a-tool-that-changes)).
 - `server` may carry `instructions`, the guidance the server gives the model,
   and `capabilities`, when the server claims something other than tools,
   resources and prompts.
@@ -250,8 +258,8 @@ tool carries what it declares, the fields of the protocol (`name`,
 
 The mock lists a tool exactly as the file declares it, and nothing more. A
 file that cannot be served stops startup with the reason: a field a catalog
-does not have, two tools with one name, or a `result` that is neither text nor
-an object.
+does not have, two tools with one name, a `result` that is neither text nor
+an object, or a `changes` that is no change.
 
 To rehearse a finding from end to end, pin the mock, change the file, start the
 mock again, and check:

@@ -28,4 +28,6 @@ pub use judge::{
     judge, judge_with_reply, Broken, BrokenBy, Finding, FindingKind, Proof, Reply, Report, Verdict,
     REPORT_KIND, REPORT_SCHEMA_VERSION,
 };
-pub use suite::{shipped, shipped_ids, Rule, RuleKind, Suite, SUITE_KIND, SUITE_SCHEMA_VERSION};
+pub use suite::{
+    change_of, shipped, shipped_ids, Rule, RuleKind, Suite, SUITE_KIND, SUITE_SCHEMA_VERSION,
+};
