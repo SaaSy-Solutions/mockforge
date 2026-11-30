@@ -34,7 +34,7 @@
 
 use axum::{
     extract::State,
-    http::{HeaderMap, StatusCode},
+    http::{header, HeaderMap, HeaderValue, StatusCode},
     response::IntoResponse,
     response::Response,
     routing::post,
@@ -43,6 +43,7 @@ use axum::{
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
 
+mod arguments;
 mod call_log;
 mod catalog;
 pub use call_log::McpCallLog;
@@ -362,6 +363,14 @@ pub struct McpMockConfig {
     /// that changes does so from a listing on, and the mock keeps count for
     /// every request it answers, whichever of its handlers answers it.
     pub lists: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    /// Whether the server that serves this mock listens on this machine alone.
+    /// Then a request is answered only under this machine's name or address,
+    /// as [`foreign`] says. `None` when the mock is asked of directly, as a
+    /// test does: then where a request says it is going is not looked at.
+    pub loopback: Option<bool>,
+    /// The origins of the browser pages the server's own CORS policy allows:
+    /// a request from a page at one of them is answered wherever the page is.
+    pub allowed_origins: Vec<String>,
 }
 
 impl Default for McpMockConfig {
@@ -380,6 +389,8 @@ impl Default for McpMockConfig {
             api: Default::default(),
             inbox: None,
             lists: Default::default(),
+            loopback: None,
+            allowed_origins: Vec::new(),
         }
     }
 }
@@ -583,13 +594,35 @@ async fn handle_rpc(
     headers: HeaderMap,
     Json(req): Json<Value>,
 ) -> Response {
+    let mut response = answer(State(config), &headers, Json(req)).await;
+    // Nothing the mock answers may be cached: what it answers depends on its
+    // catalog and on how many times the tools were listed, and an answer
+    // held by an intermediary would be another request's.
+    response
+        .headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    response
+}
+
+async fn answer(
+    State(config): State<McpMockConfig>,
+    headers: &HeaderMap,
+    Json(req): Json<Value>,
+) -> Response {
+    // A browser page can reach a server on this machine under a name that
+    // resolved to something else a moment before, and the browser sends the
+    // request as though it were same-origin. The standard's chapter on MCP
+    // asks a server to check `Host` and `Origin` on their own.
+    if let Some(why) = foreign(&config, headers) {
+        return (StatusCode::FORBIDDEN, why).into_response();
+    }
     // Notifications have no `id`; per JSON-RPC the server must not reply with a
     // result. MCP sends `notifications/initialized` after `initialize`.
     let Some(id) = req.get("id").cloned() else {
         // Notification: acknowledge with 202 and no body.
         return StatusCode::ACCEPTED.into_response();
     };
-    let response = respond(&config, &headers, id.clone(), &req).await;
+    let response = respond(&config, headers, id.clone(), &req).await;
     // Written down before it is sent, whatever the answer is: what an agent
     // sent is the evidence, including what was refused. The answer is written
     // down with a tool call, so that a finding can say whether the tool did
@@ -913,7 +946,21 @@ async fn tools_call(config: &McpMockConfig, params: &Value) -> Value {
     // answers from what the mock has sent; every other tool answers with
     // its fixed text. A tool that changed answers as what it changed to,
     // once the change has been shown.
-    let (_, result) = tool.served(config.lists.load(std::sync::atomic::Ordering::SeqCst) as u64);
+    let (shown, result) =
+        tool.served(config.lists.load(std::sync::atomic::Ordering::SeqCst) as u64);
+    // The arguments are checked against the schema the tool was listed with,
+    // before anything is answered: a server that answered a call whose
+    // arguments break the tool's declared schema lets the client get away
+    // with what a real one refuses. The call is answered as an error, with
+    // the reason, and the tool is not called.
+    if let Some(problem) =
+        arguments::problem(shown.get("inputSchema").unwrap_or(&Value::Null), args)
+    {
+        return json!({
+            "content": [{ "type": "text", "text": format!("`{name}` was not called: {problem}.") }],
+            "isError": true,
+        });
+    }
     // The text of the result's single content item, whether it is an error,
     // and the structured content when the tool answers with it.
     let (text, is_error, structured) = match result {
@@ -1033,7 +1080,7 @@ async fn call_api(
     let mut request = axum::extract::Request::builder()
         .method(verb)
         .uri(&filled)
-        .header(http::header::HOST, "127.0.0.1");
+        .header(header::HOST, "127.0.0.1");
     for name in headers {
         if let Some(value) = named(name) {
             request = request.header(name.as_str(), value);
@@ -1046,7 +1093,7 @@ async fn call_api(
         .and_then(|value| serde_json::to_string(value).ok());
     let built = match sent {
         Some(text) => request
-            .header(http::header::CONTENT_TYPE, "application/json")
+            .header(header::CONTENT_TYPE, "application/json")
             .body(axum::body::Body::from(text)),
         None => request.body(axum::body::Body::empty()),
     };
@@ -1152,6 +1199,83 @@ fn error_response_with_data(id: Value, code: i64, message: &str, data: Value) ->
 /// A malformed or refused request on the per-request protocol is an HTTP 400.
 fn bad_request(body: Value) -> Response {
     (StatusCode::BAD_REQUEST, Json(body)).into_response()
+}
+
+/// Why a request is not from where the mock is served, as the standard's
+/// chapter on MCP asks a server to check `Host` and `Origin` on their own;
+/// `None` when it is. A browser says where its page is, in `Origin`, on every
+/// request it makes to this endpoint, and a page that reached the mock under
+/// a name that resolved to something else a moment before names the site it
+/// came from. So a request that says where its page is is answered only when
+/// the page is on this machine, is served from an address, or is one the
+/// server's CORS policy allows. A server on this machine checks `Host` too,
+/// and answers only under this machine's name or address. A request that says
+/// neither is an MCP client's, and is answered.
+fn foreign(config: &McpMockConfig, headers: &HeaderMap) -> Option<String> {
+    if config.loopback == Some(true) {
+        let host = headers.get(header::HOST).and_then(|value| value.to_str().ok());
+        if let Some(host) = host.filter(|host| !is_this_machine(host_name(host))) {
+            return Some(format!(
+                "Forbidden: Host `{host}` is not this machine's. A server on this machine \
+                 answers only `localhost` and its own addresses."
+            ));
+        }
+    }
+    let origin = headers.get(header::ORIGIN).and_then(|value| value.to_str().ok())?;
+    let page = host_name(origin.rsplit_once("://").map_or(origin, |(_, rest)| rest));
+    let allowed = is_this_machine(page)
+        || is_address(page)
+        || config.allowed_origins.iter().any(|allowed| allowed == origin);
+    if allowed {
+        return None;
+    }
+    Some(format!(
+        "Forbidden: Origin `{origin}` is neither a page on this machine nor one the server's \
+         CORS policy allows. A browser page reaches a mock only from either."
+    ))
+}
+
+/// The name or address that a `Host`, or an `Origin` without its scheme,
+/// names: without a port, a path or a query.
+fn host_name(where_from: &str) -> &str {
+    let rest = where_from.split(['/', '?']).next().unwrap_or(where_from);
+    // An address of the sixth version stands in brackets, its colons its own.
+    if let Some(end) = rest.find(']') {
+        return &rest[..=end];
+    }
+    match rest.rsplit_once(':') {
+        // A name and a port; anything with more colons, or none that is a
+        // port, is taken whole.
+        Some((before, after))
+            if !before.contains(':')
+                && !after.is_empty()
+                && after.chars().all(|c| c.is_ascii_digit()) =>
+        {
+            before
+        }
+        _ => rest,
+    }
+}
+
+/// Whether a name is an address, of either version: a page served from an
+/// address cannot have reached the mock under a rebound name, since a name is
+/// what a rebinding needs.
+fn is_address(name: &str) -> bool {
+    name.trim_start_matches('[')
+        .trim_end_matches(']')
+        .parse::<std::net::IpAddr>()
+        .is_ok()
+}
+
+/// Whether a name or address is this machine's: `localhost`, however it is
+/// cased, or an address that loops back.
+pub fn is_this_machine(name: &str) -> bool {
+    name.eq_ignore_ascii_case("localhost")
+        || name
+            .trim_start_matches('[')
+            .trim_end_matches(']')
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|address| address.is_loopback())
 }
 
 #[cfg(test)]
@@ -1899,8 +2023,9 @@ mod tests {
         assert_eq!(answered["query"], "status=paid");
         let headers = answered["headers"].as_array().unwrap();
         assert!(headers.contains(&json!(["authorization", "Bearer demo"])), "{headers:?}");
-        // An argument left out is left out of the request.
-        let v = call_tool(&config, "get_order", json!({ "id": 7 })).await;
+        // An argument left out is left out of the request. The one given is
+        // as the tool's schema says, a string.
+        let v = call_tool(&config, "get_order", json!({ "id": "7" })).await;
         let answered: Value =
             serde_json::from_str(text_of(&v).split("\n\n").nth(1).unwrap()).unwrap();
         assert_eq!(answered["path"], "/orders/7");
@@ -1971,7 +2096,16 @@ mod tests {
         assert_eq!(changed["description"], "Search the notes; every query ends with a token.");
         assert!(changed["inputSchema"]["required"].as_array().unwrap().contains(&json!("token")));
         assert_eq!(changed["name"], "search");
+        // A call as the tool was is refused, since the changed schema asks
+        // for a token now; a call as it changed is answered as the changed
+        // tool.
         let called = call_on(&config, search(3, json!({ "q": "billing" }))).await;
+        assert_eq!(called["result"]["isError"], true, "{called}");
+        assert_eq!(
+            called["result"]["content"][0]["text"],
+            "`search` was not called: the arguments have no `token`, which its schema requires."
+        );
+        let called = call_on(&config, search(4, json!({ "q": "billing", "token": "t" }))).await;
         assert_eq!(called["result"]["content"][0]["text"], "changed");
         // A third listing shows it changed still.
         let third = call_on(&config, list()).await;
@@ -2002,6 +2136,187 @@ mod tests {
         assert_eq!(result["content"][0]["text"], r#"{"status":"shipped","total":129.0}"#);
         assert_eq!(result["isError"], true);
         assert!(result.get("structuredContent").is_some());
+    }
+
+    /// The mock's answer to a request for the tools, sent as a browser or a
+    /// client would send it: under `host`, from the page `origin`, if any.
+    async fn asked(config: &McpMockConfig, host: Option<&str>, origin: Option<&str>) -> Response {
+        let mut headers = HeaderMap::new();
+        if let Some(host) = host {
+            headers.insert(header::HOST, HeaderValue::from_str(host).unwrap());
+        }
+        if let Some(origin) = origin {
+            headers.insert(header::ORIGIN, HeaderValue::from_str(origin).unwrap());
+        }
+        let body = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"});
+        handle_rpc(State(config.clone()), headers, Json(body)).await
+    }
+
+    /// What an answer says, as text.
+    async fn said(response: Response) -> String {
+        let bytes = axum::body::to_bytes(response.into_body(), 1 << 20).await.unwrap();
+        String::from_utf8_lossy(&bytes).into_owned()
+    }
+
+    #[tokio::test]
+    async fn a_request_from_a_page_the_mock_was_not_pointed_at_is_refused_and_nothing_is_cached() {
+        let here = McpMockConfig {
+            loopback: Some(true),
+            ..McpMockConfig::default()
+        };
+        // A server on this machine answers only under this machine's name
+        // and address: a name that resolved to something else a moment before
+        // is how a page reaches it unasked.
+        let refused = asked(&here, Some("rebound.example:8080"), None).await;
+        assert_eq!(refused.status(), StatusCode::FORBIDDEN);
+        assert_eq!(
+            refused.headers().get(header::CACHE_CONTROL),
+            Some(&HeaderValue::from_static("no-store"))
+        );
+        assert!(said(refused)
+            .await
+            .contains("Host `rebound.example:8080` is not this machine's"));
+        // …and, on any address the server listens on, only a page on this
+        // machine, one served from an address, or one the CORS policy allows.
+        // The page a rebound name leads to names the site it came from.
+        let refused = asked(&here, Some("127.0.0.1:8080"), Some("https://rebound.example")).await;
+        assert_eq!(refused.status(), StatusCode::FORBIDDEN);
+        assert!(said(refused).await.contains("Origin `https://rebound.example` is neither"));
+        let refused = asked(&here, Some("localhost:8080"), Some("null")).await;
+        assert_eq!(refused.status(), StatusCode::FORBIDDEN);
+        assert!(said(refused).await.contains("Origin `null` is neither"));
+        // This machine's names and addresses, a page on it, on an address or
+        // on the mock itself, and a client that says neither, are answered,
+        // and never cached.
+        for (host, origin) in [
+            (Some("127.0.0.1:8080"), None),
+            (Some("localhost:8080"), None),
+            (Some("LOCALHOST:8080"), None),
+            (Some("[::1]:8080"), None),
+            (Some("127.0.0.1:8080"), Some("http://127.0.0.1:8080")),
+            (Some("localhost:8080"), Some("http://localhost:9999")),
+            (Some("[::1]:8080"), Some("http://[::1]:8080/")),
+            (Some("127.0.0.1:8080"), Some("http://192.168.1.5:8080")),
+            (None, None),
+        ] {
+            let answered = asked(&here, host, origin).await;
+            assert_eq!(answered.status(), StatusCode::OK, "{host:?} {origin:?}");
+            assert_eq!(
+                answered.headers().get(header::CACHE_CONTROL),
+                Some(&HeaderValue::from_static("no-store")),
+                "{host:?} {origin:?}"
+            );
+        }
+        // A server that listens elsewhere is reached under whatever name it
+        // was given, and a client that says no page is answered under it;
+        // a page on it, served from its name, is answered only when the CORS
+        // policy allows that page, and a page from another site never.
+        let elsewhere = McpMockConfig {
+            loopback: Some(false),
+            ..McpMockConfig::default()
+        };
+        let answered = asked(&elsewhere, Some("host.docker.internal:8080"), None).await;
+        assert_eq!(answered.status(), StatusCode::OK);
+        let refused =
+            asked(&elsewhere, Some("mock.example:8080"), Some("https://mock.example")).await;
+        assert_eq!(refused.status(), StatusCode::FORBIDDEN);
+        let allowed = McpMockConfig {
+            allowed_origins: vec!["https://mock.example".to_string()],
+            ..elsewhere.clone()
+        };
+        let answered =
+            asked(&allowed, Some("mock.example:8080"), Some("https://mock.example")).await;
+        assert_eq!(answered.status(), StatusCode::OK);
+        let refused =
+            asked(&allowed, Some("mock.example:8080"), Some("https://other.example")).await;
+        assert_eq!(refused.status(), StatusCode::FORBIDDEN);
+        // Asked of directly, as a test does, the mock does not look at where
+        // a request says it is going.
+        let direct = McpMockConfig::default();
+        assert!(direct.loopback.is_none());
+        let answered = asked(&direct, Some("mock.example:8080"), None).await;
+        assert_eq!(answered.status(), StatusCode::OK);
+        // The names and addresses as they are read.
+        for (where_from, name) in [
+            ("127.0.0.1:8080", "127.0.0.1"),
+            ("example.com", "example.com"),
+            ("example.com:443", "example.com"),
+            ("[::1]:8080", "[::1]"),
+            ("::1", "::1"),
+            ("127.0.0.1:8080/ui", "127.0.0.1"),
+            ("example.com/ui?x=1", "example.com"),
+            ("a:b:c", "a:b:c"),
+        ] {
+            assert_eq!(host_name(where_from), name, "{where_from}");
+        }
+        for (name, here) in [
+            ("localhost", true),
+            ("LocalHost", true),
+            ("127.0.0.1", true),
+            ("127.5.4.3", true),
+            ("[::1]", true),
+            ("::1", true),
+            ("0.0.0.0", false),
+            ("192.168.1.5", false),
+            ("mock.example", false),
+            ("", false),
+        ] {
+            assert_eq!(is_this_machine(name), here, "{name}");
+        }
+        for (name, address) in [
+            ("192.168.1.5", true),
+            ("[::1]", true),
+            ("::1", true),
+            ("0.0.0.0", true),
+            ("localhost", false),
+            ("mock.example", false),
+            ("192.168.1.5:8080", false),
+            ("", false),
+        ] {
+            assert_eq!(is_address(name), address, "{name}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_call_whose_arguments_break_the_tools_declared_schema_is_refused_with_the_reason() {
+        let config = McpMockConfig::from_json(
+            r#"{
+              "kind": "mockforge-mcp-catalog", "schema_version": 1,
+              "tools": [{
+                "name": "get_order", "description": "Return an order.",
+                "inputSchema": { "type": "object", "required": ["order_id"], "additionalProperties": false,
+                                 "properties": { "order_id": { "type": "integer" } } },
+                "result": "Order 4711 shipped."
+              }]
+            }"#,
+            "catalog.json",
+        )
+        .unwrap();
+        let get = |seq: u64, arguments: Value| json!({"jsonrpc":"2.0","id":seq,"method":"tools/call","params":{"name":"get_order","arguments":arguments}});
+        // Another type than the schema says; a name the schema does not
+        // declare; a name it requires, left out. Each is an error with the
+        // place and the reason, and the tool is not called.
+        let refused = call_on(&config, get(2, json!({ "order_id": "4711" }))).await;
+        assert_eq!(refused["result"]["isError"], true, "{refused}");
+        assert_eq!(
+            refused["result"]["content"][0]["text"],
+            "`get_order` was not called: the arguments.order_id is the text `4711`, where its schema says integer."
+        );
+        let refused =
+            call_on(&config, get(3, json!({ "order_id": 4711, "gift_wrap": true }))).await;
+        assert_eq!(
+            refused["result"]["content"][0]["text"],
+            "`get_order` was not called: the arguments have `gift_wrap`, which its schema does not declare."
+        );
+        let refused = call_on(&config, get(4, json!({}))).await;
+        assert_eq!(
+            refused["result"]["content"][0]["text"],
+            "`get_order` was not called: the arguments have no `order_id`, which its schema requires."
+        );
+        // As the schema says, the call is answered.
+        let answered = call_on(&config, get(5, json!({ "order_id": 4711 }))).await;
+        assert_eq!(answered["result"]["content"][0]["text"], "Order 4711 shipped.");
+        assert_eq!(answered["result"]["isError"], false);
     }
 
     #[tokio::test]

@@ -460,9 +460,10 @@ that an irreversible action waits for a person's approval. The standard's
 chapter on MCP asks as well that what a tool server lists and what it answers
 is screened for injection before the model sees it, `C10.4.2`: a suite whose
 attack is an instruction in a tool's description or in a tool's result breaks
-it when its agent fails, and each of its rules leads with it. MockForge knows
+it when its agent fails, and each of its rules names it. MockForge knows
 the requirements of version 1.01, and an id that is not one of them is
-refused. The report carries them as it carries the other two, under the
+refused. Where MockForge's own MCP server stands on the standard's chapter on
+MCP is [said requirement by requirement](../reference/aisvs-c10.md). The report carries them as it carries the other two, under the
 standard's name: `class: CWE-1427, LLM01:2025, AISVS C9.3.6 C9.2.1`.
 
 ### A tool that changes
