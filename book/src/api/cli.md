@@ -1216,7 +1216,14 @@ mockforge serve --spec provider.json --webhooks stripe.webhooks.json --mcp-mock 
 - `--deliveries FILE`: what `--webhook-log` wrote.
 - `--exchanges FILE`: what `--exchange-log` wrote in the same run. With it the
   judge says whether the application made the request each event names.
-- `--format text|json`: `json` prints one document and nothing else on stdout.
+- `--format text|json|junit|sarif`: `json` prints one document and nothing else
+  on stdout. `junit` prints JUnit XML, a case for each event of the file, which
+  fails when the event did not end as the file expects or when the request it
+  names did not come in time; `sarif` prints SARIF 2.1.0 with a result for each
+  such event, under `event-taken` or `event-not-taken`, and for each request
+  that did not come in time, under `reaction-not-made`. In both, the document
+  alone is on stdout and the last line of the text on stderr. The exit code is
+  the same in every form.
 
 The exit code is `0` when every event was taken and every named request came
 in time, `1` otherwise, and `2` when a file cannot be read.

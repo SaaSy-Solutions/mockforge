@@ -341,6 +341,24 @@ events
 
 `--format json` gives the judgement as one document.
 
+A build wants it in a form its tools read, and the exit code is the same in
+every form. `--format junit` gives it as JUnit XML, which a test report shows:
+a case for each event of the file, which fails when the event did not end as
+the file expects or when the request it names did not come in time.
+`--format sarif` gives it as SARIF 2.1.0, which GitHub's Security tab shows: a
+result for each event that did not end as the file expects, under
+`event-taken` (a forged sending taken, of the class `CWE-347`) or
+`event-not-taken`, and one under `reaction-not-made` for each request that did
+not come in time. A result is placed at the line of the delivery log where the
+event was taken, or, when it was not, where it was last sent. In these two
+forms the document alone is written to the standard output, and the line that
+sums the run up to the error stream.
+
+```bash
+mockforge webhooks judge --webhooks stripe.webhooks.json --deliveries deliveries.jsonl --exchanges run.jsonl --format junit
+mockforge webhooks judge --webhooks stripe.webhooks.json --deliveries deliveries.jsonl --exchanges run.jsonl --format sarif
+```
+
 ## What is not here yet
 
 - **The starter's bodies are the providers' documented examples, trimmed
