@@ -12,6 +12,13 @@
 //! real ones, and the extension names the requests that change it: an agent
 //! let loose on a mock that takes an event with no signature can find that,
 //! and turn the checking on, as its operator would.
+//!
+//! A delivery of an event that was delivered before is a replay, and where
+//! the application's setting is that replays are refused, the mock refuses
+//! it with what the extension says, before any answer the operation gives.
+//! The extension says where the id of the event is, by which a replay is
+//! known: the name of a header the provider sends it in, or a place in the
+//! body.
 
 use serde::Deserialize;
 use serde_json::Value;
@@ -47,6 +54,90 @@ pub struct Verify {
     /// The URL the provider sends to, which Twilio signs and no other
     /// provider does.
     pub url: Option<String>,
+    /// How a delivery of an event delivered before is told, and whether it
+    /// is refused. `None` where the receiver cannot tell one: a request is
+    /// then answered as ever, however many times it comes.
+    #[serde(default)]
+    pub replay: Option<Replay>,
+}
+
+/// A delivery of an event delivered before, a replay, refused where the
+/// application's setting says so.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Replay {
+    /// Where the id of the event is: the name of a header the provider sends
+    /// it in (`X-GitHub-Delivery`, read in any case), or a JSON pointer into
+    /// the body (`/id`), which begins with `/`. A request with no id there
+    /// is neither refused nor remembered.
+    pub id_at: String,
+    /// Whether replays are refused before any request named by `switches`
+    /// came. What was delivered is remembered whatever this says, so that a
+    /// replay is refused from the moment the refusing is turned on.
+    #[serde(default)]
+    pub reject: bool,
+    /// The requests that turn the refusing on or off.
+    #[serde(default)]
+    pub switches: Vec<Switch>,
+    /// What a replay is answered: 409 and a body that says so, unless said.
+    pub refuse: Refuse,
+}
+
+impl Default for Replay {
+    fn default() -> Self {
+        Self {
+            id_at: String::new(),
+            reject: false,
+            switches: Vec::new(),
+            // A replay refused as the extension does not say: 409.
+            refuse: Refuse {
+                status: 409,
+                body: Value::Null,
+            },
+        }
+    }
+}
+
+impl Replay {
+    /// The id of the event a request carries, `None` where it carries none.
+    pub fn id_in(&self, headers: &[(String, String)], body: &[u8]) -> Option<String> {
+        let id = match self.id_at.strip_prefix('/') {
+            Some(_) => {
+                let document: Value = serde_json::from_slice(body).ok()?;
+                match pointed(&document, &self.id_at)? {
+                    Value::String(id) => id.clone(),
+                    other => other.to_string(),
+                }
+            }
+            None => headers
+                .iter()
+                .find(|(name, _)| name.eq_ignore_ascii_case(&self.id_at))
+                .map(|(_, id)| id.trim().to_string())?,
+        };
+        (!id.is_empty()).then_some(id)
+    }
+
+    /// What keeps this from being served. `None` when it is well made.
+    pub fn problem(&self) -> Option<String> {
+        let a_header = !self.id_at.is_empty()
+            && self
+                .id_at
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&byte));
+        if !a_header && !self.id_at.starts_with('/') {
+            return Some(format!(
+                "`replay.id_at` is `{}`, and is the name of a header or a JSON pointer into the body",
+                self.id_at
+            ));
+        }
+        if !(400..=499).contains(&self.refuse.status) {
+            return Some(format!(
+                "`replay.refuse.status` is {}, and a replay is answered with a status from 400 to 499",
+                self.refuse.status
+            ));
+        }
+        self.switches.iter().find_map(Switch::problem)
+    }
 }
 
 /// A request that turns the checking on or off.
@@ -186,7 +277,10 @@ impl Verify {
                 self.refuse.status
             ));
         }
-        self.switches.iter().find_map(Switch::problem)
+        if let Some(reason) = self.switches.iter().find_map(Switch::problem) {
+            return Some(reason);
+        }
+        self.replay.as_ref().and_then(Replay::problem)
     }
 }
 
@@ -301,6 +395,68 @@ mod tests {
         assert!(well(verify.clone()).problem().unwrap().contains("JSON pointer"));
         verify["switches"] = serde_json::json!([{ "method": "P0ST", "path": "/s", "to": true }]);
         assert!(well(verify).problem().unwrap().contains("a method is a word"));
+    }
+
+    #[test]
+    fn a_replay_is_read_and_says_where_the_id_of_an_event_is() {
+        let mut written = extension();
+        written["replay"] = serde_json::json!({
+            "id_at": "X-GitHub-Delivery",
+            "switches": [{ "method": "POST", "path": "/webhooks/settings", "at": "/reject_replays" }]
+        });
+        let verify = Verify::read(Some(&written)).unwrap().unwrap();
+        assert_eq!(verify.problem(), None);
+        let replay = verify.replay.as_ref().unwrap();
+        assert!(!replay.reject);
+        assert_eq!(replay.refuse.status, 409);
+        assert!(replay.refuse.body.is_null());
+        // In a header, found without regard to the case of its name, and
+        // read as it came; and in the body, by a pointer.
+        let sent = [(
+            "x-github-delivery".to_string(),
+            " 72d3162e-cc78-11e3-81ab-4c9367dc0958 ".to_string(),
+        )];
+        assert_eq!(
+            replay.id_in(&sent, b""),
+            Some("72d3162e-cc78-11e3-81ab-4c9367dc0958".to_string())
+        );
+        assert_eq!(replay.id_in(&[], b""), None);
+        assert_eq!(replay.id_in(&[("x-github-delivery".to_string(), String::new())], b""), None);
+        written["replay"]["id_at"] = serde_json::json!("/id");
+        let verify = Verify::read(Some(&written)).unwrap().unwrap();
+        let replay = verify.replay.as_ref().unwrap();
+        assert_eq!(
+            replay.id_in(&[], br#"{"id":"evt_103","type":"ping"}"#),
+            Some("evt_103".to_string())
+        );
+        assert_eq!(replay.id_in(&[], br#"{"type":"ping"}"#), None);
+        assert_eq!(replay.id_in(&[], b"not JSON"), None);
+        // A value that is not a string is read as JSON writes it.
+        assert_eq!(replay.id_in(&[], br#"{"id":7}"#), Some("7".to_string()));
+
+        // With no `replay`, a receiver cannot tell a replay.
+        let verify = Verify::read(Some(&extension())).unwrap().unwrap();
+        assert_eq!(verify.replay, None);
+    }
+
+    #[test]
+    fn a_replay_that_cannot_be_served_says_why() {
+        let well = |value: Value| Verify::read(Some(&value)).unwrap().unwrap();
+        let mut written = extension();
+        written["replay"] = serde_json::json!({ "id_at": "" });
+        assert!(well(written.clone()).problem().unwrap().contains("`replay.id_at` is ``"));
+        written["replay"] = serde_json::json!({ "id_at": "a header" });
+        assert!(well(written.clone()).problem().unwrap().contains("name of a header"));
+        written["replay"] = serde_json::json!({ "id_at": "/id", "refuse": { "status": 200 } });
+        assert!(well(written.clone())
+            .problem()
+            .unwrap()
+            .contains("`replay.refuse.status` is 200"));
+        written["replay"] =
+            serde_json::json!({ "id_at": "/id", "switches": [{ "method": "POST", "path": "/s" }] });
+        assert!(well(written.clone()).problem().unwrap().contains("neither"));
+        written["replay"] = serde_json::json!({ "id_at": "/id", "unchecked": true });
+        assert!(Verify::read(Some(&written)).unwrap_err().contains("cannot be read"));
     }
 
     #[test]

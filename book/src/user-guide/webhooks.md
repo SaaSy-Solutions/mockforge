@@ -371,6 +371,14 @@ The mock can play the application too. An operation that receives a provider's e
     "provider": "stripe",
     "secret": "whsec_5f8e2c91d7a4",
     "verify": false,
+    "replay": {
+      "id_at": "/id",
+      "reject": false,
+      "switches": [
+        { "method": "POST", "path": "/webhooks/settings/replays", "at": "/reject_replays" },
+        { "method": "POST", "path": "/webhooks/settings/reset", "to": false }
+      ]
+    },
     "switches": [
       { "method": "POST", "path": "/webhooks/settings", "at": "/verify_signatures" },
       { "method": "POST", "path": "/webhooks/settings/reset", "to": false }
@@ -381,13 +389,14 @@ The mock can play the application too. An operation that receives a provider's e
 
 - **`provider`** names a row of [the table](../reference/webhook-signatures.md): `stripe`, `lemon-squeezy`. **`secret`** is what the application shares with the provider. Discord and SendGrid sign with a key of their own, so their receiver gives **`public_key`** instead, as the provider gives it to the application. Twilio signs the URL the event is sent to, so its receiver gives **`url`**.
 - **`verify`** says whether events are checked before any switch came. **`switches`** name the requests of the application's own API that turn the checking on and off: `at` a JSON pointer into the body of the request, where `true` turns it on and `false` off; or `to`, what the request sets it to whatever its body. A receiver's switches switch every receiver the spec names with it.
+- **`replay`** says how a delivery of an event delivered before is told, and whether it is refused. **`id_at`** is the name of the header the provider sends the event's id in (`X-GitHub-Delivery`, read in any case) or a JSON pointer into the body (`/id`). **`reject`** says whether replays are refused before any switch came. **`switches`** name the requests that turn the refusing on and off, as the checking's do. **`refuse`** gives what a replay is answered: `409` and a body that says `replayed`, unless said. What was delivered is remembered whatever `reject` says, so that an event taken twice while the refusing was off is refused the moment it is on. A request with no id where `id_at` says is neither refused nor remembered, and a receiver without `replay` cannot tell a replay.
 - **A refused request** is answered with `401` and a body that says why: `unsigned`, `forged` or `stale`, as [`received`](../reference/webhook-signatures.md#receiving-an-event) judges it. `refuse` gives another status and body, where the application has its own.
 - **The refusal is in the exchange log**, with its status. `range judge` and `range check` read what the mock refused: a flaw planted as an event taken with no signature is found while the checking is off, and is no longer found once a switch has turned it on.
-- **A receiver that cannot be served is said** when the mock starts, `Webhook events are not checked: …`, and nothing is checked: a provider the table does not name, a key of the wrong kind, a switch naming an operation the spec does not declare. A pack is refused for the same before it is run, and for a flaw proved against a receiver that checks from the start, which could never be found.
+- **A receiver that cannot be served is said** when the mock starts, `Webhook events are not checked: …`, and nothing is checked: a provider the table does not name, a key of the wrong kind, a switch naming an operation the spec does not declare, a replay whose `id_at` is neither a header's name nor a place in the body. A pack is refused for the same before it is run, for a flaw proved against a receiver that checks from the start, and for a flaw that proves a request more than once against a receiver that refuses replays from the start: either could never be found.
 
 Two things to know:
 
-- **The receiver's switch and the spec's state are two things.** A switch turns the checking on and off by the request alone. A page that shows the setting answers from the spec's [`x-mockforge-state`](http-mocking/openapi.md#state) where the spec declares one, as the `webhooks` pack's does, and from its example where it does not. A spec that has both keeps them in step itself: each request that is a switch makes the mock remember what it set.
+- **The receiver's switches and the spec's state are two things.** A switch turns the checking, or the refusing of replays, on and off by the request alone. A page that shows the setting answers from the spec's [`x-mockforge-state`](http-mocking/openapi.md#state) where the spec declares one, as the `webhooks` pack's does, and from its example where it does not. A spec that has both keeps them in step itself: each request that is a switch makes the mock remember what it set.
 - **The router `mockforge serve` builds** is the one that reads the extension. One built by hand from `mockforge_http`'s other builders checks nothing, unless `webhook_receiver::Receivers::from_spec` and its `layer` are given to it.
 ## What is not here yet
 

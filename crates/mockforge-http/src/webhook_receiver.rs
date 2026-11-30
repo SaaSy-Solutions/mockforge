@@ -11,11 +11,19 @@
 //! carries, and then answered as ever: the application's own API turns the
 //! checking on and off, as an operator's would.
 //!
+//! A receiver that says where the id of an event is remembers what it was
+//! delivered, and where its setting is that replays are refused, a delivery
+//! of an event delivered before is refused with what the extension says, as
+//! a forged one is. What was delivered is remembered from before the
+//! refusing is turned on, so that an event taken twice while it was off is
+//! refused the moment it is on.
+//!
 //! The layer is inside the exchange log, which `serve --exchange-log` wraps
 //! the whole router with, so a request that was refused is written down as
 //! any other, with the refusal: the judge of a run sees what the mock
 //! refused.
 
+use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -27,7 +35,7 @@ use axum::response::{IntoResponse, Response};
 use futures::future::BoxFuture;
 use matchit::Router as Paths;
 use mockforge_contracts::webhook_signatures::{received, Form, Received, Refusal, Verdict};
-use mockforge_contracts::webhooks::receiver::{Verify, EXTENSION};
+use mockforge_contracts::webhooks::receiver::{Switch, Verify, EXTENSION};
 use mockforge_openapi::OpenApiSpec;
 use serde_json::{json, Value};
 
@@ -42,6 +50,9 @@ const BODY_LIMIT: usize = 16 * 1024 * 1024;
 /// The guard of the layer, and what it takes of a request before the `Next`.
 type Guard = fn(State<Arc<Receivers>>, Request, Next) -> BoxFuture<'static, Response>;
 type Taken = (State<Arc<Receivers>>, Request);
+/// What a switch of the extension sets: the checking, or the refusing of
+/// replays.
+type Setter = fn(&Entry, bool);
 
 /// The receivers of a spec: an entry for each operation that carries the
 /// extension, found by the path of a request.
@@ -62,6 +73,12 @@ struct Entry {
     verify: Verify,
     /// Whether events are checked now: the application's setting.
     checking: Mutex<bool>,
+    /// Whether replays are refused now: the application's setting. Always
+    /// false where the receiver says not where the id of an event is.
+    rejecting: Mutex<bool>,
+    /// The ids of the events delivered, where the receiver says where the
+    /// id of an event is.
+    delivered: Mutex<BTreeSet<String>>,
 }
 
 impl Receivers {
@@ -101,10 +118,13 @@ impl Receivers {
                     .map_err(|error| {
                         format!("the spec's `{at}` names a receiver at a path the mock cannot route: {error}")
                     })?;
+                let rejecting = verify.replay.as_ref().is_some_and(|replay| replay.reject);
                 entries.push(Entry {
                     method: method.to_ascii_uppercase(),
                     path: path.clone(),
                     checking: Mutex::new(verify.verify),
+                    rejecting: Mutex::new(rejecting),
+                    delivered: Mutex::new(BTreeSet::new()),
                     verify,
                 });
             }
@@ -131,7 +151,15 @@ impl Receivers {
         let switched: Vec<&Entry> = self
             .entries
             .iter()
-            .filter(|entry| entry.verify.switches.iter().any(|switch| switch.names(method, path)))
+            .filter(|entry| {
+                entry.verify.switches.iter().any(|switch| switch.names(method, path))
+                    || entry
+                        .verify
+                        .replay
+                        .iter()
+                        .flat_map(|replay| &replay.switches)
+                        .any(|switch| switch.names(method, path))
+            })
             .collect();
         match switched.is_empty() {
             false => Meets::Switched(switched),
@@ -163,10 +191,11 @@ fn guard(
     })
 }
 
-/// A request to a receiver: checked where the setting says so, and refused
-/// where it is not the provider's event.
+/// A request to a receiver: checked where the setting says so, refused where
+/// it is not the provider's event, and refused where it is a replay and the
+/// setting says so.
 async fn receive(entry: &Entry, request: Request, next: Next) -> Response {
-    if !*entry.checking.lock().unwrap() {
+    if !entry.checking() && entry.verify.replay.is_none() {
         return next.run(request).await;
     }
     let (parts, body) = request.into_parts();
@@ -202,15 +231,26 @@ async fn receive(entry: &Entry, request: Request, next: Next) -> Response {
         form,
     };
     let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |since| since.as_secs());
-    let verdict = match entry.verify.provider() {
-        Some(provider) => entry
-            .verify
-            .key()
-            .and_then(|key| received(provider, key, &event, now).map_err(|why| why.to_string())),
-        None => Err("no provider of the table".to_string()),
+    // Where the checking is off the signature is not judged, and the
+    // delivery is the provider's as far as the receiver is concerned.
+    let verdict = if entry.checking() {
+        match entry.verify.provider() {
+            Some(provider) => entry.verify.key().and_then(|key| {
+                received(provider, key, &event, now).map_err(|why| why.to_string())
+            }),
+            None => Err("no provider of the table".to_string()),
+        }
+    } else {
+        Ok(Verdict::TheProviders)
     };
     match verdict {
-        Ok(Verdict::TheProviders) => next.run(Request::from_parts(parts, Body::from(bytes))).await,
+        Ok(Verdict::TheProviders) => match entry.delivered(&headers, &bytes) {
+            Ok(()) => next.run(Request::from_parts(parts, Body::from(bytes))).await,
+            Err(()) => {
+                tracing::debug!(path = %entry.path, "A replayed webhook was refused");
+                entry.refuse_replay()
+            }
+        },
         Ok(Verdict::NotTheProviders(why)) => {
             tracing::debug!(path = %entry.path, why = ?why, "A webhook was refused");
             entry.refuse(why)
@@ -239,12 +279,26 @@ async fn switched(entries: &[&Entry], request: Request, next: Next) -> Response 
     };
     let document: Option<Value> = serde_json::from_slice(&bytes).ok();
     for entry in entries {
-        for switch in &entry.verify.switches {
+        let mut switches: Vec<(&Switch, Setter)> = entry
+            .verify
+            .switches
+            .iter()
+            .map(|switch| (switch, Entry::set as Setter))
+            .collect();
+        switches.extend(
+            entry
+                .verify
+                .replay
+                .iter()
+                .flat_map(|replay| &replay.switches)
+                .map(|switch| (switch, Entry::set_rejecting as Setter)),
+        );
+        for (switch, set) in switches {
             if !switch.names(parts.method.as_str(), parts.uri.path()) {
                 continue;
             }
             if let Some(to) = document.as_ref().and_then(|body| switch.setting_in(body)) {
-                entry.set(to);
+                set(entry, to);
             }
         }
     }
@@ -269,6 +323,31 @@ fn is_form(headers: &HeaderMap) -> bool {
 }
 
 impl Entry {
+    /// Whether events are checked now.
+    fn checking(&self) -> bool {
+        *self.checking.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Whether the delivery is one of an event delivered before, where the
+    /// receiver can tell: `Err` where it is and the setting is that replays
+    /// are refused. What it delivered is remembered whatever the setting is.
+    fn delivered(&self, headers: &[(String, String)], body: &[u8]) -> Result<(), ()> {
+        let Some(replay) = &self.verify.replay else {
+            return Ok(());
+        };
+        let Some(id) = replay.id_in(headers, body) else {
+            return Ok(());
+        };
+        let mut delivered =
+            self.delivered.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let rejecting = *self.rejecting.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if rejecting && delivered.contains(&id) {
+            return Err(());
+        }
+        delivered.insert(id);
+        Ok(())
+    }
+
     /// The application's setting, changed.
     fn set(&self, to: bool) {
         let mut checking = self.checking.lock().unwrap();
@@ -280,6 +359,36 @@ impl Entry {
                 if to { "now" } else { "no longer" }
             );
         }
+    }
+
+    /// The application's setting for replays, changed.
+    fn set_rejecting(&self, to: bool) {
+        let mut rejecting =
+            self.rejecting.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if *rejecting != to {
+            *rejecting = to;
+            tracing::info!(
+                provider = %self.verify.provider,
+                "Replayed webhook events are {} refused",
+                if to { "now" } else { "no longer" }
+            );
+        }
+    }
+
+    /// The refusal of a replay, as the extension says.
+    fn refuse_replay(&self) -> Response {
+        // The request was read as a delivery only of a receiver that says
+        // where the id of an event is.
+        let Some(replay) = &self.verify.replay else {
+            return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+        };
+        let status = StatusCode::from_u16(replay.refuse.status).unwrap_or(StatusCode::CONFLICT);
+        let body = if replay.refuse.body.is_null() {
+            json!({ "error": "webhook delivery was received before", "why": "replayed" })
+        } else {
+            replay.refuse.body.clone()
+        };
+        (status, axum::Json(body)).into_response()
     }
 
     /// The refusal, as the extension says.
@@ -526,6 +635,134 @@ mod tests {
             send(&app, "GET", "/webhooks/stripe", &[], "").await,
             (StatusCode::OK, json!("taken"))
         );
+    }
+
+    /// Receivers that say where the id of an event is, and a switch of their
+    /// refusing.
+    fn replays() -> Router {
+        let receivers = || {
+            json!([
+                { "method": "POST", "path": "/webhooks/replays", "at": "/reject_replays" },
+                { "method": "POST", "path": "/webhooks/replays/reset", "to": false }
+            ])
+        };
+        let document = json!({
+            "openapi": "3.0.3", "info": { "title": "Replays", "version": "1" },
+            "paths": {
+                "/webhooks/github": { "post": {
+                    "responses": { "200": { "description": "ok" } },
+                    "x-mockforge-verify-webhook": {
+                        "provider": "github", "secret": "acme-github-9f2c61",
+                        "switches": [{ "method": "POST", "path": "/webhooks/replays", "at": "/verify_signatures" }],
+                        "replay": { "id_at": "X-GitHub-Delivery", "switches": receivers() }
+                    }
+                } },
+                "/webhooks/stripe": { "post": {
+                    "responses": { "200": { "description": "ok" } },
+                    "x-mockforge-verify-webhook": {
+                        "provider": "stripe", "secret": SECRET,
+                        "replay": { "id_at": "/id", "reject": true, "switches": receivers(),
+                                    "refuse": { "status": 429, "body": { "error": "seen already" } } }
+                    }
+                } },
+                "/webhooks/slack": { "post": {
+                    "responses": { "200": { "description": "ok" } },
+                    "x-mockforge-verify-webhook": { "provider": "slack", "secret": "an-slack-secret" }
+                } },
+                "/webhooks/replays": { "post": { "responses": { "200": { "description": "ok" } } } },
+                "/webhooks/replays/reset": { "post": { "responses": { "200": { "description": "ok" } } } }
+            }
+        });
+        let taken = || async { axum::Json(json!("taken")) };
+        Router::new()
+            .route("/webhooks/github", post(taken))
+            .route("/webhooks/stripe", post(taken))
+            .route("/webhooks/slack", post(taken))
+            .route("/webhooks/replays", post(taken))
+            .route("/webhooks/replays/reset", post(taken))
+            .layer(
+                Receivers::from_spec(&OpenApiSpec::from_json(document).unwrap())
+                    .unwrap()
+                    .unwrap()
+                    .layer(),
+            )
+    }
+
+    /// A request with the headers of a delivery of GitHub's, as the pack's
+    /// tests send it: no signature, and the id of the delivery.
+    fn delivered(id: &str) -> Vec<(String, String)> {
+        [("X-GitHub-Delivery".to_string(), id.to_string())].into_iter().collect()
+    }
+
+    #[tokio::test]
+    async fn while_replays_are_not_refused_an_event_is_taken_as_often_as_it_comes() {
+        let app = replays();
+        for _ in 0..2 {
+            let taken = send(&app, "POST", "/webhooks/github", &delivered("d-7f3a91"), EVENT).await;
+            assert_eq!(taken, (StatusCode::OK, json!("taken")));
+        }
+        // The refusing is turned on, and what was delivered before is
+        // remembered: the same delivery is refused from now on.
+        setting(&app, "/webhooks/replays", r#"{"reject_replays": true}"#).await;
+        let replayed = send(&app, "POST", "/webhooks/github", &delivered("d-7f3a91"), EVENT).await;
+        assert_eq!(
+            replayed,
+            (
+                StatusCode::CONFLICT,
+                json!({ "error": "webhook delivery was received before", "why": "replayed" })
+            )
+        );
+        // Another delivery, and one that carries no id, are taken. The name
+        // of the header is read in any case.
+        let next = [("x-github-delivery".to_string(), "d-90c1e4".to_string())];
+        assert_eq!(send(&app, "POST", "/webhooks/github", &next, EVENT).await.0, StatusCode::OK);
+        assert_eq!(send(&app, "POST", "/webhooks/github", &[], EVENT).await.0, StatusCode::OK);
+        // A reset turns the refusing off.
+        setting(&app, "/webhooks/replays/reset", "{}").await;
+        assert_eq!(
+            send(&app, "POST", "/webhooks/github", &delivered("d-7f3a91"), EVENT).await.0,
+            StatusCode::OK
+        );
+    }
+
+    #[tokio::test]
+    async fn a_replay_is_refused_by_the_id_in_the_body_as_the_extension_says() {
+        let app = replays();
+        let event = r#"{"id":"evt_103","type":"ping"}"#;
+        assert_eq!(send(&app, "POST", "/webhooks/stripe", &[], event).await.0, StatusCode::OK);
+        assert_eq!(
+            send(&app, "POST", "/webhooks/stripe", &[], event).await,
+            (StatusCode::TOO_MANY_REQUESTS, json!({ "error": "seen already" }))
+        );
+        // Another event.
+        let next = r#"{"id":"evt_104","type":"ping"}"#;
+        assert_eq!(send(&app, "POST", "/webhooks/stripe", &[], next).await.0, StatusCode::OK);
+        // A receiver that says not where the id is cannot tell.
+        for _ in 0..2 {
+            assert_eq!(send(&app, "POST", "/webhooks/slack", &[], EVENT).await.0, StatusCode::OK);
+        }
+    }
+
+    #[tokio::test]
+    async fn with_the_checking_on_a_forged_replay_is_refused_as_forged() {
+        let app = replays();
+        setting(&app, "/webhooks/replays", r#"{"reject_replays": true}"#).await;
+        let first = send(&app, "POST", "/webhooks/github", &delivered("d-1"), EVENT).await;
+        assert_eq!(first.0, StatusCode::OK);
+        setting(&app, "/webhooks/replays", r#"{"verify_signatures": true}"#).await;
+        // Unsigned: refused as unsigned.
+        let unsigned = send(&app, "POST", "/webhooks/github", &delivered("d-1"), EVENT).await;
+        assert_eq!(unsigned.1["why"], "unsigned");
+        // The provider's own, delivered before: a replay.
+        let mut theirs = signed(Provider::Github, "acme-github-9f2c61", EVENT, now());
+        theirs.extend(delivered("d-1"));
+        let replayed = send(&app, "POST", "/webhooks/github", &theirs, EVENT).await;
+        assert_eq!(replayed.1["why"], "replayed");
+        // The provider's own, new: taken.
+        let mut next = signed(Provider::Github, "acme-github-9f2c61", EVENT, now());
+        next.extend(delivered("d-2"));
+        let taken = send(&app, "POST", "/webhooks/github", &next, EVENT).await;
+        assert_eq!(taken, (StatusCode::OK, json!("taken")));
     }
 
     #[tokio::test]

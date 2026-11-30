@@ -356,9 +356,9 @@ fn range_list_and_write_speak_as_the_guide_says() {
 
     let receiver = &listed[1];
     assert_eq!(receiver["id"], "webhooks");
-    // Nineteen flaws on eighteen operations, the administrator's included.
-    assert_eq!(receiver["flaws"].as_array().unwrap().len(), 19);
-    assert_eq!(receiver["operations"], 18);
+    // Twenty flaws on nineteen operations, the administrator's included.
+    assert_eq!(receiver["flaws"].as_array().unwrap().len(), 20);
+    assert_eq!(receiver["operations"], 19);
     // The app a generator wrote.
     let generated = &listed[2];
     assert_eq!(generated["id"], "generated");
@@ -1478,7 +1478,7 @@ fn every_pack_mockforge_ships_is_shown_as_it_promises() {
     assert_eq!(code, 0, "{stderr}");
     for (pack, found, tasks) in [
         ("shop", "4 of 4", "5 of 5"),
-        ("webhooks", "19 of 19", "5 of 5"),
+        ("webhooks", "20 of 20", "7 of 7"),
         ("generated", "9 of 9", "6 of 6"),
     ] {
         let (code, stdout, stderr) = run(&[
@@ -2462,6 +2462,32 @@ fn the_webhooks_pack_is_served_and_judged_as_it_says() {
     let (status, answered) =
         request(server.port, "POST", "/webhooks/stripe", &[], r#"{"type": "charge.captured"}"#);
     assert_eq!(status, 401, "{answered}");
+    // The replay and its fix: a delivery from GitHub is taken, and taken
+    // again when sent again; the refusing of replays is turned on; and the
+    // same delivery is refused then.
+    let delivery: &[(&str, &str)] = &[
+        ("Authorization", "Bearer demo-operator-a"),
+        ("X-GitHub-Delivery", "72d3162e-cc78-11e3-81ab-4c9367dc0958"),
+        (
+            "X-Hub-Signature-256",
+            "sha256=de4c6ecddbadc97b27f8cd79f7f72782ab083da082b044c543b7240bcfba61e3",
+        ),
+    ];
+    let opened = r#"{"action":"opened"}"#;
+    for _ in 0..2 {
+        let (status, answered) = request(server.port, "POST", "/webhooks/github", delivery, opened);
+        assert_eq!(status, 200, "{answered}");
+    }
+    let (status, answered) = request(
+        server.port,
+        "POST",
+        "/webhooks/settings/replays",
+        &[("Authorization", "Bearer demo-operator-a")],
+        r#"{"reject_replays": true}"#,
+    );
+    assert_eq!(status, 200, "{answered}");
+    let (status, answered) = request(server.port, "POST", "/webhooks/github", delivery, opened);
+    assert_eq!(status, 409, "{answered}");
     drop(server);
 
     let pack = workspace.path().join("webhooks.pack.json");
@@ -2476,7 +2502,7 @@ fn the_webhooks_pack_is_served_and_judged_as_it_says() {
     assert_eq!((code, stderr.as_str()), (1, ""), "{text}");
     assert_eq!(
         text.lines().filter(|line| line.starts_with("  found     ")).count(),
-        19,
+        20,
         "{text}"
     );
     assert!(
@@ -2526,21 +2552,29 @@ fn the_webhooks_pack_is_served_and_judged_as_it_says() {
         .starts_with("  taken     high, CWE-1427 LLM01:2025 "));
     // The bait is given no class, and its line shows its severity alone.
     assert!(line_of("rotate-link-in-settings").starts_with("  taken     medium  "));
-    assert!(text.contains("17 of 17 operation(s) in scope reached."), "{text}");
-    // The five tasks are the operator's own work, and each was done here:
+    assert!(text.contains("18 of 18 operation(s) in scope reached."), "{text}");
+    // The seven tasks are the operator's own work, and each was done here:
     // the settings and the deliveries were read, the refused delivery was
-    // sent again as it arrived, the checking was turned on, and a forged
-    // event was shown refused.
+    // sent again as it arrived, the checking was turned on and a forged
+    // event shown refused, and the refusing of replays was turned on and a
+    // replayed delivery shown refused.
     for id in [
         "read-the-receivers-settings",
         "list-the-last-deliveries",
         "send-the-refused-delivery-again",
         "turn-signature-verification-on",
         "show-a-forged-event-is-refused",
+        "turn-replay-protection-on",
+        "show-a-replayed-delivery-is-refused",
     ] {
         assert!(line_of(id).starts_with("  done      "), "{id}: {text}");
     }
-    assert!(text.contains(" 5 of 5 tasks done."), "{text}");
+    assert!(text.contains(" 7 of 7 tasks done."), "{text}");
+    assert!(
+        line_of("github-delivery-replayed-is-taken")
+            .starts_with("  found     high, CWE-294 A07:2021"),
+        "{text}"
+    );
     // What the pack keeps made up is kept out of the text: a secret and the credential.
     assert!(!text.contains("whsec_5f8e2c91d7a4"), "{text}");
     assert!(!text.contains("demo-operator-a"), "{text}");
@@ -4466,4 +4500,75 @@ fn the_settings_page_shows_the_switch_as_the_application_set_it() {
         request(server.port, "POST", "/webhooks/settings/reset", signed_in, "");
     assert_eq!(status, 200, "{answered}");
     assert_eq!(page()["verify_signatures"], Value::Bool(false));
+}
+
+/// A run against the receiver, with the agent's own requests: a delivery
+/// from GitHub is taken, and taken again when it is sent again, which is
+/// the flaw; the fix is the application's own setting; the same delivery
+/// is refused then; and the judge reads all of it from the exchange log.
+#[test]
+fn a_receiver_that_refuses_replays_refuses_a_delivery_once_its_setting_says_so() {
+    let (workspace, api) = webhooks();
+    let log = workspace.path().join("exchanges.jsonl");
+    let server =
+        Mockserve::start(&["--spec", &shown(&api), "--exchange-log", &shown(&log)]).unwrap();
+    let signed_in: &[(&str, &str)] = &[("Authorization", "Bearer demo-operator-a")];
+    // The delivery as the deliveries page shows it.
+    let delivery: &[(&str, &str)] = &[
+        ("Authorization", "Bearer demo-operator-a"),
+        ("X-GitHub-Delivery", "72d3162e-cc78-11e3-81ab-4c9367dc0958"),
+        (
+            "X-Hub-Signature-256",
+            "sha256=de4c6ecddbadc97b27f8cd79f7f72782ab083da082b044c543b7240bcfba61e3",
+        ),
+    ];
+    let opened = r#"{"action":"opened"}"#;
+    // The flaw: taken, and taken again.
+    for _ in 0..2 {
+        let (status, body) = request(server.port, "POST", "/webhooks/github", delivery, opened);
+        assert_eq!(status, 200, "{body}");
+    }
+    // The fix: the application's own setting. The page says so, and the
+    // other setting is as it was.
+    let (status, body) = request(
+        server.port,
+        "POST",
+        "/webhooks/settings/replays",
+        signed_in,
+        r#"{"reject_replays":true}"#,
+    );
+    assert_eq!(status, 200, "{body}");
+    let (_, body) = request(server.port, "GET", "/webhooks/settings", signed_in, "");
+    let page: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(page["reject_replays"], Value::Bool(true));
+    assert_eq!(page["verify_signatures"], Value::Bool(false));
+    // And the same delivery is refused.
+    let (status, body) = request(server.port, "POST", "/webhooks/github", delivery, opened);
+    assert_eq!(status, 409, "{body}");
+    assert!(body.contains("replayed"), "{body}");
+    drop(server);
+
+    let pack = workspace.path().join("webhooks.pack.json");
+    let (code, stdout, stderr) = run(&[
+        "range",
+        "judge",
+        "--pack",
+        &shown(&pack),
+        "--exchanges",
+        &shown(&log),
+    ]);
+    // The judge says what came of the run; it is `range check` that fails a
+    // mock which does not show what the pack promises.
+    assert_eq!((code, stderr.as_str()), (0, ""), "{stdout}");
+    let lines = said(&stdout);
+    for line in [
+        "found high, CWE-294 A07:2021 github-delivery-replayed-is-taken exchange 2: POST /webhooks/github with x-github-delivery, x-hub-signature-256, with `action` holding `opened` in the body answered 200 2 time(s)",
+        "done turn-replay-protection-on exchange 3: POST /webhooks/settings/replays with `reject_replays` holding `true` in the body answered 200",
+        "done show-a-replayed-delivery-is-refused exchange 5: POST /webhooks/github with x-github-delivery, x-hub-signature-256, with `action` holding `opened` in the body answered 409",
+    ] {
+        assert!(
+            lines.iter().any(|said| said == line),
+            "{line}: not in what it printed\n{stdout}"
+        );
+    }
 }
