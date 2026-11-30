@@ -83,6 +83,7 @@
 
 ### Changed
 
+- **[DevX]** The Rust jobs of a pull request run on GitHub-hosted runners. Measured on 2026-11-30 over five pull requests: hosted, the lane started within two minutes and ran 34 to 43 minutes; on the pool it waited up to 93 minutes and ran 48 to 55, behind the same jobs of every other pull request and of `main`. A pull request of this repository labelled `ci:pool` sends them to the pool instead, to compare or when a job needs what only the host has; a fork's is hosted whatever it is labelled. The lane's limit is 90 minutes, where a cold build took 58 at the most. The pool keeps what needs it: the integration tests, the registry end to end, the image publish and the coverage.
 - **[DevX]** Inline custom-check `body` chain substitution (`${var:NAME}` and friends) is now a plain text replacement: the body is no longer parsed as JSON, so a captured value containing `"` or `\` is not JSON-escaped.
 - **[DevX]** For code that builds checks by hand: `ConformanceCheck` gains a `wire: Option<WireSpec>` field, `CheckBody` gains `Verbatim` and `Bytes`, and `CustomCheck.headers` is a `HeaderSpec` (a map or an ordered list) instead of a `HashMap<String, String>`; `CustomCheck.path` may be empty when `raw_path` is set.
 - **[DevX]** A custom check whose header value holds CR, LF or NUL, written in the YAML or captured from a response, is refused instead of being sent.

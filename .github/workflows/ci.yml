@@ -35,11 +35,12 @@ jobs:
   # anything scripts/ci/rust_scope.py cannot attribute to one package (root
   # manifests, Cargo.lock, workflows, shared fixtures) runs everything. An
   # empty diff runs everything too: it used to set code=false and turn the
-  # Test context into a green skip. Trusted repository jobs use the existing
-  # Hetzner pool; fork PRs retain isolated hosted runners; a PR labelled
-  # `ci:hosted` joins the forks there, to measure the two. A skipped required
-  # check counts as success for branch protection, so docs-only PRs stay
-  # mergeable without burning self-hosted runner time on a Rust build.
+  # Test context into a green skip. The Rust jobs run on GitHub-hosted
+  # runners, free on this public repository and never in a queue; a pull
+  # request of this repository labelled `ci:pool` sends them to the Hetzner
+  # pool instead, and a fork's never reaches it. A skipped required check
+  # counts as success for branch protection, so docs-only PRs stay mergeable
+  # without a Rust build.
   changes:
     name: Detect change scope
     # Every other job on the pull request waits for this one: the Rust lane,
@@ -132,22 +133,29 @@ jobs:
           echo "Changed files:"; printf '%s\n' "$files"
           printf '%s\n' "$files" | python3 scripts/ci/rust_scope.py
 
-      # The Rust jobs take their runners from here, as one answer for all of
-      # them. A PR of this repository labelled `ci:hosted` runs them on
-      # GitHub-hosted runners: a cold build on a small runner, against a warm
-      # one that waits for the Hetzner pool. It is how the two are measured
-      # against each other. Without the label such a PR uses the pool, as
-      # before, and a fork's uses GitHub-hosted runners.
+      # The Rust jobs take their runners from here, as one answer for all
+      # of them: GitHub-hosted, which is free on this public repository
+      # and starts within two minutes. Measured on 2026-11-30 over five
+      # pull requests: hosted, the lane waited 1 to 2 minutes and ran 34 to
+      # 43; on the pool it waited up to 93 minutes and ran 48 to 55, behind
+      # the same jobs of every other pull request and of `main`. A pull
+      # request of this repository labelled `ci:pool` sends them to the pool
+      # instead, to compare or when a job needs what only the host has. The
+      # label is read from the event, so it takes effect with the next push.
+      # A fork's pull request is hosted whatever it is labelled: untrusted
+      # code never reaches the shared host. The pool keeps what needs it,
+      # the integration tests, the registry end to end, the image publish and
+      # the coverage.
       - name: Say which runners the Rust jobs use
         id: runners
         env:
-          LABELLED: ${{ github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'ci:hosted') }}
+          POOLED: ${{ github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'ci:pool') }}
           TRUSTED: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
         run: |
-          if [ "$LABELLED" = true ] || [ "$TRUSTED" != true ]; then
-            echo 'runners=["ubuntu-latest"]' >> "$GITHUB_OUTPUT"
-          else
+          if [ "$POOLED" = true ] && [ "$TRUSTED" = true ]; then
             echo 'runners=["self-hosted","linux","x64","rust"]' >> "$GITHUB_OUTPUT"
+          else
+            echo 'runners=["ubuntu-latest"]' >> "$GITHUB_OUTPUT"
           fi
 
   # Only stable runs per-PR. Beta/nightly produced constant noise (rustc churn,
@@ -160,7 +168,10 @@ jobs:
     needs: changes
     if: ${{ needs.changes.outputs.code == 'true' }}
     runs-on: ${{ fromJSON(needs.changes.outputs.runners) }}
-    timeout-minutes: 60
+    # A cold build on a GitHub-hosted runner took 58 minutes at the most on
+    # 2026-11-30, and the jobs before it take a few: 60 left no room for a
+    # slower one.
+    timeout-minutes: 90
     env:
       CARGO_INCREMENTAL: "0"
       # Preserve the two-job bound for runners sharing this host.
