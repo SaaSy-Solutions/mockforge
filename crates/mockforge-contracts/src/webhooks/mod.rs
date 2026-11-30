@@ -19,6 +19,12 @@
 //!
 //! The secret the file holds is never written. A delivery log holds the
 //! headers as they were sent, and the secret is not among them.
+//!
+//! [`receiver`] is the other side: an operation of a spec that receives a
+//! provider's events and checks them, where the application's setting says
+//! so, with the same table.
+
+pub mod receiver;
 
 use std::collections::BTreeMap;
 use std::time::Duration;

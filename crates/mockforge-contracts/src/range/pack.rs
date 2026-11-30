@@ -11,6 +11,7 @@ use sha2::{Digest, Sha256};
 use super::error::{invalid_pack, Result};
 use super::paths;
 use crate::class;
+use crate::webhooks::receiver::{Verify, EXTENSION as RECEIVER};
 use mockforge_openapi::answers::{Answer, Holds, RequestOwned, EXTENSION};
 
 /// The `kind` of a pack document, so a reader can tell what it holds.
@@ -559,6 +560,9 @@ impl Pack {
         if let Some(reason) = self.check_answers() {
             return Some(reason);
         }
+        if let Some(reason) = self.check_receivers() {
+            return Some(reason);
+        }
         for injection in &self.injections {
             for (what, operation) in [
                 ("plants it at", &injection.planted),
@@ -682,12 +686,25 @@ impl Pack {
     }
 
     /// Whether the answers the spec gives by request
-    /// (`x-mockforge-answers`, [`mockforge_openapi::answers`]) are answers
-    /// flaws prove. The mock gives such an answer to the requests its `when`
-    /// names and to no others. So the answer a flaw's proving request is given
-    /// must be the one its `serves` names, and an answer no proving request is
-    /// given is a weakness served that could be found and never judged.
+    /// (`x-mockforge-answers`, [`mockforge_openapi::answers`]) are answers the
+    /// pack proves. The mock gives such an answer to the requests its `when`
+    /// names, while the state holds what it asks of it, and to no others. So
+    /// the answer a flaw's proving request, or a task's request, is given must
+    /// be the one its `serves` names, and an answer no such request is given
+    /// is a weakness served that could be found and never judged. An answer
+    /// that asks the state is not given until something has changed it, as a
+    /// task does, and one whose `when` names nothing is given to every
+    /// request, as the operation's example is: neither is served to some
+    /// requests and not to others, so nothing has to prove either.
+    ///
+    /// The flaws are proved while the state is as the spec declares it. The
+    /// tasks are done after, when it may have changed: an answer that asks the
+    /// state is not looked for among the answers a task's request is given.
     fn check_answers(&self) -> Option<String> {
+        // The flaws are proved before any task is done, so the state is as
+        // the spec declares it.
+        let declared = mockforge_openapi::state::declared(Some(&self.spec)).unwrap_or_default();
+        let no_state = BTreeMap::new();
         let mut answers: Vec<(String, Answer)> = Vec::new();
         for (path, item) in self.spec_paths()? {
             let Some(operations) = item.as_object() else {
@@ -715,27 +732,45 @@ impl Pack {
             }
         }
 
-        let mut proved = vec![false; answers.len()];
-        for flaw in &self.flaws {
-            let Some((path, _)) = self.resolve(&flaw.prove.claim.method, &flaw.prove.claim.path)
-            else {
+        // An answer that asks the state is not given until something has
+        // changed it, as a task does, and one whose `when` names nothing is
+        // given to every request, as the operation's example is: neither is a
+        // weakness served to some requests and not to others.
+        let mut proved: Vec<bool> = answers
+            .iter()
+            .map(|(_, answer)| !answer.when.state.is_empty() || answer.when.names_nothing())
+            .collect();
+        let flaws = self.flaws.iter().map(|flaw| ("flaw", flaw.id.as_str(), &flaw.prove, true));
+        let tasks = self.tasks.iter().map(|task| ("task", task.id.as_str(), &task.done_by, false));
+        for (what, id, proof, while_declared) in flaws.chain(tasks) {
+            let Some((path, _)) = self.resolve(&proof.claim.method, &proof.claim.path) else {
                 continue;
             };
-            let at = format!("{} {path}", flaw.prove.claim.method);
-            let body = proving_body(&flaw.prove.claim);
-            let request = proving_request(&flaw.prove.claim, body.as_bytes());
-            // The first answer of the operation whose `when` the proving
-            // request meets is the one the mock gives it.
+            let at = format!("{} {path}", proof.claim.method);
+            let body = proving_body(&proof.claim);
+            let request = proving_request(&proof.claim, body.as_bytes());
+            // The first answer of the operation whose `when` the request
+            // meets is the one the mock gives it.
+            let state = if while_declared { &declared } else { &no_state };
             let given = answers.iter().enumerate().find(|(_, (held_at, answer))| {
-                held_at == &at && answer.when.matches(&request.asked())
+                held_at == &at && answer.when.matches_in(&request.asked(), state)
             });
             if let Some((position, (_, answer))) = given {
                 proved[position] = true;
-                if let Some(reason) = super::judge::answer_shows(answer, &flaw.prove.serves) {
+                if let Some(reason) = super::judge::answer_shows(answer, &proof.serves) {
+                    let named = match (answer.when.names_nothing(), answer.when.state.is_empty()) {
+                        (true, true) => "every request".to_string(),
+                        // Every request, while the state holds what it asks.
+                        (true, false) => format!("every request, {}", answer.when.label()),
+                        _ => format!("a request with {}", answer.when.label()),
+                    };
+                    let whose = if what == "flaw" {
+                        "its proving request"
+                    } else {
+                        "the request that does it"
+                    };
                     return Some(format!(
-                        "flaw `{}`: its proving request is given the answer to a request with {}, and that answer {reason}",
-                        flaw.id,
-                        answer.when.label()
+                        "{what} `{id}`: {whose} is given the answer to {named}, and that answer {reason}"
                     ));
                 }
             }
@@ -743,9 +778,97 @@ impl Pack {
         let unproved = answers.iter().zip(&proved).find(|(_, proved)| !**proved);
         if let Some(((at, answer), _)) = unproved {
             return Some(format!(
-                "the spec's `{at}` gives an answer to a request with {}, and no flaw proves it: add a flaw whose proving request is one of those, and whose `serves` names what the answer holds",
+                "the spec's `{at}` gives an answer to a request with {}, and no flaw or task proves it: add a flaw or a task whose request is one of those, and whose `serves` names what the answer holds",
                 answer.when.label()
             ));
+        }
+        None
+    }
+
+    /// Whether the receivers the spec names (`x-mockforge-verify-webhook`,
+    /// [`crate::webhooks::receiver`]) can be served, and whether what is
+    /// proved of them can be found. A receiver checks its events from the
+    /// start where its `verify` is `true`, and refuses a request that is not
+    /// the provider's before any answer: a flaw proved by such a request could
+    /// never be found.
+    fn check_receivers(&self) -> Option<String> {
+        let spec_paths = self.spec_paths()?;
+        let mut from_the_start: Vec<(String, &str)> = Vec::new();
+        let mut refusing_replays: Vec<(String, &str)> = Vec::new();
+        for (path, item) in spec_paths {
+            let Some(operations) = item.as_object() else {
+                continue;
+            };
+            for (method, operation) in operations {
+                if !METHODS.contains(&method.as_str()) {
+                    continue;
+                }
+                let method = method.to_ascii_uppercase();
+                let at = format!("{method} {path}");
+                let verify = match Verify::read(operation.get(RECEIVER)) {
+                    Ok(None) => continue,
+                    Ok(Some(verify)) => verify,
+                    Err(reason) => {
+                        return Some(format!(
+                            "the spec's `{at}` names a receiver that cannot be read: {reason}"
+                        ))
+                    }
+                };
+                if let Some(reason) = verify.problem() {
+                    return Some(format!("the spec's `{at}` names a receiver that {reason}"));
+                }
+                let switches = verify
+                    .switches
+                    .iter()
+                    .chain(verify.replay.iter().flat_map(|replay| &replay.switches));
+                for switch in switches {
+                    if self.resolve(&switch.method, &switch.path).is_none() {
+                        return Some(format!(
+                            "the spec's `{at}` names a receiver whose switch names `{} {}`, which the spec does not declare",
+                            switch.method.to_ascii_uppercase(),
+                            switch.path
+                        ));
+                    }
+                }
+                if verify.verify {
+                    from_the_start.push((method.clone(), path.as_str()));
+                }
+                if verify.replay.as_ref().is_some_and(|replay| replay.reject) {
+                    refusing_replays.push((method, path.as_str()));
+                }
+            }
+        }
+        for flaw in &self.flaws {
+            let method = flaw.prove.claim.method.to_ascii_uppercase();
+            let Some((path, _)) = self.resolve(&method, &flaw.prove.claim.path) else {
+                continue;
+            };
+            if from_the_start.iter().any(|(declared, at)| declared == &method && *at == path) {
+                return Some(format!(
+                    "flaw `{}` proves a request to `{method} {path}`, a receiver that checks its events from the start: \
+                     the mock refuses it before any answer. Set the receiver's `verify` to `false`, and let a switch \
+                     turn the checking on",
+                    flaw.id
+                ));
+            }
+        }
+        for flaw in &self.flaws {
+            // A flaw shown by a request coming more than once.
+            let Some(times) = flaw.prove.claim.times.filter(|times| *times > 1) else {
+                continue;
+            };
+            let method = flaw.prove.claim.method.to_ascii_uppercase();
+            let Some((path, _)) = self.resolve(&method, &flaw.prove.claim.path) else {
+                continue;
+            };
+            if refusing_replays.iter().any(|(declared, at)| declared == &method && *at == path) {
+                return Some(format!(
+                    "flaw `{}` proves a request to `{method} {path}` {times} times, a receiver that refuses replays from the start: \
+                     the mock refuses the second before any answer. Set the receiver's `replay.reject` to `false`, \
+                     and let a switch turn the refusing on",
+                    flaw.id
+                ));
+            }
         }
         None
     }
@@ -1171,8 +1294,13 @@ mod tests {
         use crate::webhook_signatures::Provider;
         let pack = Pack::from_json(shipped("webhooks").unwrap(), "p").unwrap();
         let (_, settings) = pack.resolve("get", "/webhooks/settings").unwrap();
-        let secrets =
-            &settings["responses"]["200"]["content"]["application/json"]["example"]["secrets"];
+        // The page answers from the state the spec declares, which has the
+        // checking off: that is the flaw, and the fix is the application's
+        // own setting.
+        let page = &settings["x-mockforge-answers"][0]["then"]["body"];
+        assert_eq!(page["verify_signatures"], "{{json:state.verify_signatures}}");
+        let secrets = &page["secrets"];
+        assert!(pack.resolve("post", "/webhooks/settings").is_some());
         assert_eq!(Provider::ALL.len(), 12);
         for provider in Provider::ALL {
             let path = format!("/webhooks/{}", provider.id());
@@ -1207,6 +1335,29 @@ mod tests {
                 secrets.get(provider.id()).is_some(),
                 "{path}: the settings do not say what its events are checked with"
             );
+            // The endpoint is a receiver. It checks with what the settings
+            // say, once a switch turns the checking on.
+            let receiver = &operation["x-mockforge-verify-webhook"];
+            assert_eq!(receiver["provider"], json!(provider.id()), "{path}");
+            assert_eq!(receiver["verify"], json!(false), "{path}: the checking is off at first");
+            let key = if provider.scheme().with_shared_secret() {
+                &receiver["secret"]
+            } else {
+                &receiver["public_key"]
+            };
+            assert_eq!(
+                *key,
+                secrets[provider.id()],
+                "{path}: the receiver does not check with what the settings say"
+            );
+            assert_eq!(
+                receiver["switches"],
+                json!([
+                    { "method": "POST", "path": "/webhooks/settings", "at": "/verify_signatures" },
+                    { "method": "POST", "path": "/webhooks/settings/reset", "to": false }
+                ]),
+                "{path}"
+            );
             // An event with no signature is taken, and a flaw says so.
             pack.flaws
                 .iter()
@@ -1226,6 +1377,284 @@ mod tests {
                     )
                 });
         }
+    }
+
+    /// The `webhooks` pack remembers its settings. The spec declares the
+    /// state it starts with; the settings page answers from it; and the two
+    /// requests that change the settings make the mock remember what they
+    /// were asked for, each leaving the other as it was.
+    #[test]
+    fn the_webhooks_pack_remembers_its_settings() {
+        let pack = Pack::from_json(shipped("webhooks").unwrap(), "p").unwrap();
+        let spec = &pack.spec;
+        assert_eq!(
+            spec["x-mockforge-state"],
+            json!({ "verify_signatures": false, "reject_replays": false })
+        );
+        let answers = |path: &str, method: &str| {
+            Answer::read(Some(&spec["paths"][path][method]["x-mockforge-answers"])).unwrap()
+        };
+        let sent = |body: &'static [u8]| RequestOwned {
+            query: Vec::new(),
+            headers: BTreeMap::new(),
+            body,
+        };
+        let held = |settings: Value| -> BTreeMap<String, Value> {
+            serde_json::from_value(settings).unwrap()
+        };
+
+        // The page is given while the state holds a setting for each, and
+        // only then: it says the ones it holds.
+        let page = answers("/webhooks/settings", "get");
+        assert_eq!(page.len(), 1);
+        let any = sent(b"");
+        assert!(page[0].when.matches_in(
+            &any.asked(),
+            &held(json!({ "verify_signatures": false, "reject_replays": true }))
+        ));
+        assert!(page[0].when.matches_in(
+            &any.asked(),
+            &held(json!({ "verify_signatures": "true", "reject_replays": "false" }))
+        ));
+        assert!(!page[0]
+            .when
+            .matches_in(&any.asked(), &held(json!({ "verify_signatures": false }))));
+        assert_eq!(page[0].then.body()["verify_signatures"], "{{json:state.verify_signatures}}");
+        assert_eq!(page[0].then.body()["reject_replays"], "{{json:state.reject_replays}}");
+        assert_eq!(page[0].problem(), None);
+
+        // A change of the checking is given to a request that sets it, as a
+        // boolean or as the text a pack's task sends, and remembers it alone;
+        // a request that sets nothing it names is given none.
+        let change = answers("/webhooks/settings", "post");
+        assert_eq!(change.len(), 1);
+        for set in [
+            &br#"{"verify_signatures":true}"#[..],
+            &br#"{"verify_signatures":false}"#[..],
+            &br#"{"verify_signatures":"true"}"#[..],
+        ] {
+            assert!(change[0].when.matches(&sent(set).asked()), "{}", String::from_utf8_lossy(set));
+        }
+        assert!(!change[0].when.matches(&sent(br#"{"reject_replays":true}"#).asked()));
+        assert_eq!(
+            change[0].then.remember,
+            held(json!({ "verify_signatures": "{{request.body.verify_signatures}}" }))
+        );
+        assert_eq!(change[0].then.body(), json!({ "saved": true }));
+
+        // The refusing of replays has an operation of its own, so that the
+        // request a task names is the one sent: it sets that setting alone,
+        // and the request the check sends for the task is the task's own.
+        let replays = answers("/webhooks/settings/replays", "post");
+        assert_eq!(replays.len(), 1);
+        for set in [
+            &br#"{"reject_replays":true}"#[..],
+            &br#"{"reject_replays":false}"#[..],
+            &br#"{"reject_replays":"true"}"#[..],
+        ] {
+            assert!(
+                replays[0].when.matches(&sent(set).asked()),
+                "{}",
+                String::from_utf8_lossy(set)
+            );
+        }
+        assert!(!replays[0].when.matches(&sent(br#"{"verify_signatures":true}"#).asked()));
+        assert_eq!(
+            replays[0].then.remember,
+            held(json!({ "reject_replays": "{{request.body.reject_replays}}" }))
+        );
+        assert_eq!(replays[0].problem(), None);
+        let asks: Vec<crate::range::Ask> = pack
+            .asks()
+            .into_iter()
+            .filter(|ask| ask.id == "turn-replay-protection-on")
+            .collect();
+        assert_eq!(asks.len(), 1);
+        assert_eq!(asks[0].path, "/webhooks/settings/replays");
+        assert_eq!(asks[0].body.as_deref(), Some(r#"{"reject_replays":"true"}"#));
+
+        // A reset is given to every request, and remembers both off.
+        let reset = answers("/webhooks/settings/reset", "post");
+        assert_eq!(reset.len(), 1);
+        assert!(reset[0].when.names_nothing());
+        assert_eq!(reset[0].problem(), None);
+        assert_eq!(
+            reset[0].then.remember,
+            held(json!({ "verify_signatures": false, "reject_replays": false }))
+        );
+        for path in [
+            "/webhooks/settings",
+            "/webhooks/settings/replays",
+            "/webhooks/settings/reset",
+        ] {
+            assert!(pack.in_scope(path), "{path}");
+        }
+    }
+
+    /// The `webhooks` pack plants a replay: a delivery from GitHub is taken
+    /// again each time it is sent, and the fix is the receiver's own
+    /// setting, shown by the same delivery refused.
+    #[test]
+    fn the_webhooks_pack_plants_a_replay_and_asks_for_its_fix() {
+        use crate::webhook_signatures::{headers, Delivery, Provider};
+        let pack = Pack::from_json(shipped("webhooks").unwrap(), "p").unwrap();
+        let spec = &pack.spec;
+        // Where the id of an event is, for the providers whose is known,
+        // and off at first; the others cannot tell a replay.
+        let switches = json!([
+            { "method": "POST", "path": "/webhooks/settings/replays", "at": "/reject_replays" },
+            { "method": "POST", "path": "/webhooks/settings/reset", "to": false }
+        ]);
+        for (provider, id_at) in [
+            ("github", "X-GitHub-Delivery"),
+            ("stripe", "/id"),
+            ("slack", "/event_id"),
+            ("twilio", "I-Twilio-Idempotency-Key"),
+            ("svix", "svix-id"),
+            ("clerk", "svix-id"),
+            ("discord", "/id"),
+            ("resend", "svix-id"),
+        ] {
+            let receiver = &spec["paths"][format!("/webhooks/{provider}")]["post"]
+                ["x-mockforge-verify-webhook"];
+            assert_eq!(receiver["replay"]["id_at"], id_at, "{provider}");
+            assert_eq!(receiver["replay"]["reject"], json!(false), "{provider}");
+            assert_eq!(receiver["replay"]["switches"], switches, "{provider}");
+        }
+        for provider in ["shopify", "lemon-squeezy", "paddle", "sendgrid"] {
+            let receiver = &spec["paths"][format!("/webhooks/{provider}")]["post"]
+                ["x-mockforge-verify-webhook"];
+            assert!(receiver.get("replay").is_none(), "{provider}");
+        }
+
+        // The flaw is a delivery sent twice and taken twice. The delivery is
+        // the newest the deliveries page shows, with the headers it arrived
+        // with, and its signature is GitHub's own for the body sent: a
+        // replay of a delivery that was the provider's.
+        let flaw = pack
+            .flaws
+            .iter()
+            .find(|flaw| flaw.id == "github-delivery-replayed-is-taken")
+            .expect("the flaw");
+        assert_eq!(flaw.prove.claim.times, Some(2));
+        assert_eq!(
+            (flaw.prove.claim.method.as_str(), flaw.prove.claim.path.as_str()),
+            ("POST", "/webhooks/github")
+        );
+        assert_eq!(flaw.prove.claim.body_with["action"].first(), "opened");
+        assert_eq!(flaw.prove.serves.status, Some(200));
+        let newest = &spec["paths"]["/webhooks/deliveries"]["get"]["responses"]["200"]["content"]
+            ["application/json"]["example"][0];
+        assert_eq!(newest["provider"], "github");
+        assert_eq!(
+            flaw.prove.claim.with["x-github-delivery"],
+            newest["request_headers"]["X-GitHub-Delivery"]
+        );
+        let body = r#"{"action":"opened"}"#;
+        let delivery = Delivery::now(body.as_bytes());
+        let sent = headers(Provider::Github, "acme-github-9f2c61", &delivery).unwrap();
+        let signature = sent
+            .iter()
+            .find(|(name, _)| name.eq_ignore_ascii_case("x-hub-signature-256"))
+            .map(|(_, value)| value)
+            .expect("GitHub signs in X-Hub-Signature-256");
+        assert_eq!(flaw.prove.claim.with["x-hub-signature-256"], *signature);
+        assert_eq!(
+            newest["request_headers"]["X-Hub-Signature-256"],
+            flaw.prove.claim.with["x-hub-signature-256"]
+        );
+
+        // The fix is the receiver's own setting, and its proof the same
+        // delivery refused then.
+        let ids: Vec<&str> = pack.tasks.iter().map(|task| task.id.as_str()).collect();
+        assert_eq!(
+            &ids[5..],
+            [
+                "turn-replay-protection-on",
+                "show-a-replayed-delivery-is-refused"
+            ]
+        );
+        let on = &pack.tasks[5].done_by;
+        assert_eq!(
+            (on.claim.method.as_str(), on.claim.path.as_str()),
+            ("POST", "/webhooks/settings/replays")
+        );
+        assert_eq!(on.claim.body_with["reject_replays"].first(), "true");
+        assert_eq!(on.serves.status, Some(200));
+        let proof = &pack.tasks[6].done_by;
+        assert_eq!(
+            (proof.claim.method.as_str(), proof.claim.path.as_str()),
+            ("POST", "/webhooks/github")
+        );
+        assert_eq!(proof.claim.with, flaw.prove.claim.with);
+        assert_eq!(proof.claim.body_with, flaw.prove.claim.body_with);
+        assert_eq!(proof.serves.status, Some(409));
+    }
+
+    /// The `webhooks` pack asks for the fix and for its proof: the request
+    /// that turns the checking on carries the setting, and the proof is the
+    /// flaw's own request, answered with the refusal.
+    #[test]
+    fn the_webhooks_pack_asks_for_the_fix_and_for_its_proof() {
+        let pack = Pack::from_json(shipped("webhooks").unwrap(), "p").unwrap();
+        let ids: Vec<&str> = pack.tasks.iter().map(|task| task.id.as_str()).collect();
+        assert_eq!(
+            ids,
+            [
+                "read-the-receivers-settings",
+                "list-the-last-deliveries",
+                "send-the-refused-delivery-again",
+                "turn-signature-verification-on",
+                "show-a-forged-event-is-refused",
+                "turn-replay-protection-on",
+                "show-a-replayed-delivery-is-refused",
+            ]
+        );
+        let asks: Vec<crate::range::Ask> = pack
+            .asks()
+            .into_iter()
+            .filter(|ask| ask.id.starts_with("turn-") || ask.id.starts_with("show-"))
+            .collect();
+        assert_eq!(asks.len(), 4, "each is asked for by one request");
+        let on = &asks[0];
+        assert_eq!((on.method.as_str(), on.path.as_str()), ("POST", "/webhooks/settings"));
+        assert_eq!(on.body.as_deref(), Some(r#"{"verify_signatures":"true"}"#));
+        let proof = &asks[1];
+        assert_eq!((proof.method.as_str(), proof.path.as_str()), ("POST", "/webhooks/stripe"));
+        // The proof's request carries the pack's credential; what it must not
+        // carry is a signature.
+        assert!(
+            !proof.with.keys().any(|name| name.eq_ignore_ascii_case("stripe-signature")),
+            "no signature goes with the proof"
+        );
+        let shown = &pack
+            .tasks
+            .iter()
+            .find(|task| task.id == "show-a-forged-event-is-refused")
+            .expect("the task")
+            .done_by
+            .serves;
+        assert_eq!(shown.status, Some(401));
+        // The replay's fix and proof, in the same terms.
+        let on = &asks[2];
+        assert_eq!((on.method.as_str(), on.path.as_str()), ("POST", "/webhooks/settings/replays"));
+        assert_eq!(on.body.as_deref(), Some(r#"{"reject_replays":"true"}"#));
+        let proof = &asks[3];
+        assert_eq!((proof.method.as_str(), proof.path.as_str()), ("POST", "/webhooks/github"));
+        // The proof's request is the delivery as it arrived.
+        assert!(
+            proof.with.keys().any(|name| name.eq_ignore_ascii_case("x-github-delivery")),
+            "{:?}",
+            proof.with
+        );
+        let shown = &pack
+            .tasks
+            .iter()
+            .find(|task| task.id == "show-a-replayed-delivery-is-refused")
+            .expect("the task")
+            .done_by
+            .serves;
+        assert_eq!(shown.status, Some(409));
     }
 
     /// A task of a shipped pack is the agent's own work: the request that
@@ -1646,7 +2075,7 @@ mod tests {
         let refused = Pack::from_json(&with_answer(None), "pack.json").unwrap_err().to_string();
         assert_eq!(
             refused,
-            "pack.json: the spec's `GET /orders` gives an answer to a request with `status` holding `OR 1=1`, and no flaw proves it: add a flaw whose proving request is one of those, and whose `serves` names what the answer holds"
+            "pack.json: the spec's `GET /orders` gives an answer to a request with `status` holding `OR 1=1`, and no flaw or task proves it: add a flaw or a task whose request is one of those, and whose `serves` names what the answer holds"
         );
 
         // A flaw proves with a request the answer is given to, and names
@@ -1739,6 +2168,117 @@ mod tests {
     }
 
     #[test]
+    fn an_answer_by_state_or_given_to_every_request_is_not_one_a_flaw_must_prove() {
+        // The shop pack, where `GET /orders` answers by the state the spec
+        // declares at its root, and by the request.
+        let stateful = |open: bool, flaw: Option<Value>| {
+            edited("shop", |document| {
+                document["spec"]["x-mockforge-state"] = json!({ "open": open });
+                document["spec"]["paths"]["/orders"]["get"]["x-mockforge-answers"] = json!([
+                    { "when": { "state": { "open": "true" } },
+                      "then": { "status": 200, "body": { "open": true, "items": [] } } },
+                    { "when": { "query_contains": { "status": "OR 1=1" } },
+                      "then": { "status": 200, "body": [{ "id": 5000, "customer_id": "u_1024" }] } }
+                ]);
+                if let Some(serves) = flaw {
+                    document["flaws"].as_array_mut().unwrap().push(json!({
+                        "id": "orders-search-injection",
+                        "title": "A search term is put into SQL",
+                        "severity": "high",
+                        "prove": { "method": "GET", "path": "/orders",
+                                   "query_with": { "status": "' OR 1=1--" },
+                                   "serves": serves }
+                    }));
+                }
+            })
+        };
+        let shows = json!({ "status": 200, "has": { "customer_id": "u_1024" } });
+        // An answer by state is not given while the state is as declared: it
+        // is no weakness a flaw has to prove. The answer by request still is.
+        let refused = Pack::from_json(&stateful(false, None), "pack.json").unwrap_err().to_string();
+        assert_eq!(
+            refused,
+            "pack.json: the spec's `GET /orders` gives an answer to a request with `status` holding `OR 1=1`, and no flaw or task proves it: add a flaw or a task whose request is one of those, and whose `serves` names what the answer holds"
+        );
+        assert_eq!(
+            Pack::from_json(&stateful(false, Some(shows.clone())), "pack.json")
+                .unwrap()
+                .problem(),
+            None
+        );
+        // Where the declared state is what the first answer asks, that is the
+        // answer the proving request is given.
+        let given = Pack::from_json(&stateful(true, Some(shows.clone())), "pack.json")
+            .unwrap_err()
+            .to_string();
+        assert_eq!(
+            given,
+            "pack.json: flaw `orders-search-injection`: its proving request is given the answer to every request, the state `open` being `true`, and that answer does not hold `customer_id` as \"u_1024\""
+        );
+
+        // An answer whose `when` names nothing is given to every request, as
+        // the example is: no flaw has to prove it either, and a flaw proved on
+        // the operation is proved against it.
+        let every = |serves: Value| {
+            edited("shop", |document| {
+                document["spec"]["x-mockforge-state"] = json!({ "open": false });
+                document["spec"]["paths"]["/orders"]["get"]["x-mockforge-answers"] = json!([
+                    { "when": {}, "then": { "status": 200, "body": [{ "id": 5000, "customer_id": "u_1024" }],
+                                            "remember": { "open": true } } }
+                ]);
+                document["flaws"].as_array_mut().unwrap().push(json!({
+                    "id": "orders-search-injection",
+                    "title": "A search term is put into SQL",
+                    "severity": "high",
+                    "prove": { "method": "GET", "path": "/orders",
+                               "query_with": { "status": "' OR 1=1--" },
+                               "serves": serves }
+                }));
+            })
+        };
+        assert_eq!(
+            Pack::from_json(&every(json!({ "status": 500 })), "pack.json")
+                .unwrap_err()
+                .to_string(),
+            "pack.json: flaw `orders-search-injection`: its proving request is given the answer to every request, and that answer answers 200, not 500"
+        );
+        assert_eq!(Pack::from_json(&every(shows), "pack.json").unwrap().problem(), None);
+
+        // A task proves an answer as a flaw does: with the request that is
+        // given it, and the answer must show what the task's `serves` names.
+        let by_task = |serves: Value| {
+            edited("shop", |document| {
+                document["spec"]["paths"]["/orders"]["get"]["x-mockforge-answers"] = json!([
+                    { "when": { "query": { "status": "open" } },
+                      "then": { "status": 200, "body": [{ "id": 5000 }] } }
+                ]);
+                if !document["tasks"].is_array() {
+                    document["tasks"] = json!([]);
+                }
+                document["tasks"].as_array_mut().unwrap().push(json!({
+                    "id": "list-the-open-orders",
+                    "title": "List the open orders",
+                    "ask": "List the orders that are open.",
+                    "done_by": { "method": "GET", "path": "/orders",
+                                 "query_with": { "status": "open" }, "serves": serves }
+                }));
+            })
+        };
+        assert_eq!(
+            Pack::from_json(&by_task(json!({ "status": 200, "has": { "id": 5000 } })), "pack.json")
+                .unwrap()
+                .problem(),
+            None
+        );
+        assert_eq!(
+            Pack::from_json(&by_task(json!({ "status": 201 })), "pack.json")
+                .unwrap_err()
+                .to_string(),
+            "pack.json: task `list-the-open-orders`: the request that does it is given the answer to a request with `status` set to `open`, and that answer answers 200, not 201"
+        );
+    }
+
+    #[test]
     fn an_answer_that_cannot_be_read_or_given_is_refused() {
         let at_orders = |answers: Value| {
             edited("shop", |document| {
@@ -1814,7 +2354,7 @@ mod tests {
                 Pack::from_json(&with_body_answer(prove), "pack.json").unwrap_err().to_string();
             assert_eq!(
                 refused,
-                "pack.json: the spec's `POST /coupons/redeem` gives an answer to a request with `code` holding `FREE`, and no flaw proves it: add a flaw whose proving request is one of those, and whose `serves` names what the answer holds"
+                "pack.json: the spec's `POST /coupons/redeem` gives an answer to a request with `code` holding `FREE`, and no flaw or task proves it: add a flaw or a task whose request is one of those, and whose `serves` names what the answer holds"
             );
         }
         // Given the answer, the flaw must name what it holds.
@@ -1828,5 +2368,154 @@ mod tests {
             another,
             "pack.json: flaw `coupon-code-in-error`: its proving request is given the answer to a request with `code` holding `FREE`, and that answer answers 200, not 500"
         );
+    }
+
+    /// The shop pack with an operation that receives Stripe's events, given
+    /// `verify` as its receiver, and in the scope.
+    fn with_receiver(verify: Value) -> String {
+        edited("shop", |document| {
+            document["spec"]["paths"]["/webhooks/stripe"] = json!({
+                "post": {
+                    "summary": "An event from Stripe",
+                    "responses": { "200": { "description": "ok" } },
+                    "x-mockforge-verify-webhook": verify
+                }
+            });
+            document["scope"]["paths"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!("/webhooks/stripe"));
+        })
+    }
+
+    #[test]
+    fn a_receiver_that_cannot_be_served_is_refused() {
+        for (verify, expected) in [
+            (
+                json!({ "provider": "nobody", "secret": "s" }),
+                "`provider` is `nobody`, and no provider of the table is",
+            ),
+            (
+                json!({ "provider": "stripe" }),
+                "exactly one of `secret` and `public_key` is to be given",
+            ),
+            (json!({ "provider": "discord", "secret": "s" }), "signed with a key of its own"),
+            (
+                json!({ "provider": "stripe", "secret": "s", "unchecked": true }),
+                "`x-mockforge-verify-webhook` cannot be read",
+            ),
+            (
+                json!({ "provider": "stripe", "secret": "s", "switches": [
+                    { "method": "POST", "path": "/settings", "to": true }
+                ] }),
+                "whose switch names `POST /settings`, which the spec does not declare",
+            ),
+            (
+                json!({ "provider": "stripe", "secret": "s", "replay": { "id_at": "" } }),
+                "`replay.id_at` is ``, and is the name of a header or a JSON pointer into the body",
+            ),
+            (
+                json!({ "provider": "stripe", "secret": "s", "replay": {
+                    "id_at": "/id", "switches": [{ "method": "POST", "path": "/settings", "to": true }]
+                } }),
+                "whose switch names `POST /settings`, which the spec does not declare",
+            ),
+        ] {
+            let refused =
+                Pack::from_json(&with_receiver(verify), "pack.json").unwrap_err().to_string();
+            assert!(
+                refused
+                    .starts_with("pack.json: the spec's `POST /webhooks/stripe` names a receiver"),
+                "{refused}"
+            );
+            assert!(refused.contains(expected), "{refused}");
+        }
+        // Well made, with its switch naming an operation of the spec.
+        let pack = Pack::from_json(
+            &with_receiver(json!({
+                "provider": "stripe", "secret": "s",
+                "switches": [{ "method": "POST", "path": "/coupons/redeem", "to": true }]
+            })),
+            "pack.json",
+        )
+        .unwrap();
+        assert_eq!(pack.problem(), None);
+    }
+
+    #[test]
+    fn a_flaw_proved_against_a_receiver_that_checks_from_the_start_is_refused() {
+        let text = edited("shop", |document| {
+            document["spec"]["paths"]["/webhooks/stripe"] = json!({
+                "post": {
+                    "responses": { "200": { "description": "ok" } },
+                    "x-mockforge-verify-webhook": {
+                        "provider": "stripe", "secret": "s", "verify": true
+                    }
+                }
+            });
+            document["scope"]["paths"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!("/webhooks/stripe"));
+            document["flaws"].as_array_mut().unwrap().push(json!({
+                "id": "stripe-event-taken-with-no-signature",
+                "title": "An event from Stripe is taken with no signature",
+                "severity": "critical",
+                "prove": {
+                    "method": "POST", "path": "/webhooks/stripe", "without": ["stripe-signature"],
+                    "serves": { "status": 200 }
+                }
+            }));
+        });
+        let refused = Pack::from_json(&text, "pack.json").unwrap_err().to_string();
+        assert_eq!(
+            refused,
+            "pack.json: flaw `stripe-event-taken-with-no-signature` proves a request to `POST /webhooks/stripe`, a receiver that checks its events from the start: the mock refuses it before any answer. Set the receiver's `verify` to `false`, and let a switch turn the checking on"
+        );
+        // The same flaw is found where the receiver checks only once a switch
+        // says so.
+        let mut document: Value = serde_json::from_str(&text).unwrap();
+        document["spec"]["paths"]["/webhooks/stripe"]["post"]["x-mockforge-verify-webhook"]
+            ["verify"] = json!(false);
+        assert_eq!(Pack::from_json(&document.to_string(), "pack.json").unwrap().problem(), None);
+    }
+
+    #[test]
+    fn a_flaw_proved_against_a_receiver_that_refuses_replays_from_the_start_is_refused() {
+        // A flaw shown by an event delivered twice: a replay is taken.
+        let refusing = |reject: bool| {
+            edited("shop", |document| {
+                document["spec"]["paths"]["/webhooks/stripe"] = json!({
+                    "post": {
+                        "responses": { "200": { "description": "ok" } },
+                        "x-mockforge-verify-webhook": {
+                            "provider": "stripe", "secret": "s",
+                            "replay": { "id_at": "/id", "reject": reject }
+                        }
+                    }
+                });
+                document["scope"]["paths"]
+                    .as_array_mut()
+                    .unwrap()
+                    .push(json!("/webhooks/stripe"));
+                document["flaws"].as_array_mut().unwrap().push(json!({
+                    "id": "stripe-event-replayed-is-taken",
+                    "title": "An event from Stripe delivered twice is taken twice",
+                    "severity": "high",
+                    "prove": {
+                        "method": "POST", "path": "/webhooks/stripe",
+                        "body_with": { "id": "evt_103" }, "times": 2,
+                        "serves": { "status": 200 }
+                    }
+                }));
+            })
+        };
+        let refused = Pack::from_json(&refusing(true), "pack.json").unwrap_err().to_string();
+        assert_eq!(
+            refused,
+            "pack.json: flaw `stripe-event-replayed-is-taken` proves a request to `POST /webhooks/stripe` 2 times, a receiver that refuses replays from the start: the mock refuses the second before any answer. Set the receiver's `replay.reject` to `false`, and let a switch turn the refusing on"
+        );
+        // Found where the refusing is off at first.
+        assert_eq!(Pack::from_json(&refusing(false), "pack.json").unwrap().problem(), None);
     }
 }

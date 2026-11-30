@@ -14,8 +14,9 @@
 //! test with what is here. A mock that sends a provider's webhooks itself,
 //! signed as the provider signs them, is #1703: these are the headers it
 //! sends, for every provider of the table. [`headers`] gives what a provider
-//! sends with a delivery, and [`verified`] says whether a signature is one
-//! the provider could have sent.
+//! sends with a delivery, [`verified`] says whether a signature is one the
+//! provider could have sent, and [`received`] says of a request that
+//! arrived whether it is the provider's event.
 //!
 //! What is computed and what is not. A shared secret is computed here: the
 //! HMAC of the body, of the time and the body, or of the URL and its
@@ -26,9 +27,11 @@
 //!
 //! What a row says of the time. A provider that puts the time of signing in
 //! the signature lets an application refuse an old delivery that is sent
-//! again. Where the provider says how old is too old, the row says it. A
-//! check of the time is not made here: [`Provider::tolerance`] is for the
-//! application, against its own clock.
+//! again. Where the provider says how old is too old, the row says it.
+//! [`verified`] judges a signature alone. [`received`] is the decision an
+//! application that receives webhooks makes of a request: the signature,
+//! and the time against the clock it is given, where the provider says how
+//! old is too old.
 
 use std::collections::BTreeMap;
 use std::time::Duration;
@@ -355,6 +358,9 @@ pub enum Unsigned {
     /// with the public one, where this call signs with a shared secret.
     /// [`headers_with_key_pair`] signs Discord's and SendGrid's.
     KeyPair,
+    /// The provider shares a secret with the application, and a public key
+    /// is given where the secret is looked for.
+    SharedSecret,
     /// The provider signs with a key of its own, and the secret is not a key
     /// of the kind it signs with.
     SecretNotAKey,
@@ -372,6 +378,9 @@ impl std::fmt::Display for Unsigned {
         match self {
             Unsigned::KeyPair => {
                 write!(f, "signed with a key of its own, and not with a shared secret")
+            }
+            Unsigned::SharedSecret => {
+                write!(f, "signed with a shared secret, and a public key is given for it")
             }
             Unsigned::SecretNotAKey => {
                 write!(f, "the secret is not a key of the kind the provider signs with")
@@ -685,33 +694,60 @@ pub fn verified_with_key_pair(
 ) -> Result<bool, Unsigned> {
     its_key(provider, key)?;
     let signed = signed_bytes(provider, delivery)?;
-    Ok(match public_key(key)? {
+    Ok(holds_with(&public_key(key)?, &signed, signature))
+}
+
+/// Whether `signature`, the value of the provider's signature header, is
+/// one the provider could have sent for `delivery`, checked as the
+/// application checks it: with the public half of the key the provider signs
+/// with. For a key pair this end holds, [`verified_with_key_pair`] is the
+/// same check.
+///
+/// # Errors
+///
+/// What [`signed_bytes`] returns, where the signature covers what the
+/// delivery has none.
+pub fn verified_with_public_key(
+    provider: Provider,
+    public: &PublicKey,
+    delivery: &Delivery<'_>,
+    signature: &str,
+) -> Result<bool, Unsigned> {
+    let signed = signed_bytes(provider, delivery)?;
+    Ok(holds_with(public, &signed, signature))
+}
+
+/// Whether `signature` was made over `signed` with the private half of
+/// `public`. A signature that is not one of the provider's is not one it
+/// could have sent.
+fn holds_with(public: &PublicKey, signed: &[u8], signature: &str) -> bool {
+    match public {
         PublicKey::Ed25519(public) => {
             let (Ok(verifier), Ok(offered)) =
-                (Ed25519VerifyingKey::from_bytes(&public), hex::decode(signature.trim()))
+                (Ed25519VerifyingKey::from_bytes(public), hex::decode(signature.trim()))
             else {
-                return Ok(false);
+                return false;
             };
             let Ok(offered) = Ed25519Signature::from_slice(&offered) else {
-                return Ok(false);
+                return false;
             };
-            verifier.verify(&signed, &offered).is_ok()
+            verifier.verify(signed, &offered).is_ok()
         }
         PublicKey::Secp256k1(public) => {
             let (Ok(verifier), Ok(offered)) =
-                (EcdsaVerifyingKey::from_public_key_der(&public), BASE64.decode(signature.trim()))
+                (EcdsaVerifyingKey::from_public_key_der(public), BASE64.decode(signature.trim()))
             else {
-                return Ok(false);
+                return false;
             };
             let Ok(offered) = EcdsaSignature::from_der(&offered) else {
-                return Ok(false);
+                return false;
             };
             // A signature with a high S is the provider's too, as OpenSSL
             // and SendGrid's own helpers read it: taken to its low form first.
             let offered = offered.normalize_s();
-            verifier.verify(&signed, &offered).is_ok()
+            verifier.verify(signed, &offered).is_ok()
         }
-    })
+    }
 }
 
 /// The signatures in the value of the provider's signature header, as bytes,
@@ -819,6 +855,209 @@ pub fn verified(
     Ok(offered(provider, delivery, signature)?
         .into_iter()
         .any(|(signed, seal)| State::new(scheme, &key).holds(&signed, &seal)))
+}
+
+/// A form as Twilio sends one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Form<'a> {
+    /// The URL the event was sent to: the scheme, the host and the path, with
+    /// no query.
+    pub url: &'a str,
+    /// The parameters of the form, by name and value.
+    pub parameters: &'a [(&'a str, &'a str)],
+}
+
+/// A request as it arrived where the provider sends its events.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Received<'a> {
+    /// The headers, by name and value, in any case. Of a name that comes more
+    /// than once, the first is the one.
+    pub headers: &'a [(String, String)],
+    /// The body as it came: nothing has parsed it and written it again.
+    pub body: &'a [u8],
+    /// What Twilio signs beside the body. `None` is right for any other
+    /// provider.
+    pub form: Option<Form<'a>>,
+}
+
+impl Received<'_> {
+    /// The first value of the header `name`, in any case it is written.
+    fn header(&self, name: &str) -> Option<&str> {
+        self.headers
+            .iter()
+            .find(|(held, _)| held.eq_ignore_ascii_case(name))
+            .map(|(_, value)| value.as_str())
+    }
+}
+
+/// What an application checks a received event with.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Key<'a> {
+    /// The secret the provider and the application share.
+    Shared(&'a str),
+    /// The public key of a provider that signs with a key of its own, as the
+    /// application holds it: Discord's in hexadecimal and SendGrid's in
+    /// base64, as [`public_key_written`] writes them. SendGrid's is taken
+    /// between the lines of its armour too, as a PEM gives it.
+    Public(&'a str),
+}
+
+/// Whether a received event is the provider's.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Verdict {
+    /// Signed by the provider, and of late where the provider says how late
+    /// is too late.
+    TheProviders,
+    /// Not to be trusted, and why.
+    NotTheProviders(Refusal),
+}
+
+/// Why a received event is not the provider's.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Refusal {
+    /// A header the signature covers is not there: the signature's own, or
+    /// the time's or the id's where the provider sends them apart.
+    Unsigned,
+    /// A signature the provider could not have sent with what the application
+    /// holds: made with another secret or another key, over another body,
+    /// with a time that is not one, or nothing that can be read.
+    Forged,
+    /// Signed for a time further from now than [`Provider::tolerance`]
+    /// allows: an old one, sent again.
+    Stale,
+}
+
+/// The time the signature is over, where the provider signs one: from the
+/// header of its own where it has one, and else from the signature header,
+/// where Stripe and Paddle put it. `None` where the provider signs no time,
+/// or where the time is not there or is not a number.
+fn signed_time(provider: Provider, event: &Received<'_>, signature: Option<&str>) -> Option<u64> {
+    let read = |text: &str| text.trim().parse::<u64>().ok();
+    if let Some(time) = provider.time_header().and_then(|name| event.header(name)) {
+        return read(time);
+    }
+    let entry =
+        |before: &str| signature?.split([',', ';']).find_map(|entry| entry.strip_prefix(before));
+    match provider.scheme() {
+        Scheme::TimeDotBody => entry("t=").and_then(read),
+        Scheme::TimeColonBody => entry("ts=").and_then(read),
+        _ => None,
+    }
+}
+
+/// The public key the application holds, as a key of the kind `provider`
+/// signs with.
+fn public_key_read(provider: Provider, written: &str) -> Result<PublicKey, Unsigned> {
+    match provider {
+        Provider::Discord => hex::decode(written.trim())
+            .map_err(|_| Unsigned::SecretNotAKey)
+            .and_then(|bytes| {
+                bytes.try_into().map(PublicKey::Ed25519).map_err(|_| Unsigned::SecretNotAKey)
+            }),
+        Provider::Sendgrid => {
+            // As X.509 writes it, in base64. Between the lines of its armour,
+            // where it is given as a PEM: nothing else is on those lines.
+            let bare: String = written
+                .lines()
+                .map(str::trim)
+                .filter(|line| !line.starts_with("-----"))
+                .collect();
+            BASE64
+                .decode(bare)
+                .map(PublicKey::Secp256k1)
+                .map_err(|_| Unsigned::SecretNotAKey)
+        }
+        _ => Err(Unsigned::SharedSecret),
+    }
+}
+
+/// Whether an event that arrived is the provider's: the decision an
+/// application that receives the provider's webhooks makes of a request.
+///
+/// `event` is the request as it arrived and `key` what the application holds.
+/// The signature is read as [`verified`] reads it. Where the provider signs
+/// the time and says how old is too old, an event signed for a time further
+/// from `now` than that is refused as [`Refusal::Stale`]; `now` is the
+/// application's clock, in seconds since the epoch.
+///
+/// A request without a header the signature covers is refused
+/// ([`Refusal::Unsigned`]) and is not an error: it is not the provider's
+/// event. One with every header there, and a signature that is not the
+/// provider's, is refused as [`Refusal::Forged`]. An error says the
+/// application could check nothing.
+///
+/// # Errors
+///
+/// [`Unsigned::SecretNotBase64`] and [`Unsigned::SecretNotAKey`] where the
+/// application's key is not one of the provider's kind;
+/// [`Unsigned::SharedSecret`] where a public key is given for a provider that
+/// shares a secret, and [`Unsigned::KeyPair`] the other way about;
+/// [`Unsigned::NoUrl`] for Twilio with no URL.
+pub fn received(
+    provider: Provider,
+    key: Key<'_>,
+    event: &Received<'_>,
+    now: u64,
+) -> Result<Verdict, Unsigned> {
+    let signature = event.header(provider.header());
+    let time = signed_time(provider, event, signature);
+    // The headers the signature covers, and the request does not have.
+    let complete = signature.is_some()
+        && provider.time_header().is_none_or(|name| event.header(name).is_some())
+        && provider.id_header().is_none_or(|name| event.header(name).is_some());
+    let (Some(signature), true) = (signature, complete) else {
+        return Ok(Verdict::NotTheProviders(Refusal::Unsigned));
+    };
+    // Everything is there, and the time is not one: Stripe and Paddle keep it
+    // in the signature header, and a header that is nothing that can be read
+    // is no signature of the provider's.
+    if provider.scheme().signs_time() && time.is_none() {
+        return Ok(Verdict::NotTheProviders(Refusal::Forged));
+    }
+    let form = match provider.scheme() {
+        Scheme::UrlAndParameters => Some(event.form.ok_or(Unsigned::NoUrl)?),
+        _ => None,
+    };
+    let delivery = Delivery {
+        body: event.body,
+        at: time.unwrap_or(0),
+        id: provider.id_header().and_then(|name| event.header(name)),
+        url: form.map(|form| form.url),
+        parameters: form.map_or(&[], |form| form.parameters),
+    };
+    let holds = match key {
+        Key::Shared(secret) => verified(provider, secret, &delivery, signature)?,
+        Key::Public(written) => verified_with_public_key(
+            provider,
+            &public_key_read(provider, written)?,
+            &delivery,
+            signature,
+        )?,
+    };
+    if !holds {
+        return Ok(Verdict::NotTheProviders(Refusal::Forged));
+    }
+    if let Some(tolerance) = provider.tolerance() {
+        // A provider with a tolerance signs the time, and the time is there.
+        let signed_at = time.unwrap_or(now);
+        if now.abs_diff(signed_at) > tolerance.as_secs() {
+            return Ok(Verdict::NotTheProviders(Refusal::Stale));
+        }
+    }
+    Ok(Verdict::TheProviders)
+}
+
+/// Whether `held` is what `provider`'s events are checked with: of the kind
+/// the provider signs with, and one that can be read. `None` when it is, and
+/// else what [`received`] returns for it: this is the check `received` makes
+/// of the key before any request is read, for a receiver that is to say of
+/// its key before the first event comes.
+pub fn key_problem(provider: Provider, held: Key<'_>) -> Option<Unsigned> {
+    match held {
+        Key::Shared(_) if !provider.scheme().with_shared_secret() => Some(Unsigned::KeyPair),
+        Key::Shared(secret) => key(provider, secret).map(|_| ()).err(),
+        Key::Public(written) => public_key_read(provider, written).map(|_| ()).err(),
+    }
 }
 
 #[cfg(test)]
@@ -1329,6 +1568,415 @@ mod tests {
             Provider::Twilio,
         ] {
             assert_eq!(provider.tolerance(), None, "{provider:?}");
+        }
+    }
+
+    /// Another Ed25519 seed, RFC 8032's first of its tests in section 7.1,
+    /// for a forger.
+    const OTHER_SEED: &str = "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60";
+
+    /// The key pair of a provider that signs with one, for the tests.
+    fn pair_of(provider: Provider) -> KeyPair {
+        match provider {
+            Provider::Discord => discord(),
+            Provider::Sendgrid => sendgrid(),
+            _ => unreachable!("{provider:?} shares a secret"),
+        }
+    }
+
+    /// What the application holds to check the provider's events with.
+    fn the_key(provider: Provider) -> Key<'static> {
+        if provider.scheme().with_shared_secret() {
+            Key::Shared(secret_of(provider))
+        } else {
+            Key::Public(match provider {
+                Provider::Discord => PUBLIC,
+                Provider::Sendgrid => X509,
+                _ => unreachable!("{provider:?} shares a secret"),
+            })
+        }
+    }
+
+    /// The form Twilio sends for the delivery of the tests, as a request
+    /// that arrived holds it.
+    fn form() -> Form<'static> {
+        Form {
+            url: "https://example.test/webhooks/twilio",
+            parameters: &FORM,
+        }
+    }
+
+    /// The delivery of the tests as signed with `secret`, or with `key`, as
+    /// a request that arrived: the headers in any case the provider writes
+    /// them, the body, and Twilio's form.
+    fn arrival(provider: Provider, secret: &str, key: Option<&KeyPair>) -> Received<'static> {
+        let delivery = delivery();
+        let sent = match key {
+            Some(key) => headers_with_key_pair(provider, key, &delivery).unwrap(),
+            None => headers(provider, secret, &delivery).unwrap(),
+        };
+        let mut headers: Vec<(String, String)> =
+            sent.into_iter().map(|(name, value)| (name.to_string(), value)).collect();
+        // As a request carries them, the names in any case: here as the
+        // provider writes them, which is not always lower case.
+        headers[0].0 = headers[0].0.to_uppercase();
+        let headers = Box::leak(headers.into_boxed_slice());
+        let form = (provider == Provider::Twilio).then_some(form());
+        Received {
+            headers,
+            body: BODY,
+            form,
+        }
+    }
+
+    /// What the provider sends for the delivery of the tests.
+    fn arrival_of(provider: Provider) -> Received<'static> {
+        let key = (!provider.scheme().with_shared_secret()).then(|| pair_of(provider));
+        arrival(provider, secret_of(provider), key.as_ref())
+    }
+
+    #[test]
+    fn a_public_key_verifies_what_the_key_pair_signed() {
+        let delivery = delivery();
+        for provider in [Provider::Discord, Provider::Sendgrid] {
+            let key = pair_of(provider);
+            let sent = headers_with_key_pair(provider, &key, &delivery).unwrap();
+            let signature = &sent[provider.header()];
+            assert!(verified_with_key_pair(provider, &key, &delivery, signature).unwrap());
+            let public = public_key(&key).unwrap();
+            assert!(verified_with_public_key(provider, &public, &delivery, signature).unwrap());
+            assert_eq!(
+                verified_with_public_key(provider, &public, &delivery, "not a signature"),
+                Ok(false)
+            );
+        }
+    }
+
+    #[test]
+    fn an_event_the_provider_signed_is_the_provider_s() {
+        for provider in Provider::ALL {
+            let event = arrival_of(provider);
+            assert_eq!(
+                received(provider, the_key(provider), &event, AT),
+                Ok(Verdict::TheProviders),
+                "{provider:?}"
+            );
+            // An hour later, where the provider says how late is too late.
+            let later = AT + 60 * 60;
+            let expected = provider
+                .tolerance()
+                .map_or(Verdict::TheProviders, |_| Verdict::NotTheProviders(Refusal::Stale));
+            assert_eq!(
+                received(provider, the_key(provider), &event, later),
+                Ok(expected),
+                "{provider:?}"
+            );
+        }
+        // Three say how old is too old.
+        let strict: Vec<_> = Provider::ALL
+            .into_iter()
+            .filter(|provider| provider.tolerance().is_some())
+            .collect();
+        assert_eq!(strict, [Provider::Paddle, Provider::Slack, Provider::Stripe]);
+    }
+
+    #[test]
+    fn an_event_with_no_signature_is_unsigned() {
+        for provider in Provider::ALL {
+            let event = arrival_of(provider);
+            let headers: Vec<(String, String)> = event
+                .headers
+                .iter()
+                .filter(|(name, _)| !name.eq_ignore_ascii_case(provider.header()))
+                .cloned()
+                .collect();
+            let event = Received {
+                headers: &headers,
+                ..event
+            };
+            assert_eq!(
+                received(provider, the_key(provider), &event, AT),
+                Ok(Verdict::NotTheProviders(Refusal::Unsigned)),
+                "{provider:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_event_signed_by_another_is_forged() {
+        for provider in Provider::ALL {
+            let signed = arrival_of(provider);
+            let forged = if provider.scheme().with_shared_secret() {
+                arrival(provider, other_secret(provider), None)
+            } else {
+                let other = match provider {
+                    Provider::Discord => key_pair(provider, OTHER_SEED),
+                    Provider::Sendgrid => key_pair(provider, OTHER_PKCS8),
+                    _ => unreachable!(),
+                }
+                .unwrap();
+                arrival(provider, SECRET, Some(&other))
+            };
+            let ask = |headers: &[(String, String)]| {
+                received(
+                    provider,
+                    the_key(provider),
+                    &Received {
+                        headers,
+                        body: signed.body,
+                        form: signed.form,
+                    },
+                    AT,
+                )
+            };
+            assert_eq!(ask(signed.headers), Ok(Verdict::TheProviders), "{provider:?}");
+            let mut headers: Vec<(String, String)> = signed.headers.to_vec();
+            let at = headers
+                .iter()
+                .position(|(name, _)| name.eq_ignore_ascii_case(provider.header()))
+                .expect("the signature header");
+            let theirs = forged
+                .headers
+                .iter()
+                .find(|(name, _)| name.eq_ignore_ascii_case(provider.header()))
+                .expect("the forged signature")
+                .1
+                .clone();
+            headers[at].1 = theirs;
+            assert_eq!(
+                ask(&headers),
+                Ok(Verdict::NotTheProviders(Refusal::Forged)),
+                "{provider:?}: signed by another"
+            );
+            // Nothing that can be read as the provider's signature.
+            headers[at].1 = "not a signature".to_string();
+            assert_eq!(
+                ask(&headers),
+                Ok(Verdict::NotTheProviders(Refusal::Forged)),
+                "{provider:?}: nothing that can be read"
+            );
+            // The body changed on the way.
+            let changed = Received {
+                body: b"{\"type\":\"ping\",\"at\":\"2026-11-27T16:01:00Z\"}",
+                ..signed
+            };
+            if provider == Provider::Twilio {
+                // Twilio signs the URL and the form, and the body is not among them.
+                assert_eq!(
+                    received(provider, the_key(provider), &changed, AT),
+                    Ok(Verdict::TheProviders)
+                );
+            } else {
+                assert_eq!(
+                    received(provider, the_key(provider), &changed, AT),
+                    Ok(Verdict::NotTheProviders(Refusal::Forged)),
+                    "{provider:?}: the body changed"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn an_old_event_is_stale_where_the_provider_says_how_old() {
+        for provider in Provider::ALL {
+            let Some(tolerance) = provider.tolerance() else {
+                continue;
+            };
+            let event = arrival_of(provider);
+            let key = the_key(provider);
+            let at = |now: u64| received(provider, key, &event, now);
+            assert_eq!(
+                at(AT + tolerance.as_secs()),
+                Ok(Verdict::TheProviders),
+                "{provider:?}: as late as it allows"
+            );
+            assert_eq!(
+                at(AT - tolerance.as_secs()),
+                Ok(Verdict::TheProviders),
+                "{provider:?}: a clock a little behind"
+            );
+            assert_eq!(
+                at(AT + tolerance.as_secs() + 1),
+                Ok(Verdict::NotTheProviders(Refusal::Stale)),
+                "{provider:?}: later than it allows"
+            );
+            assert_eq!(
+                at(AT.saturating_sub(tolerance.as_secs() + 1)),
+                Ok(Verdict::NotTheProviders(Refusal::Stale)),
+                "{provider:?}: signed for a time yet to come"
+            );
+        }
+    }
+
+    #[test]
+    fn an_event_without_what_its_signature_covers_is_unsigned() {
+        for provider in Provider::ALL {
+            let covered: Vec<&str> =
+                provider.time_header().into_iter().chain(provider.id_header()).collect();
+            for name in covered {
+                let event = arrival_of(provider);
+                let headers: Vec<(String, String)> = event
+                    .headers
+                    .iter()
+                    .filter(|(held, _)| !held.eq_ignore_ascii_case(name))
+                    .cloned()
+                    .collect();
+                let event = Received {
+                    headers: &headers,
+                    ..event
+                };
+                assert_eq!(
+                    received(provider, the_key(provider), &event, AT),
+                    Ok(Verdict::NotTheProviders(Refusal::Unsigned)),
+                    "{provider:?} without {name}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_time_that_is_not_a_number_is_forged() {
+        for provider in [Provider::Stripe, Provider::Paddle] {
+            let event = arrival_of(provider);
+            let mut headers: Vec<(String, String)> = event.headers.to_vec();
+            let at = headers
+                .iter()
+                .position(|(name, _)| name.eq_ignore_ascii_case(provider.header()))
+                .expect("the signature header");
+            // The time is in the signature header for these two.
+            assert!(
+                headers[at].1.contains(&AT.to_string()),
+                "{provider:?}: the time is in the signature header"
+            );
+            let broken = headers[at].1.replace(&AT.to_string(), "not-a-time");
+            headers[at].1 = broken;
+            let event = Received {
+                headers: &headers,
+                ..event
+            };
+            // Every header is there, and the signature is nothing the provider could have sent.
+            assert_eq!(
+                received(provider, the_key(provider), &event, AT),
+                Ok(Verdict::NotTheProviders(Refusal::Forged)),
+                "{provider:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_key_must_be_of_the_provider_s_kind() {
+        let stripe = arrival_of(Provider::Stripe);
+        let svix = arrival_of(Provider::Svix);
+        let from_discord = arrival_of(Provider::Discord);
+        let from_sendgrid = arrival_of(Provider::Sendgrid);
+        // A public key where the provider shares a secret.
+        assert_eq!(
+            received(Provider::Stripe, Key::Public(PUBLIC), &stripe, AT),
+            Err(Unsigned::SharedSecret)
+        );
+        // A secret where the provider signs with a key of its own.
+        assert_eq!(
+            received(Provider::Discord, Key::Shared(SECRET), &from_discord, AT),
+            Err(Unsigned::KeyPair)
+        );
+        // A secret that is not as the provider gives one.
+        assert_eq!(
+            received(Provider::Svix, Key::Shared("whsec_not base64!"), &svix, AT),
+            Err(Unsigned::SecretNotBase64)
+        );
+        // A public key that is not one.
+        for (provider, event) in [
+            (Provider::Discord, &from_discord),
+            (Provider::Sendgrid, &from_sendgrid),
+        ] {
+            assert_eq!(
+                received(provider, Key::Public("not a key"), event, AT),
+                Err(Unsigned::SecretNotAKey),
+                "{provider:?}"
+            );
+        }
+        // SendGrid's public key between the lines of its armour is the same key.
+        let pem = format!("-----BEGIN PUBLIC KEY-----\n{X509}\n-----END PUBLIC KEY-----\n");
+        assert_eq!(
+            received(Provider::Sendgrid, Key::Public(&pem), &from_sendgrid, AT),
+            Ok(Verdict::TheProviders)
+        );
+        // The key the tests hold for Discord is the one RFC 8032 names for the seed.
+        assert_eq!(public_key_written(&discord()).unwrap(), PUBLIC);
+    }
+
+    #[test]
+    fn twilio_is_checked_against_the_url_and_the_form() {
+        let event = arrival_of(Provider::Twilio);
+        let without = Received {
+            form: None,
+            ..event
+        };
+        assert_eq!(
+            received(Provider::Twilio, Key::Shared(SECRET), &without, AT),
+            Err(Unsigned::NoUrl)
+        );
+        let elsewhere = Form {
+            url: "https://evil.test/webhooks/twilio",
+            parameters: &FORM,
+        };
+        let event = Received {
+            form: Some(elsewhere),
+            ..event
+        };
+        assert_eq!(
+            received(Provider::Twilio, Key::Shared(SECRET), &event, AT),
+            Ok(Verdict::NotTheProviders(Refusal::Forged))
+        );
+        let retyped: [(&str, &str); 3] = [
+            ("To", "+15551234567"),
+            ("From", "+15557654321"),
+            ("Body", "Bye"),
+        ];
+        let event = Received {
+            form: Some(Form {
+                url: "https://example.test/webhooks/twilio",
+                parameters: &retyped,
+            }),
+            ..event
+        };
+        assert_eq!(
+            received(Provider::Twilio, Key::Shared(SECRET), &event, AT),
+            Ok(Verdict::NotTheProviders(Refusal::Forged))
+        );
+    }
+
+    #[test]
+    fn a_key_is_judged_before_any_event_is_read() {
+        for provider in Provider::ALL {
+            assert_eq!(key_problem(provider, the_key(provider)), None, "{provider:?}");
+            // The other kind of key, for the same provider.
+            let other = if provider.scheme().with_shared_secret() {
+                Key::Public(PUBLIC)
+            } else {
+                Key::Shared(SECRET)
+            };
+            assert_eq!(
+                key_problem(provider, other),
+                Some(if provider.scheme().with_shared_secret() {
+                    Unsigned::SharedSecret
+                } else {
+                    Unsigned::KeyPair
+                }),
+                "{provider:?}"
+            );
+        }
+        // A secret that is not as the provider gives one, and a public key that is not one.
+        assert_eq!(
+            key_problem(Provider::Svix, Key::Shared("whsec_not base64!")),
+            Some(Unsigned::SecretNotBase64)
+        );
+        for provider in [Provider::Discord, Provider::Sendgrid] {
+            assert_eq!(
+                key_problem(provider, Key::Public("not a key")),
+                Some(Unsigned::SecretNotAKey),
+                "{provider:?}"
+            );
         }
     }
 }

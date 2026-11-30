@@ -25,6 +25,10 @@
 //! of its marks. A `then` is the answer ([`Then`]), whose body may name the
 //! request as an example may, with `{{request.body.role}}`, and whose headers
 //! may too.
+//!
+//! A `when` may ask as well what the mock remembers between requests, the
+//! state a spec declares at its root with `x-mockforge-state`
+//! ([`crate::state`]), and a `then` may make it remember.
 
 use std::collections::BTreeMap;
 
@@ -122,8 +126,8 @@ impl PartialEq<&str> for Holds {
 }
 
 /// What a request must be like for an answer to be the one given. Each field
-/// names something the request holds; a request meets the `when` when it
-/// holds all of them.
+/// names something the request holds, or the state does; a request meets the
+/// `when` when it holds all of them.
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct When {
@@ -149,10 +153,16 @@ pub struct When {
     /// be several, any of them.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub body: BTreeMap<String, Holds>,
+    /// Values of the state whose text is one of these, or one of several
+    /// where a list is written. A name the state does not hold holds nothing:
+    /// [`crate::state`].
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub state: BTreeMap<String, Holds>,
 }
 
 impl When {
-    /// Whether the request is one this `when` names.
+    /// Whether the request is one this `when` names, by what it holds.
+    /// What the `when` asks of the state is not judged here.
     pub fn matches(&self, request: &Request<'_>) -> bool {
         self.query
             .iter()
@@ -171,6 +181,19 @@ impl When {
                 .as_deref()
                 .is_none_or(|text| contains(request.body, text.as_bytes()))
             && self.body.iter().all(|(field, holds)| body_holds(request.body, field, holds))
+    }
+
+    /// Whether the request is one this `when` names and the state holds
+    /// what it names of it: each value of the state, as text ([`as_text`]),
+    /// is one of the texts.
+    pub fn matches_in(&self, request: &Request<'_>, state: &BTreeMap<String, Value>) -> bool {
+        self.matches(request)
+            && self.state.iter().all(|(name, holds)| {
+                state.get(name).is_some_and(|value| {
+                    let text = as_text(value);
+                    holds.texts().iter().any(|held| held == &text)
+                })
+            })
     }
 
     /// The request this `when` names, as a report writes it: `` `status`
@@ -193,23 +216,25 @@ impl When {
         for (field, holds) in &self.body {
             named.push(format!("`{field}` holding {}", holds.label()));
         }
+        for (name, holds) in &self.state {
+            named.push(format!("the state `{name}` being {}", holds.label()));
+        }
         named.join(", ")
     }
 
-    /// What keeps this `when` from naming one kind of request. `None` when it
-    /// is well made. The reason completes "an answer …".
-    pub fn problem(&self) -> Option<String> {
-        if self.query.is_empty()
+    /// Whether nothing is asked of the request: every request meets the
+    /// `when` as far as the request goes.
+    pub fn names_nothing(&self) -> bool {
+        self.query.is_empty()
             && self.query_contains.is_empty()
             && self.headers.is_empty()
             && self.body_contains.is_none()
             && self.body.is_empty()
-        {
-            return Some(
-                "its `when` names nothing, so its answer would be given to every request"
-                    .to_string(),
-            );
-        }
+    }
+
+    /// What keeps this `when` from being well made. `None` when it is. The
+    /// reason completes "an answer …".
+    pub fn problem(&self) -> Option<String> {
         let empty =
             |what: &str, name: &str| Some(format!("its `when` gives `{name}` an empty {what}"));
         for (name, value) in &self.query {
@@ -233,6 +258,11 @@ impl When {
         for (field, holds) in &self.body {
             if field.is_empty() || holds.says_nothing() {
                 return empty("text", field);
+            }
+        }
+        for (name, holds) in &self.state {
+            if name.is_empty() || holds.says_nothing() {
+                return empty("text", name);
             }
         }
         None
@@ -314,6 +344,11 @@ pub struct Then {
     /// expanded as they are in the body.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub headers: BTreeMap<String, String>,
+    /// What the answer makes the state remember, each name to its value.
+    /// A string may name the request as the body may, and says what it
+    /// carried; anything else is kept as it is written ([`crate::state`]).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub remember: BTreeMap<String, Value>,
 }
 
 impl Then {
@@ -336,9 +371,15 @@ impl Then {
                 return Some(format!("the value of its header `{name}` cannot be sent"));
             }
         }
+        if self.remember.keys().any(String::is_empty) {
+            return Some("its `remember` gives an empty name".to_string());
+        }
         None
     }
 }
+
+/// A state that holds nothing, for a request judged by what it holds.
+const NO_STATE: BTreeMap<String, Value> = BTreeMap::new();
 
 /// One answer, and the request it is given to.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
@@ -369,12 +410,32 @@ impl Answer {
     /// What keeps this answer from being given, or its `when` from naming
     /// requests. `None` when it is well made.
     pub fn problem(&self) -> Option<String> {
+        // An answer given to every request is what the operation's example is
+        // for, unless it makes the state remember.
+        if self.when.names_nothing() && self.when.state.is_empty() && self.then.remember.is_empty()
+        {
+            return Some(
+                "its `when` names nothing, so its answer would be given to every request"
+                    .to_string(),
+            );
+        }
         self.when.problem().or_else(|| self.then.problem())
     }
 
-    /// The first of the answers whose `when` the request meets.
+    /// The first of the answers whose `when` the request meets by what it
+    /// holds: what the `when` asks of the state is not judged here.
     pub fn first<'a>(answers: &'a [Answer], request: &Request<'_>) -> Option<&'a Answer> {
-        answers.iter().find(|answer| answer.when.matches(request))
+        Self::first_in(answers, request, &NO_STATE)
+    }
+
+    /// The first of the answers whose `when` the request meets and the
+    /// state holds.
+    pub fn first_in<'a>(
+        answers: &'a [Answer],
+        request: &Request<'_>,
+        state: &BTreeMap<String, Value>,
+    ) -> Option<&'a Answer> {
+        answers.iter().find(|answer| answer.when.matches_in(request, state))
     }
 
     /// The answer, with the body it is to be given with, as a response: the
@@ -809,6 +870,122 @@ mod tests {
         let other = request("q=shoes", &[], b"");
         assert!(Answer::first(&answers, &other.asked()).is_none());
         assert!(Answer::first(&[], &injected.asked()).is_none());
+    }
+
+    #[test]
+    fn a_when_asks_the_state_by_what_it_holds_and_the_request_alone_does_not_meet_it() {
+        let when: When = serde_json::from_value(json!({
+            "state": {"open": "true", "tier": ["pro", "business"]}
+        }))
+        .unwrap();
+        let empty = request("", &[], b"");
+        let any = empty.asked();
+        let held = |open: Value, tier: &str| {
+            BTreeMap::from([
+                ("open".to_string(), open),
+                ("tier".to_string(), Value::String(tier.to_string())),
+            ])
+        };
+        // Each value of the state, as text, is one of the texts.
+        assert!(when.matches_in(&any, &held(json!(true), "pro")));
+        assert!(when.matches_in(&any, &held(json!("true"), "business")));
+        assert_eq!(as_text(&json!(false)), "false");
+        assert!(!when.matches_in(&any, &held(json!(false), "pro")));
+        // A text whole, not part of one; and a name the state does not hold.
+        assert!(!when.matches_in(&any, &held(json!(true), "prod")));
+        let mut partial = held(json!(true), "pro");
+        partial.remove("tier");
+        assert!(!when.matches_in(&any, &partial));
+        assert!(!when.matches_in(&any, &BTreeMap::new()));
+        // Judged by the request alone, nothing is asked of it; it is the
+        // state that keeps the answer from being given.
+        assert!(when.matches(&any));
+        assert_eq!(
+            when.label(),
+            "the state `open` being `true`, the state `tier` being one of `pro`, `business`"
+        );
+
+        // With the request asked too, both are asked.
+        let both: When =
+            serde_json::from_value(json!({"query": {"a": "1"}, "state": {"open": "true"}}))
+                .unwrap();
+        let a = request("a=1", &[], b"");
+        assert!(both.matches_in(&a.asked(), &held(json!(true), "pro")));
+        assert!(!both.matches_in(&a.asked(), &held(json!(false), "pro")));
+        assert!(!both.matches_in(&request("a=2", &[], b"").asked(), &held(json!(true), "pro")));
+    }
+
+    #[test]
+    fn the_first_answer_whose_request_and_state_are_met_is_the_one_given() {
+        let answers = answers(json!([
+            {"when": {"state": {"open": "true"}}, "then": {"status": 200, "body": {"open": true}}},
+            {"when": {"state": {"open": "false"}}, "then": {"status": 200, "body": {"open": false}}}
+        ]));
+        let empty = request("", &[], b"");
+        let any = empty.asked();
+        let open = BTreeMap::from([("open".to_string(), json!(true))]);
+        let shut = BTreeMap::from([("open".to_string(), json!(false))]);
+        let given = Answer::first_in(&answers, &any, &open).unwrap();
+        assert_eq!(given.then.body(), json!({"open": true}));
+        let given = Answer::first_in(&answers, &any, &shut).unwrap();
+        assert_eq!(given.then.body(), json!({"open": false}));
+        // No state held, or a name it does not hold: no answer.
+        assert!(Answer::first_in(&answers, &any, &BTreeMap::new()).is_none());
+        let elsewhere = BTreeMap::from([("other".to_string(), json!(true))]);
+        assert!(Answer::first_in(&answers, &any, &elsewhere).is_none());
+        // Judged by the request alone: an answer that asks the state is not
+        // given by a request alone.
+        assert!(Answer::first(&answers, &any).is_none());
+    }
+
+    #[test]
+    fn an_answer_that_asks_the_state_for_nothing_or_remembers_under_no_name_is_said() {
+        let nothing: Answer =
+            serde_json::from_value(json!({"when": {"state": {"open": ""}}, "then": {}})).unwrap();
+        assert_eq!(nothing.problem().as_deref(), Some("its `when` gives `open` an empty text"));
+        let blank: Answer =
+            serde_json::from_value(json!({"when": {"state": {"": "true"}}, "then": {}})).unwrap();
+        assert_eq!(blank.problem().as_deref(), Some("its `when` gives `` an empty text"));
+        let nameless: Answer = serde_json::from_value(json!({
+            "when": {"query": {"a": "1"}},
+            "then": {"remember": {"": true}}
+        }))
+        .unwrap();
+        assert_eq!(nameless.problem().as_deref(), Some("its `remember` gives an empty name"));
+        // Asking the state alone names a request: the answer is given once the
+        // state holds it, and to no other.
+        let asked: Answer =
+            serde_json::from_value(json!({"when": {"state": {"open": "true"}}, "then": {}}))
+                .unwrap();
+        assert_eq!(asked.problem(), None);
+        assert_eq!(
+            serde_json::to_value(&asked).unwrap(),
+            json!({"when": {"state": {"open": "true"}}, "then": {"status": 200}})
+        );
+        // A `when` that asks nothing of the request gives the answer to every
+        // request of the operation, as its example does: that is worth writing
+        // when the answer makes the state remember, and not otherwise.
+        let every: Answer = serde_json::from_value(json!({
+            "when": {},
+            "then": {"status": 200, "body": {"saved": true}, "remember": {"open": false}}
+        }))
+        .unwrap();
+        assert_eq!(every.problem(), None);
+        assert!(every.when.names_nothing());
+        assert_eq!(every.when.label(), "");
+        let remembers: Answer = serde_json::from_value(json!({
+            "when": {},
+            "then": {"remember": {"open": "{{request.body.open}}", "last": 7}}
+        }))
+        .unwrap();
+        assert_eq!(remembers.problem(), None);
+        assert_eq!(
+            remembers.then.remember,
+            BTreeMap::from([
+                ("open".to_string(), json!("{{request.body.open}}")),
+                ("last".to_string(), json!(7))
+            ])
+        );
     }
 
     #[test]

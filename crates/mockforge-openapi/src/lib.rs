@@ -23,6 +23,9 @@
 //! - [`answers`] — answers by request ([`Answer`], [`When`], [`Then`]): what
 //!   an operation's `x-mockforge-answers` extension holds, and how a request
 //!   is told to be one an answer is given to.
+//! - [`state`] — the state a spec's mock remembers between requests
+//!   (`x-mockforge-state`): what an answer makes it remember, asks of it,
+//!   and says with it.
 //! - [`spec_parser`] — unified [`OpenApiValidator`] / [`GraphQLValidator`] +
 //!   [`SpecFormat`] detector covering OpenAPI 2.0/3.0/3.1 and GraphQL.
 //! - [`validation`] — request/response validation helpers against an
@@ -44,6 +47,7 @@ pub mod schema;
 pub mod schema_ref_resolver;
 pub mod spec;
 pub mod spec_parser;
+pub mod state;
 pub mod swagger_convert;
 pub mod validation;
 

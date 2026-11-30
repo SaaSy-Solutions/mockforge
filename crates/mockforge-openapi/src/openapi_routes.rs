@@ -662,7 +662,7 @@ impl OpenApiRouteRegistry {
                 if !route_clone.answers.is_empty() {
                     let request =
                         RequestOwned::of(raw_query.as_deref().unwrap_or(""), &headers, &body);
-                    if let Some(answer) = route_clone.answer_for(&request) {
+                    if let Some(answer) = route_clone.answer_for(&request, &path_params) {
                         let mut answered = route_clone.answer_body(
                             answer,
                             &path_params,
@@ -1956,7 +1956,7 @@ impl OpenApiRouteRegistry {
                             .collect();
                         let request =
                             RequestOwned::with_query(pairs.clone(), &headers, &body_bytes);
-                        if let Some(answer) = route.answer_for(&request) {
+                        if let Some(answer) = route.answer_for(&request, &path_params) {
                             let answered = route.answer_body(
                                 answer,
                                 &path_params,
@@ -2172,7 +2172,7 @@ impl OpenApiRouteRegistry {
                             .collect();
                         let request =
                             RequestOwned::with_query(pairs.clone(), &headers, &body_bytes);
-                        if let Some(answer) = route.answer_for(&request) {
+                        if let Some(answer) = route.answer_for(&request, &path_params) {
                             let mut answered = route.answer_body(
                                 answer,
                                 &path_params,

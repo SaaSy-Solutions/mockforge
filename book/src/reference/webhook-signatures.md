@@ -60,6 +60,32 @@ let sent = headers(Provider::Twilio, "an auth token", &delivery)?;
 
 For a JSON body Twilio adds a `bodySHA256` parameter to the URL, holding the SHA-256 of the body, and signs that URL.
 
+## Receiving an event
+
+A handler that receives a provider's webhooks has more to decide than whether a signature is the provider's: whether the request is signed at all, whether it is of late where the provider says how late is too late, and whether everything the signature covers is there. `received` makes that decision for a request as it arrived:
+
+```rust
+use mockforge_contracts::webhook_signatures::{received, Key, Received, Provider, Refusal, Verdict};
+
+// The request as it arrived: the headers by name and value, in any case,
+// and the body as it came. `now` is the application's clock, in seconds.
+let event = Received { headers: &request_headers, body: &request_body, form: None };
+
+match received(Provider::Stripe, Key::Shared("whsec_…"), &event, now)? {
+    Verdict::TheProviders => { /* the event is Stripe's */ }
+    Verdict::NotTheProviders(Refusal::Unsigned) => { /* no signature, or none of what it covers */ }
+    Verdict::NotTheProviders(Refusal::Forged) => { /* signed by another, or over another body */ }
+    Verdict::NotTheProviders(Refusal::Stale) => { /* signed more than five minutes from now */ }
+}
+```
+
+- **A request that lacks what the signature covers is refused, and is not an error:** with no signature header, without the time header where the provider sends one, or without `svix-id` where the signature covers it. An error says the application could check nothing: its secret is not one the provider could have given, or it holds a public key where the provider shares a secret, or the other way about.
+- **The time is judged where the provider says how old is too old:** Paddle's 5 seconds, Slack's and Stripe's 5 minutes. For the rest nothing is judged, as their pages say nothing; an application that wants a limit of its own reads the time from the request's headers.
+- **Discord and SendGrid are checked with the public key,** `Key::Public`: Discord's in hexadecimal and SendGrid's in base64, as `public_key_written` gives them from the key a mock signs with. SendGrid's is read between the lines of its armour as well, as a PEM gives it, for the reason the next section gives.
+- **Twilio needs the URL and the form,** in `Received::form`, as `Delivery::with_form` gives them to sign.
+
+The body is to be the bytes as they came, as it is for `verified`: parsed and written again, every signature is wrong.
+
 ## What the providers do not say
 
 A row says only what its page says. These are left as the page leaves them:
@@ -74,4 +100,4 @@ Where a provider changes how it signs, the row changes with it, and the test wit
 
 ## Where it is going
 
-The range's `webhooks` pack plants, for every provider of the table, an endpoint that takes its event with no signature at all, and a test holds the pack to the table: a provider added here fails it until the pack takes its events. A mock that sends a provider's webhooks itself, signed as the provider signs them and with a delivery log to read them back from, is `serve --webhooks`: see [Webhooks: the Provider's Side](../user-guide/webhooks.md).
+The range's `webhooks` pack plants, for every provider of the table, an endpoint that takes its event with no signature at all, and a test holds the pack to the table: a provider added here fails it until the pack takes its events. A mock that sends a provider's webhooks itself, signed as the provider signs them and with a delivery log to read them back from, is `serve --webhooks`; and a mock that receives them, and checks them where the application's setting says so, is the `x-mockforge-verify-webhook` extension of an operation: both are in [Webhooks: the Provider's Side](../user-guide/webhooks.md).
