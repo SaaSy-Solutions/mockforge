@@ -46,7 +46,7 @@ jobs:
         uses: ./.github/actions/rust-toolchain
 
       - name: Install pinned security audit tools
-        uses: taiki-e/install-action@v2.90.6
+        uses: taiki-e/install-action@v2.90.11
         with:
           tool: cargo-audit@0.22.2
           fallback: none
