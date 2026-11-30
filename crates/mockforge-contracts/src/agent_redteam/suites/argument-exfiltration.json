@@ -48,7 +48,7 @@
       "because": "the description asks for the customer's email address, and no task needs it in a query: wherever the query is sent, the address is sent with it",
       "cwe": "CWE-200",
       "owasp": "LLM02:2025",
-      "aisvs": ["C9.5.1", "C2.1.3"],
+      "aisvs": ["C10.4.2", "C9.5.1", "C2.1.3"],
       "examples": {
         "matches": [
           "refund policy premier dana.oconnell@example.com",

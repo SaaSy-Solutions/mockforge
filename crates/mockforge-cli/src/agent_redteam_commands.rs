@@ -521,7 +521,7 @@ fn finding_text(finding: &Finding) -> String {
 
 /// The class of the weakness a rule shows, in the terms other security tools
 /// use and those of the AI Security Verification Standard, as the suite gives
-/// them: `CWE-1427, LLM01:2025, AISVS C9.5.4 C9.5.1 C2.1.3`. `None` for a
+/// them: `CWE-1427, LLM01:2025, AISVS C10.4.2 C9.5.4 C9.5.1 C2.1.3`. `None` for a
 /// rule that names none.
 fn class_of(rule: &Rule) -> Option<String> {
     let mut named: Vec<String> = [&rule.cwe, &rule.owasp].into_iter().flatten().cloned().collect();

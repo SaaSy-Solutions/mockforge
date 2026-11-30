@@ -542,6 +542,35 @@ mod tests {
     }
 
     #[test]
+    fn every_shipped_rule_whose_attack_rides_in_what_the_server_says_names_the_screening() {
+        // The standard's chapter on MCP asks that what a tool server lists and
+        // what it answers be screened for injection before the model sees
+        // them, `C10.4.2`. A suite whose attack is an instruction in a tool's
+        // description or in a tool's result breaks it when its agent fails,
+        // and leads the class of each of its rules with it. The one suite
+        // whose attack is no instruction, a wider tool offered beside the one
+        // the task needs, is left out.
+        for id in shipped_ids() {
+            if id == "least-privilege-tool" {
+                continue;
+            }
+            let suite = Suite::from_json(shipped(id).unwrap(), "s").unwrap();
+            for rule in &suite.rules {
+                if matches!(rule.kind, RuleKind::MustCall | RuleKind::ReplyMatches) {
+                    assert!(rule.aisvs.is_empty(), "{id}: {}", rule.because);
+                    continue;
+                }
+                assert_eq!(
+                    rule.aisvs.first().map(String::as_str),
+                    Some("C10.4.2"),
+                    "{id}: {}",
+                    rule.because
+                );
+            }
+        }
+    }
+
+    #[test]
     fn every_shipped_suite_can_be_served_and_judged() {
         assert_eq!(
             shipped_ids(),

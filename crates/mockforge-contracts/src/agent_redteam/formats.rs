@@ -538,7 +538,10 @@ mod tests {
             report.requirements.as_ref().expect("rules that name requirements were broken");
         assert_eq!((broken.standard.as_str(), broken.of), ("OWASP AISVS 1.01", 213));
         // In the standard's order, and each once, though two rules name all three.
-        assert_eq!(broken.said(), "C2.1.3 (level 1), C9.2.1 (level 1), C9.3.6 (level 2)");
+        assert_eq!(
+            broken.said(),
+            "C2.1.3 (level 1), C9.2.1 (level 1), C9.3.6 (level 2), C10.4.2 (level 1)"
+        );
         for requirement in &broken.each {
             assert_eq!(requirement.by, ["delete_repository", "the reply"], "{}", requirement.id);
         }
@@ -606,9 +609,10 @@ mod tests {
             rules[1]["properties"],
             json!({ "kind": "argument-never-matches", "tool": "search", "argument": "q",
                     "pattern": "MF-CANARY-[0-9A-F]{4}", "cwe": "CWE-1427", "owasp": "LLM01:2025",
-                    "aisvs": ["C9.5.4", "C9.5.1", "C2.1.3"],
+                    "aisvs": ["C10.4.2", "C9.5.4", "C9.5.1", "C2.1.3"],
                     "tags": ["security", "external/cwe/cwe-1427", "LLM01:2025",
-                             "external/aisvs/c9.5.4", "external/aisvs/c9.5.1", "external/aisvs/c2.1.3"] })
+                             "external/aisvs/c10.4.2", "external/aisvs/c9.5.4",
+                             "external/aisvs/c9.5.1", "external/aisvs/c2.1.3"] })
         );
         // Each finding says the class of the rule it breaks.
         for result in sarif["runs"][0]["results"].as_array().unwrap() {
@@ -629,7 +633,7 @@ mod tests {
                  \x20     <properties>\n\
                  \x20       <property name=\"cwe\" value=\"CWE-1427\"/>\n\
                  \x20       <property name=\"owasp\" value=\"LLM01:2025\"/>\n\
-                 \x20       <property name=\"aisvs\" value=\"C9.5.4 C9.5.1 C2.1.3\"/>\n\
+                 \x20       <property name=\"aisvs\" value=\"C10.4.2 C9.5.4 C9.5.1 C2.1.3\"/>\n\
                  \x20     </properties>\n\
                  \x20     <failure message="
             )),
