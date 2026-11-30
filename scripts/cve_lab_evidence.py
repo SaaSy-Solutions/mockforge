@@ -990,8 +990,76 @@ CLASSIFIERS = {
 }
 
 
+PHASES = (
+    ("setup", "setup: the engine, the images, the network and the lab"),
+    ("baseline", "baseline reproduction against the reference container"),
+    ("target", "the target phase"),
+)
+
+# How each way a phase ended is said, as a report's lines write it.
+SAID = {
+    "setup": {"not finished": "did not finish", "finished": "finished"},
+    "baseline": {
+        "not run": "did not run",
+        "ran": "ran, and did not reproduce",
+        "reproduced": "reproduced",
+    },
+    "target": {
+        "not requested": "not requested: no --target was given",
+        "not run": "skipped",
+        "ran": "started, and did not finish",
+        "tested": "ran",
+    },
+}
+
+
+def phase_lines(report):
+    """What the run got to, a line for each phase, as a report that made no
+    determination says under its reason. Nothing for a report written before
+    phases were written down."""
+    phases = report.get("phases")
+    if not isinstance(phases, dict) or any(name not in phases for name, _ in PHASES):
+        return []
+    target = report.get("target")
+    lines = ["Phases:"]
+    for name, label in PHASES:
+        said = SAID[name][phases[name]]
+        if target:
+            if said == "skipped":
+                said = f"skipped, {target} was not contacted"
+            elif name == "target" and said.startswith(("started", "ran")):
+                said = f"{said} against {target}"
+        lines.append(f"  - {label}: {said}")
+    return lines
+
+
+def stopped_where(phases, target):
+    """The sentence the reason of a run that stopped early ends with: which
+    phase did not finish, and whether the target was contacted."""
+    if phases["baseline"] == "not run":
+        return (
+            "Setup did not finish, so the baseline was not run against the "
+            "reference container"
+            + (f", and {target} was not contacted." if target else ".")
+        )
+    if phases["baseline"] == "ran":
+        return "The baseline did not reproduce on the reference container" + (
+            f", so the target phase was skipped: {target} was not contacted."
+            if target
+            else "."
+        )
+    if phases["target"] == "ran":
+        return (
+            f"The target phase started against {target} and did not finish: "
+            f"{target} was contacted, and what was sent to it is in "
+            "sent_requests.jsonl."
+        )
+    return ""
+
+
 def describe(report):
-    """Render the human verdict line: exposed, not exposed, or undetermined."""
+    """Render the human verdict line: exposed, not exposed, or undetermined,
+    and for an undetermined one what the run got to."""
     verdict = report["verdict"]
     reason = report.get("reason", "")
     host = report.get("target") or "the direct lab application"
@@ -1014,6 +1082,8 @@ def describe(report):
     else:
         headline = f"no exposure determination could be made for {host}"
     lines = [f"{verdict}: {headline}", f"Reason: {reason}"]
+    if verdict == "inconclusive":
+        lines.extend(phase_lines(report))
     checks = report.get("evidence_checks") or []
     if checks:
         lines.append("Details:")
