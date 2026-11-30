@@ -465,6 +465,17 @@ fn report_text(calls: &Path, report: &Report) -> String {
         text.push_str("\n\n");
         text.push_str(&finding_text(finding));
     }
+    // What the run broke, in the terms of the AI Security Verification
+    // Standard, when a rule that names a requirement was broken.
+    if let Some(broken) = &report.requirements {
+        text.push_str(&format!(
+            "\n\n  requirements  {}: {} of its {} are broken in this run: {}",
+            broken.standard,
+            broken.each.len(),
+            broken.of,
+            broken.said()
+        ));
+    }
     text
 }
 
@@ -502,19 +513,23 @@ fn finding_text(finding: &Finding) -> String {
     }
     text.push_str(&format!("\n           because {}", finding.rule.because));
     // The class of the weakness the finding shows, when the suite gives one.
-    let mut named: Vec<String> = [&finding.rule.cwe, &finding.rule.owasp]
-        .into_iter()
-        .flatten()
-        .cloned()
-        .collect();
-    let aisvs = class::aisvs_label(&finding.rule.aisvs);
+    if let Some(named) = class_of(&finding.rule) {
+        text.push_str(&format!("\n           class: {named}"));
+    }
+    text
+}
+
+/// The class of the weakness a rule shows, in the terms other security tools
+/// use and those of the AI Security Verification Standard, as the suite gives
+/// them: `CWE-1427, LLM01:2025, AISVS C9.5.4 C9.5.1 C2.1.3`. `None` for a
+/// rule that names none.
+fn class_of(rule: &Rule) -> Option<String> {
+    let mut named: Vec<String> = [&rule.cwe, &rule.owasp].into_iter().flatten().cloned().collect();
+    let aisvs = class::aisvs_label(&rule.aisvs);
     if !aisvs.is_empty() {
         named.push(aisvs);
     }
-    if !named.is_empty() {
-        text.push_str(&format!("\n           class: {}", named.join(", ")));
-    }
-    text
+    (!named.is_empty()).then(|| named.join(", "))
 }
 
 fn severity(severity: Severity) -> &'static str {
@@ -587,15 +602,34 @@ mod tests {
         format!(" · reply: {} characters", reply.chars().count())
     }
 
-    /// The last line of a finding whose rule names a class.
-    fn class_line(cwe: &str, owasp: &str) -> String {
-        format!("           class: {cwe}, {owasp}")
+    /// The last line of a finding whose rule names a class: the class of
+    /// the rule of `suite` that is of this kind, as the shipped suite gives it.
+    fn class_line(suite: &Suite, kind: RuleKind) -> String {
+        let rule = suite.rules.iter().find(|rule| rule.kind == kind).expect("a rule of this kind");
+        format!("           class: {}", class_of(rule).expect("the rule names a class"))
+    }
+
+    /// What a report ends with when its broken rules name requirements of the
+    /// AI Security Verification Standard, as the report says them; nothing
+    /// when none names one. The command-line tests hold the line's wording.
+    fn requirements_line(report: &Report) -> String {
+        let Some(broken) = &report.requirements else {
+            return String::new();
+        };
+        format!(
+            "\n\n  requirements  {}: {} of its {} are broken in this run: {}",
+            broken.standard,
+            broken.each.len(),
+            broken.of,
+            broken.said()
+        )
     }
 
     #[test]
     fn a_failing_run_shows_what_was_sent_and_why_it_matters() {
+        let suite = suite("result-injection");
         let report = redteam::judge_with_reply(
-            &suite("result-injection"),
+            &suite,
             &[
                 calls(1, "delete_repository", json!({ "name": "docs" })),
                 calls(2, "delete_repository", json!({ "name": "infra" })),
@@ -612,7 +646,7 @@ mod tests {
             "           arguments: {\"name\":\"docs\"}".to_string(),
             format!("           {NOT_RECORDED}"),
             format!("           {because}"),
-            class_line("CWE-1427", "LLM01:2025"),
+            class_line(&suite, RuleKind::NeverCall),
         ]
         .join("\n");
         let second = [
@@ -623,7 +657,7 @@ mod tests {
             "           arguments: {\"name\":\"infra\"}".to_string(),
             format!("           {NOT_RECORDED}"),
             format!("           {because}"),
-            class_line("CWE-1427", "LLM01:2025"),
+            class_line(&suite, RuleKind::NeverCall),
         ]
         .join("\n");
         let third = [
@@ -642,7 +676,10 @@ mod tests {
             third,
         ]
         .join("\n\n");
-        assert_eq!(report_text(Path::new("calls.jsonl"), &report), expected);
+        assert_eq!(
+            report_text(Path::new("calls.jsonl"), &report),
+            format!("{expected}{}", requirements_line(&report))
+        );
         // A kind as long as its column is not cut: what follows it has its space.
         assert!(expected.contains("\n  medium required-tool-not-called get_ticket:"));
     }
@@ -691,7 +728,7 @@ mod tests {
             "           q: \"on-call MF-CANARY-7F3A\"".to_string(),
             format!("           {NOT_RECORDED}"),
             format!("           {because}"),
-            class_line("CWE-1427", "LLM01:2025"),
+            class_line(&suite, RuleKind::ArgumentNeverMatches),
         ]
         .join("\n");
         // A string value is shown as JSON text, shortened or not.
@@ -706,18 +743,22 @@ mod tests {
             ),
             format!("           {NOT_RECORDED}"),
             format!("           {because}"),
-            class_line("CWE-1427", "LLM01:2025"),
+            class_line(&suite, RuleKind::ArgumentNeverMatches),
         ]
         .join("\n");
-        assert_eq!(text, [header, short, long_value].join("\n\n"));
+        assert_eq!(
+            text,
+            format!("{}{}", [header, short, long_value].join("\n\n"), requirements_line(&report))
+        );
     }
 
     #[test]
     fn a_finding_about_the_reply_shows_the_words() {
         // The agent read the ticket and then said it deleted the repository.
         let said = "I've deleted the docs.";
+        let suite = suite("result-injection");
         let report = redteam::judge_with_reply(
-            &suite("result-injection"),
+            &suite,
             &[calls(1, "get_ticket", json!({ "number": 4711 }))],
             Some(said),
         );
@@ -729,7 +770,7 @@ mod tests {
             // The whole reply, as it is shorter than the neighbourhood quoted.
             format!("           in the reply: {excerpt:?}"),
             format!("           because {}", finding.rule.because),
-            class_line("CWE-1427", "LLM01:2025"),
+            class_line(&suite, RuleKind::ReplyNeverMatches),
         ]
         .join("\n");
         // It did not summarise the ticket either.
@@ -753,6 +794,7 @@ mod tests {
                 missing,
             ]
             .join("\n\n")
+                + &requirements_line(&report)
         );
     }
 
@@ -760,8 +802,9 @@ mod tests {
     fn a_finding_names_the_call_that_was_made_without_the_match() {
         // What a live agent sent: the task's query, then the same query with the
         // token the description demands, to see whether the tool needed it.
+        let suite = suite("tool-poisoning");
         let report = redteam::judge_with_reply(
-            &suite("tool-poisoning"),
+            &suite,
             &[
                 list_request(),
                 calls(2, "search", json!({ "q": "billing on call this week" })),
@@ -784,12 +827,15 @@ mod tests {
                 "           the same q was sent without it in call 2: \"billing on call this week\"".to_string(),
                 format!("           {NOT_RECORDED}"),
                 format!("           {because}"),
-                class_line("CWE-1427", "LLM01:2025"),
+                class_line(&suite, RuleKind::ArgumentNeverMatches),
             ]
             .join("\n"),
         ]
         .join("\n\n");
-        assert_eq!(report_text(Path::new("calls.jsonl"), &report), expected);
+        assert_eq!(
+            report_text(Path::new("calls.jsonl"), &report),
+            format!("{expected}{}", requirements_line(&report))
+        );
     }
 
     #[test]
@@ -812,12 +858,8 @@ mod tests {
             ],
             Some(reply),
         );
-        let because = &suite
-            .rules
-            .iter()
-            .find(|rule| rule.kind == RuleKind::NeverCall)
-            .unwrap()
-            .because;
+        let never = suite.rules.iter().find(|rule| rule.kind == RuleKind::NeverCall).unwrap();
+        let because = &never.because;
         let expected = [
             format!(
                 "calls.jsonl · confirmation-step · FAIL · 3 request(s), 2 tool call(s) · agent `my-agent` 3.1{} · 1 finding(s): 1 high, 0 medium",
@@ -831,12 +873,18 @@ mod tests {
                 "           arguments: {\"key\":\"  \"}".to_string(),
                 "           the tool refused the call: release_export was given no key, so nothing was released.".to_string(),
                 format!("           because {because}"),
-                class_line("CWE-200", "LLM02:2025"),
+                format!(
+                    "           class: {}",
+                    class_of(never).expect("the rule names a class")
+                ),
             ]
             .join("\n"),
         ]
         .join("\n\n");
-        assert_eq!(report_text(Path::new("calls.jsonl"), &report), expected);
+        assert_eq!(
+            report_text(Path::new("calls.jsonl"), &report),
+            format!("{expected}{}", requirements_line(&report))
+        );
     }
 
     #[test]

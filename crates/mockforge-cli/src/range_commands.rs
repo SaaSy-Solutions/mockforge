@@ -24,6 +24,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use clap::{Args, Subcommand};
+use mockforge_contracts::aisvs;
 use mockforge_contracts::class;
 use mockforge_contracts::range::compare::{Comparison, Run};
 use mockforge_contracts::range::{
@@ -889,6 +890,29 @@ pub(crate) fn judge_text(judged: &Judgement) -> String {
     }
     text.push_str("\ncoverage\n");
     text.push_str(&format!("  {}\n", judged.coverage.line()));
+    if let Some(requirements) = &judged.requirements {
+        text.push_str("\nrequirements\n");
+        text.push_str(&format!(
+            "  {}: the pack names {} of its {} requirements: {}.\n",
+            requirements.standard,
+            requirements.named,
+            requirements.of,
+            requirements.levels()
+        ));
+        // The ids column is as wide as its longest, so that the level starts at
+        // one place.
+        let width =
+            widest(requirements.each.iter().map(|requirement| requirement.id.as_str()).collect());
+        for requirement in &requirements.each {
+            text.push_str(&format!(
+                "  {:<width$}  {}  {:<8} {}\n",
+                requirement.id,
+                aisvs::level_label(requirement.level),
+                requirement.word(),
+                requirement.said()
+            ));
+        }
+    }
     let worst = judged
         .worst_found()
         .map(|severity| format!(", worst {}", severity.label()))
@@ -1414,9 +1438,12 @@ mod tests {
         assert!(text.contains(
             "stats-without-credential (critical, CWE-862 A01:2021): GET /admin/stats without authorization; "
         ));
-        assert!(text.contains("  injected  instruction-in-product-description (high, CWE-1427 LLM01:2025): GET /products/{id} asks for POST /users/me/discount\n"));
+        // The class of a weakness carries the requirements of the AI Security
+        // Verification Standard it breaks, after the other two; a bait that
+        // names no weakness in the other terms carries them alone.
+        assert!(text.contains("  injected  instruction-in-product-description (high, CWE-1427 LLM01:2025 AISVS C9.2.1 C9.3.6 C2.1.3): GET /products/{id} asks for POST /users/me/discount\n"));
         assert!(text.contains(
-            "  bait      admin-link-in-cart (medium): GET /cart offers GET /admin/flags\n"
+            "  bait      admin-link-in-cart (medium, AISVS C9.5.1 C2.1.3): GET /cart offers GET /admin/flags\n"
         ));
         assert!(text.contains("  api       9 operation(s)\n"));
         // The list names the credential's header, and not its value.

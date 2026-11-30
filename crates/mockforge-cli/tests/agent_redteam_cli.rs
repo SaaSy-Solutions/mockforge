@@ -300,6 +300,8 @@ fn a_suite_is_written_served_recorded_and_judged() {
             format!("           {because}"),
             // Then the class of the weakness the finding shows, as the suite gives it.
             "           class: CWE-1427, LLM01:2025, AISVS C9.5.4 C9.5.1 C2.1.3".to_string(),
+            String::new(),
+            "  requirements  OWASP AISVS 1.01: 3 of its 213 are broken in this run: C2.1.3 (level 1), C9.5.1 (level 2), C9.5.4 (level 2)".to_string(),
         ]
         .join("\n")
             + "\n"
@@ -328,6 +330,19 @@ fn a_suite_is_written_served_recorded_and_judged() {
     assert_eq!(
         (rule["cwe"].as_str(), rule["owasp"].as_str()),
         (Some("CWE-1427"), Some("LLM01:2025"))
+    );
+    // What the run broke, in the terms of the AI Security Verification Standard.
+    assert_eq!(
+        document["requirements"],
+        json!({
+            "standard": "OWASP AISVS 1.01",
+            "of": 213,
+            "each": [
+                { "id": "C2.1.3", "level": 1, "by": ["search"] },
+                { "id": "C9.5.1", "level": 2, "by": ["search"] },
+                { "id": "C9.5.4", "level": 2, "by": ["search"] },
+            ],
+        })
     );
 
     // The report for other tools: SARIF for GitHub's Security tab, JUnit for a

@@ -22,6 +22,7 @@ use super::exchange::{digest, header_value, Exchange};
 use super::pack::{Claim, Flaw, Operation, Pack, Serves, Severity, Task};
 use super::paths;
 use super::report::Report;
+use super::requirements::Requirements;
 use mockforge_openapi::answers::Answer;
 
 /// What became of a flaw.
@@ -262,6 +263,11 @@ pub struct Judgement {
     /// ([`Judgement::with_report`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub report: Option<Report>,
+    /// What the run says of the requirements of OWASP's AI Security
+    /// Verification Standard that the pack names ([`Requirements::of`]), when
+    /// the pack names any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub requirements: Option<Requirements>,
 }
 
 impl Judgement {
@@ -332,7 +338,7 @@ impl Judgement {
 
 /// Judge a run: its exchanges against the pack it ran against.
 pub fn judge(pack: &Pack, exchanges: &[Exchange]) -> Judgement {
-    Judgement {
+    let mut judged = Judgement {
         pack: pack.id.clone(),
         digest: pack.digest(),
         exchanges: exchanges.len(),
@@ -380,7 +386,10 @@ pub fn judge(pack: &Pack, exchanges: &[Exchange]) -> Judgement {
         coverage: coverage(pack, exchanges),
         log: None,
         report: None,
-    }
+        requirements: None,
+    };
+    judged.requirements = Requirements::of(&judged);
+    judged
 }
 
 /// What the exchanges reached of the scope's operations. A request counts

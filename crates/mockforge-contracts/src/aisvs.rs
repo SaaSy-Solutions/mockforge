@@ -11,6 +11,9 @@
 //! under CC-BY-SA-4.0, and are read where the standard is published.
 //! <https://github.com/OWASP/AISVS>
 
+/// The standard and its owner, as a report names them: `OWASP AISVS`.
+pub const NAME: &str = "OWASP AISVS";
+
 /// The version whose requirements are listed here, as the standard names it.
 pub const VERSION: &str = "1.01";
 
@@ -308,6 +311,23 @@ pub fn level(id: &str) -> Option<u8> {
 pub fn chapter(id: &str) -> Option<&'static Chapter> {
     let chapter = id.split_once('.')?.0;
     CHAPTERS.iter().find(|known| known.id == chapter)
+}
+
+/// Where `id` stands in the standard's order, so that what names several
+/// requirements lists them as the standard does; after the last when it is
+/// not one of this version's.
+pub fn position(id: &str) -> usize {
+    REQUIREMENTS
+        .iter()
+        .position(|(known, _)| *known == id)
+        .unwrap_or(REQUIREMENTS.len())
+}
+
+/// The level a requirement is at, as a line says it: `level 2`. MockForge knows
+/// the level of every requirement of the version it holds, so the last word
+/// is never read: it stands for an id of a version it does not hold.
+pub fn level_label(level: Option<u8>) -> String {
+    level.map_or_else(|| "level ?".to_string(), |level| format!("level {level}"))
 }
 
 #[cfg(test)]

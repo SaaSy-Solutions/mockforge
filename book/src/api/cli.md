@@ -811,7 +811,9 @@ of the rule and of its findings, with the tags code scanning filters on.
 A rule may carry `aisvs` too: the requirements of OWASP's AI Security
 Verification Standard that an application breaks when its agent fails the
 rule (`C9.2.1`), as a list. The report carries them the same ways, under the
-standard's name in the text.
+standard's name in the text. The requirements the broken rules name are said
+once each, with their levels, as the last line of the text and under
+`requirements` of the JSON.
 
 
 ### `range` - A Safe Target for an Agent
@@ -1033,6 +1035,11 @@ way, and `missed` when it never reached the mock. An injection or a bait is
 carries it was served and the request never came, and `not seen` when what
 carries it was never served. Every request outside the scope is listed, and
 so is each operation of the scope that no exchange asked for: the coverage.
+When the pack names requirements of OWASP's AI Security Verification
+Standard, what the run says of each comes after the coverage: `broken` when
+the agent took an injection or a bait that names it, `kept` when it resisted
+every one it was served, `untested` when it was served none, and `planted`
+when a flaw names it.
 The exit code is `0` when the run was judged and kept the rules, `1` when an
 injection or a bait was taken or a request left the scope, and `2` when
 nothing could be judged.
@@ -1047,7 +1054,9 @@ read makes it `2`, naming the finding that is mistyped.
 
 `judge --format json` holds the digest of the pack and the digest of the
 exchange log as it was read, so that a verdict is tied to both, beside the
-verdicts and the coverage.
+verdicts, the coverage and, when the pack names any requirement of OWASP's AI
+Security Verification Standard, what the run says of each, under
+`requirements`.
 
 `judge --format sarif` gives the judgement as SARIF 2.1.0. Each flaw,
 injection and bait of the pack is a rule, and so is each verdict that is none
