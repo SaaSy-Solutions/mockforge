@@ -736,8 +736,11 @@ report
   is judged the same.
 - **A tool is named for its method and path**, `get_orders_by_id`, or for the
   operation's id where it has one a tool can take. Its arguments are the
-  operation's parameters and the JSON body, as `body`. The server's
-  instructions are the pack's brief.
+  operation's parameters and the JSON body, as `body`, each with the shape
+  the spec declares: a parameter, a body or a schema that the spec keeps
+  among its components, or that refers to one, is followed, and the argument
+  has the component's shape and not the reference. The server's instructions
+  are the pack's brief.
 - **MockForge's own probe speaks to them too.** `range probe --mcp` calls
   the tools instead of asking over HTTP, as [the section on the
   probe](#run-it-with-no-agent-of-your-own) says.
@@ -1159,7 +1162,12 @@ plant flaws:  orders.pack.json
 - **A spec begins a pack too**: `range new --spec openapi.yaml --id my-api`
   reads JSON or YAML and takes the spec's title for the pack's. `--title`
   names another, `--brief FILE` gives the brief, and `--output FILE` names the
-  API's file, with the pack written beside it.
+  API's file, with the pack written beside it. The pack keeps the spec's
+  paths and its components, so that an operation's reference to a component
+  names something in the pack; a spec written in several files is taken in
+  as one, as [a spec read by `serve --spec`
+  is](http-mocking/openapi.md#schema-resolution-and-references). The rest
+  of the spec, its servers and its security among it, is not carried over.
 
 Serve the pack and ask for an id the recording never held:
 

@@ -1082,7 +1082,9 @@ asked for it. The case of a flaw, an injection or a bait carries its class as
 properties. The exit code is the judge's in every form.
 
 `range new` begins a pack from a recording (`--har`) or from a spec
-(`--spec`): the API as it is, with nothing planted. Paths that differ only in
+(`--spec`): the API as it is, with nothing planted. From a spec, the pack
+keeps the paths and the components, and follows a reference to another file
+as a spec read by `serve --spec` does. Paths that differ only in
 an id are one operation, `GET /v1/orders/{orderId}`, and its answer echoes the
 id it is asked for. The query parameters the recording asked with are declared
 on each operation that was asked with them, once and as optional, and the

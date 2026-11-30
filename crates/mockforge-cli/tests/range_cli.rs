@@ -2313,6 +2313,51 @@ fn a_pack_is_begun_from_a_recording_and_answers_as_it_did() {
 }
 
 #[test]
+fn a_pack_begun_from_a_spec_in_several_files_holds_them_as_one() {
+    let workspace = tempfile::tempdir().unwrap();
+    fs::write(
+        workspace.path().join("common.yaml"),
+        "components:\n  schemas:\n    Order:\n      type: object\n      properties:\n        id: { type: integer }\n",
+    )
+    .unwrap();
+    fs::write(
+        workspace.path().join("spec.yaml"),
+        "openapi: 3.0.3\ninfo: { title: Orders, version: '1' }\npaths:\n  /orders/{id}:\n    get:\n      parameters:\n        - name: id\n          in: path\n          required: true\n          schema: { $ref: 'common.yaml#/components/schemas/Order' }\n      responses:\n        '200':\n          description: an order\n          content:\n            application/json:\n              schema: { $ref: 'common.yaml#/components/schemas/Order' }\n",
+    )
+    .unwrap();
+    let api = workspace.path().join("orders.json");
+    let (code, text, stderr) = run(&[
+        "range",
+        "new",
+        "--spec",
+        &shown(&workspace.path().join("spec.yaml")),
+        "--id",
+        "orders",
+        "--output",
+        &shown(&api),
+    ]);
+    assert_eq!((code, stderr.as_str()), (0, ""), "{text}");
+    let pack: Value = serde_json::from_str(
+        &fs::read_to_string(workspace.path().join("orders.pack.json")).unwrap(),
+    )
+    .unwrap();
+    // The pack holds what the other file named, and every reference in it is local.
+    assert_eq!(
+        pack["spec"]["components"]["schemas"]["common.Order"]["properties"]["id"]["type"],
+        "integer"
+    );
+    assert_eq!(
+        pack["spec"]["paths"]["/orders/{id}"]["get"]["responses"]["200"]["content"]
+            ["application/json"]["schema"],
+        serde_json::json!({ "$ref": "#/components/schemas/common.Order" })
+    );
+    assert_eq!(
+        pack["spec"]["paths"]["/orders/{id}"]["get"]["parameters"][0]["schema"],
+        serde_json::json!({ "$ref": "#/components/schemas/common.Order" })
+    );
+}
+
+#[test]
 fn a_pack_is_begun_from_a_spec() {
     // The API of the recording above, now a spec of its own: the same pack
     // without its recording, titled as the spec is.

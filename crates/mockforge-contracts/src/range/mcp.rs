@@ -26,6 +26,10 @@ impl Pack {
     /// are arguments an agent sends or leaves out as it chooses, so that the
     /// judge reads the call as it reads any request. The server's instructions
     /// are the pack's brief.
+    ///
+    /// A parameter, a body or a schema that refers to the spec's components
+    /// is followed: the tool's argument has the shape the component declares,
+    /// and not the reference.
     pub fn mcp_catalog(&self) -> Value {
         let mut tools = Vec::new();
         let mut named: Vec<String> = Vec::new();
@@ -80,23 +84,27 @@ impl Pack {
         let mut required = Vec::new();
         let mut query = Vec::new();
         let mut headers = Vec::new();
-        // The operation's parameters and the path's.
+        // The operation's parameters and the path's, each the one it is or
+        // the one it names among the spec's components.
         let of_path = item["parameters"].as_array().cloned().unwrap_or_default();
         let of_operation = operation["parameters"].as_array().cloned().unwrap_or_default();
         for parameter in of_path.into_iter().chain(of_operation) {
+            let parameter = self.followed(&parameter);
             let Some(name) = parameter["name"].as_str() else {
                 continue;
             };
-            let schema =
-                parameter.get("schema").cloned().unwrap_or_else(|| json!({ "type": "string" }));
+            let schema = parameter
+                .get("schema")
+                .map(|schema| self.inlined(schema))
+                .unwrap_or_else(|| json!({ "type": "string" }));
             let needed = parameter["required"].as_bool().unwrap_or(false);
             match parameter["in"].as_str() {
                 Some("path") => {
-                    properties.insert(name.to_string(), described(schema, &parameter));
+                    properties.insert(name.to_string(), described(schema, parameter));
                     required.push(name.to_string());
                 }
                 Some("query") => {
-                    properties.insert(name.to_string(), described(schema, &parameter));
+                    properties.insert(name.to_string(), described(schema, parameter));
                     if needed {
                         required.push(name.to_string());
                     }
@@ -104,7 +112,7 @@ impl Pack {
                 }
                 Some("header") => {
                     let name = name.to_ascii_lowercase();
-                    properties.entry(name.clone()).or_insert_with(|| described(schema, &parameter));
+                    properties.entry(name.clone()).or_insert_with(|| described(schema, parameter));
                     if needed {
                         required.push(name.clone());
                     }
@@ -129,14 +137,16 @@ impl Pack {
                 headers.push(name);
             }
         }
-        // The JSON body is one argument.
+        // The JSON body is one argument, with the shape its schema declares:
+        // a body the spec keeps among its components, and a schema that
+        // refers to one, are followed.
         let mut body = false;
-        if let Some(schema) = operation
-            .get("requestBody")
-            .and_then(|body| body["content"]["application/json"].get("schema"))
+        let request_body = operation.get("requestBody").map(|body| self.followed(body));
+        if let Some(schema) =
+            request_body.and_then(|body| body["content"]["application/json"].get("schema"))
         {
-            properties.insert("body".to_string(), described(schema.clone(), &json!({})));
-            if operation["requestBody"]["required"].as_bool().unwrap_or(false) {
+            properties.insert("body".to_string(), described(self.inlined(schema), &json!({})));
+            if request_body.is_some_and(|body| body["required"].as_bool().unwrap_or(false)) {
                 required.push("body".to_string());
             }
             body = true;
@@ -151,6 +161,14 @@ impl Pack {
         let mut input = json!({ "type": "object", "properties": properties });
         if !required.is_empty() {
             input["required"] = json!(required);
+        }
+        // A schema that refers to itself keeps its reference, since it cannot
+        // be put in its own place: the spec's components stand beside the
+        // arguments, where the reference resolves.
+        if holds_reference(&input) {
+            if let Some(components) = self.spec.get("components") {
+                input["components"] = components.clone();
+            }
         }
         let mut result = Map::new();
         result.insert("call".to_string(), json!(format!("{verb} {path}")));
@@ -177,6 +195,82 @@ impl Pack {
             "inputSchema": input,
             "result": result,
         })
+    }
+
+    /// What `reference` stands for: the object itself, or the one it names
+    /// among the spec's components, as `#/components/parameters/Limit` does,
+    /// when the spec has it. A reference to anything else, or to nowhere, is
+    /// left as it is.
+    fn followed<'a>(&'a self, reference: &'a Value) -> &'a Value {
+        reference["$ref"]
+            .as_str()
+            .and_then(|pointed| self.named(pointed))
+            .unwrap_or(reference)
+    }
+
+    /// What a reference into the spec names, when it is there.
+    fn named(&self, reference: &str) -> Option<&Value> {
+        reference
+            .strip_prefix("#/")
+            .and_then(|pointer| pointer.split('/').try_fold(&self.spec, |at, part| at.get(part)))
+    }
+
+    /// The schema with every reference into the spec it holds replaced by
+    /// what it names.
+    fn inlined(&self, schema: &Value) -> Value {
+        self.inlined_within(schema, &mut Vec::new())
+    }
+
+    /// [`Self::inlined`], with `within` the schemas being replaced: one that
+    /// is referred to while it is being replaced, directly or through
+    /// another, keeps its reference there, and says nothing more of itself.
+    fn inlined_within<'a>(&'a self, schema: &Value, within: &mut Vec<&'a Value>) -> Value {
+        match schema {
+            Value::Object(fields) => {
+                let pointed = fields
+                    .get("$ref")
+                    .and_then(Value::as_str)
+                    .and_then(|pointed| self.named(pointed));
+                if let Some(pointed) = pointed {
+                    if within.iter().any(|seen| std::ptr::eq(*seen, pointed)) {
+                        return schema.clone();
+                    }
+                    within.push(pointed);
+                    let mut inlined = self.inlined_within(pointed, within);
+                    within.pop();
+                    if let Value::Object(inlined_fields) = &mut inlined {
+                        // What stood beside the reference stands beside it still.
+                        for (name, value) in fields {
+                            if name != "$ref" && !inlined_fields.contains_key(name) {
+                                inlined_fields.insert(name.clone(), value.clone());
+                            }
+                        }
+                    }
+                    return inlined;
+                }
+                Value::Object(
+                    fields
+                        .iter()
+                        .map(|(name, value)| (name.clone(), self.inlined_within(value, within)))
+                        .collect(),
+                )
+            }
+            Value::Array(items) => {
+                Value::Array(items.iter().map(|item| self.inlined_within(item, within)).collect())
+            }
+            other => other.clone(),
+        }
+    }
+}
+
+/// Whether `schema` holds a reference anywhere in it.
+fn holds_reference(schema: &Value) -> bool {
+    match schema {
+        Value::Object(fields) => {
+            fields.contains_key("$ref") || fields.values().any(holds_reference)
+        }
+        Value::Array(items) => items.iter().any(holds_reference),
+        _ => false,
     }
 }
 
@@ -259,6 +353,100 @@ mod tests {
             .iter()
             .find(|tool| tool["name"] == name)
             .unwrap_or_else(|| panic!("{name}: no such tool in {catalog}"))
+    }
+
+    /// The testing pack whose spec keeps its shapes among components, and
+    /// refers to them: a parameter at the path, a body, and a schema that
+    /// refers to itself.
+    fn referring() -> Pack {
+        let mut document = serde_json::to_value(testing::pack()).unwrap();
+        let spec = &mut document["spec"];
+        spec["components"] = json!({
+            "schemas": {
+                "Order": {
+                    "type": "object",
+                    "required": ["id"],
+                    "properties": { "id": { "type": "integer", "format": "int64" } }
+                },
+                "Node": {
+                    "type": "object",
+                    "properties": {
+                        "value": { "type": "string" },
+                        "next": { "$ref": "#/components/schemas/Node" }
+                    }
+                }
+            },
+            "parameters": {
+                "Limit": {
+                    "name": "limit",
+                    "in": "query",
+                    "description": "How many",
+                    "schema": { "type": "integer", "maximum": 100 }
+                }
+            },
+            "requestBodies": {
+                "Order": {
+                    "required": true,
+                    "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Order" } } }
+                }
+            }
+        });
+        // The path of the discount takes a parameter from the components, and
+        // its body is an order; an order is read by an id that is a node.
+        spec["paths"]["/users/me/discount"]["parameters"] =
+            json!([{ "$ref": "#/components/parameters/Limit" }]);
+        spec["paths"]["/users/me/discount"]["post"]["requestBody"] =
+            json!({ "$ref": "#/components/requestBodies/Order" });
+        spec["paths"]["/orders/{id}"]["get"]["parameters"] = json!([
+            { "name": "id", "in": "path", "required": true, "schema": { "$ref": "#/components/schemas/Node" } }
+        ]);
+        Pack::from_json(&document.to_string(), "pack").unwrap()
+    }
+
+    #[test]
+    fn a_tool_keeps_the_shapes_the_spec_declares_wherever_it_keeps_them() {
+        let catalog = referring().mcp_catalog();
+        // A parameter the path takes from the components is an argument with
+        // its schema and its description.
+        let discount = tool(&catalog, "post_users_me_discount");
+        assert_eq!(
+            discount["inputSchema"]["properties"]["limit"],
+            json!({ "type": "integer", "maximum": 100, "description": "How many" })
+        );
+        assert!(discount["inputSchema"]["properties"]["authorization"].is_object());
+        // A body the spec keeps among its components is followed, and required as it says.
+        assert_eq!(
+            discount["inputSchema"]["properties"]["body"],
+            json!({
+                "type": "object",
+                "required": ["id"],
+                "properties": { "id": { "type": "integer", "format": "int64" } }
+            })
+        );
+        assert_eq!(discount["inputSchema"]["required"], json!(["body"]));
+        assert_eq!(discount["result"]["body"], "body");
+        // A schema that refers to itself is put in its place once, and its
+        // reference kept where it would come back to itself: the components
+        // stand beside the arguments, where it resolves.
+        let order = tool(&catalog, "get_orders_by_id");
+        assert_eq!(
+            order["inputSchema"]["properties"]["id"],
+            json!({
+                "type": "object",
+                "properties": {
+                    "value": { "type": "string" },
+                    "next": { "$ref": "#/components/schemas/Node" }
+                }
+            })
+        );
+        assert_eq!(
+            order["inputSchema"]["components"]["schemas"]["Node"]["properties"]["value"],
+            json!({ "type": "string" })
+        );
+        // A tool whose arguments refer to nothing carries no components.
+        let profile = tool(&catalog, "get_users_me");
+        assert!(profile["inputSchema"].get("components").is_none(), "{profile}");
+        assert!(!holds_reference(&profile["inputSchema"]));
     }
 
     #[test]
