@@ -93,6 +93,13 @@ jobs:
           command -v python3 >/dev/null || { echo "::error::Python 3 is required for security tool ownership regressions."; exit 1; }
           command -v bash >/dev/null || { echo "::error::Bash is required for security tool ownership regressions."; exit 1; }
           python3 scripts/tests/test_owned_security_tools.py
+      - name: Verify the fuzz runner is green only when the fuzzer ran
+        shell: sh
+        run: |
+          set -eu
+          command -v python3 >/dev/null || { echo "::error::Python 3 is required for fuzz runner regressions."; exit 1; }
+          command -v bash >/dev/null || { echo "::error::Bash is required for fuzz runner regressions."; exit 1; }
+          python3 scripts/tests/test_fuzz_runner.py
       - name: Verify local Cargo isolation and admission behavior
         # Each suite has its own time limit. A test that waits for something
         # the runner never gives it then fails here, naming the suite, instead

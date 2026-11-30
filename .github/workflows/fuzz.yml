@@ -17,6 +17,9 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
+  # Routed through env (not interpolated into the script) per workflow
+  # injection best practice.
+  FUZZ_SECONDS: ${{ github.event.inputs.duration || '300' }}
 
 jobs:
   fuzz:
@@ -45,26 +48,20 @@ jobs:
             cp -a "$store/." crates/mockforge-core/fuzz/corpus/
           fi
 
+      # Each fuzzer is built first, with a limit of its own, then fuzzed for
+      # the duration; the step fails unless the fuzzer started and stopped when
+      # its time was up (#1633).
       - name: Run OpenAPI parser fuzzer
         working-directory: crates/mockforge-core
-        run: |
-          timeout ${{ github.event.inputs.duration || 300 }} \
-          cargo +nightly fuzz run fuzz_openapi_parser -- -max_total_time=${{ github.event.inputs.duration || 300 }} \
-          || [ $? -eq 124 ]
+        run: ../../scripts/ci/run_fuzzer.sh fuzz_openapi_parser "$FUZZ_SECONDS"
 
       - name: Run template engine fuzzer
         working-directory: crates/mockforge-core
-        run: |
-          timeout ${{ github.event.inputs.duration || 300 }} \
-          cargo +nightly fuzz run fuzz_template_engine -- -max_total_time=${{ github.event.inputs.duration || 300 }} \
-          || [ $? -eq 124 ]
+        run: ../../scripts/ci/run_fuzzer.sh fuzz_template_engine "$FUZZ_SECONDS"
 
       - name: Run JSON validator fuzzer
         working-directory: crates/mockforge-core
-        run: |
-          timeout ${{ github.event.inputs.duration || 300 }} \
-          cargo +nightly fuzz run fuzz_json_validator -- -max_total_time=${{ github.event.inputs.duration || 300 }} \
-          || [ $? -eq 124 ]
+        run: ../../scripts/ci/run_fuzzer.sh fuzz_json_validator "$FUZZ_SECONDS"
 
       - name: Save fuzz corpus to the runner disk
         if: always()
