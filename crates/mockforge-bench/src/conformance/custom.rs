@@ -246,6 +246,14 @@ impl CustomCheck {
                 self.name
             )));
         }
+        for (name, value) in self.headers.pairs() {
+            if name.contains(['\r', '\n', '\0']) || value.contains(['\r', '\n', '\0']) {
+                return Err(BenchError::Other(format!(
+                    "custom check '{}': header '{}' contains CR, LF or NUL, which would split the request",
+                    self.name, name
+                )));
+            }
+        }
         if let Some(raw) = &self.raw_path {
             decode_raw_path(raw).map_err(|e| {
                 BenchError::Other(format!("custom check '{}': invalid `raw_path`: {e}", self.name))
@@ -547,6 +555,39 @@ fn js_escape_sq(s: &str) -> String {
         .replace('\n', "\\n")
         .replace('\r', "\\r")
         .replace('\t', "\\t")
+        .replace('\u{2028}', "\\u2028")
+        .replace('\u{2029}', "\\u2029")
+}
+
+/// Text for a `//` comment in the generated script: a line break would end
+/// the comment and start code, so every kind of line break becomes a space.
+fn comment_safe(s: &str) -> String {
+    s.chars()
+        .map(|c| {
+            if matches!(c, '\n' | '\r' | '\u{2028}' | '\u{2029}') {
+                ' '
+            } else {
+                c
+            }
+        })
+        .collect()
+}
+
+/// Append `s` to template-literal text, escaping backslash, backtick, CR and
+/// every `${`, so none of it can close the literal or start an interpolation.
+fn push_tpl_escaped(out: &mut String, s: &str) {
+    let mut chars = s.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '`' => out.push_str("\\`"),
+            // A template literal normalizes a literal CR to LF; the escape
+            // keeps CRLF bodies byte-exact (#1767).
+            '\r' => out.push_str("\\r"),
+            '$' if chars.peek() == Some(&'{') => out.push_str("\\$"),
+            other => out.push(other),
+        }
+    }
 }
 
 /// Round 39 (#79) — escape a Rust string for embedding inside a k6
@@ -575,17 +616,7 @@ fn substitute_chain_tokens(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
     while let Some(start) = rest.find("${") {
-        // Escape any backtick or backslash in the prefix before the `${`.
-        for c in rest[..start].chars() {
-            match c {
-                '\\' => out.push_str("\\\\"),
-                '`' => out.push_str("\\`"),
-                // A template literal normalizes a literal CR to LF; the
-                // escape keeps CRLF bodies byte-exact (#1767).
-                '\r' => out.push_str("\\r"),
-                other => out.push(other),
-            }
-        }
+        push_tpl_escaped(&mut out, &rest[..start]);
         let after = &rest[start + 2..];
         if let Some(end) = after.find('}') {
             let token = &after[..end];
@@ -599,15 +630,13 @@ fn substitute_chain_tokens(text: &str) -> String {
                     .map(|name| format!("${{__ctx_var_{}}}", sanitize_js_ident(name)))
             };
             if let Some(replacement) = replacement {
-                // Intentional interpolation; preserved verbatim so k6
-                // resolves it at run time against the chain context.
+                // Intentional interpolation of a sanitized identifier.
                 out.push_str(&replacement);
             } else {
-                // Unknown `${...}` shape from YAML — escape `${` so k6
-                // sees the literal text instead of trying to evaluate
-                // an undefined JS expression.
+                // Unknown `${...}` shape: literal text, escaped like the rest
+                // (the token may itself hold backticks or a nested `${`).
                 out.push_str("\\${");
-                out.push_str(token);
+                push_tpl_escaped(&mut out, token);
                 out.push('}');
             }
             rest = &after[end + 1..];
@@ -617,15 +646,7 @@ fn substitute_chain_tokens(text: &str) -> String {
             break;
         }
     }
-    // Trailing text — same escape pass as the prefix.
-    for c in rest.chars() {
-        match c {
-            '\\' => out.push_str("\\\\"),
-            '`' => out.push_str("\\`"),
-            '\r' => out.push_str("\\r"),
-            other => out.push(other),
-        }
-    }
+    push_tpl_escaped(&mut out, rest);
     out
 }
 
@@ -700,6 +721,9 @@ fn collect_referenced_ctx_idents(
     };
     for check in &config.custom_checks {
         walk(&check.path, &mut vars, &mut cookies);
+        if let Some(raw) = &check.raw_path {
+            walk(raw, &mut vars, &mut cookies);
+        }
         for v in check.headers.values() {
             walk(v, &mut vars, &mut cookies);
         }
@@ -865,7 +889,8 @@ fn write_k6_group_body(
         let url_substituted = substitute_chain_tokens(&target);
         let url = format!("${{{}}}{}", base_url, url_substituted);
         let method_js = js_escape_sq(&method);
-        let escaped_name = check.name.replace('\'', "\\'");
+        let escaped_name = js_escape_sq(&check.name);
+        let name_comment = comment_safe(&check.name);
 
         // Round 39 — uploads (multipart/form-data). The bytes are
         // pre-loaded at init scope via `open()` so k6 accepts them.
@@ -889,7 +914,7 @@ fn write_k6_group_body(
                 });
                 init_code.push_str(&format!(
                     "// Round 39 #79 — preload upload file for `{}`\nconst {} = open('{}', 'b');\n",
-                    check.name,
+                    name_comment,
                     var,
                     js_escape_sq(&spec.path),
                 ));
@@ -969,7 +994,7 @@ fn write_k6_group_body(
             // looks up by `checkName`.
             init_code.push_str(&format!(
                 "// Round 47 #79 — on-disk byte sizes for upload check `{}`\nif (typeof globalThis.__mfUploadSizes === 'undefined') globalThis.__mfUploadSizes = {{}};\nglobalThis.__mfUploadSizes['{}'] = {{ {} }};\n",
-                check.name,
+                name_comment,
                 js_escape_sq(&check.name),
                 size_map_entries.join(", "),
             ));
@@ -1015,7 +1040,7 @@ fn write_k6_group_body(
             if check.body.is_some() {
                 group_body.push_str(&format!(
                     "      // warning: custom check '{}' has both `body` and `upload`/`uploads`; ignoring body\n",
-                    check.name
+                    name_comment
                 ));
             }
             // Parallel uploads: emit http.batch with multipart entries.
@@ -1167,16 +1192,22 @@ fn emit_check_assertions(
         escaped_name, check.expected_status, escaped_name, check.expected_status
     ));
     for (header_name, pattern) in &check.expected_headers {
-        let header_check_name = format!("{}:header:{}", escaped_name, header_name);
+        let header_check_name = format!("{}:header:{}", escaped_name, js_escape_sq(header_name));
         let escaped_pattern = js_escape_sq(pattern);
-        let header_lower = header_name.to_lowercase();
+        let header_lower = js_escape_sq(&header_name.to_lowercase());
+        let header_name = js_escape_sq(header_name);
         group_body.push_str(&format!(
             "      {{ let ok = check(res, {{ '{}': (r) => {{ const _hk = Object.keys(r.headers || {{}}).find(k => k.toLowerCase() === '{}'); return new RegExp('{}').test(_hk ? r.headers[_hk] : ''); }} }}); if (!ok) __captureFailure('{}', res, 'header {} matches /{}/'); }}\n",
             header_check_name, header_lower, escaped_pattern, header_check_name, header_name, escaped_pattern
         ));
     }
     for field in &check.expected_body_fields {
-        let field_check_name = format!("{}:body:{}:{}", escaped_name, field.name, field.field_type);
+        let field_check_name = format!(
+            "{}:body:{}:{}",
+            escaped_name,
+            js_escape_sq(&field.name),
+            js_escape_sq(&field.field_type)
+        );
         let accessor = generate_field_accessor(&field.name);
         let type_check = match field.field_type.as_str() {
             "string" => format!("typeof ({}) === 'string'", accessor),
@@ -1191,7 +1222,11 @@ fn emit_check_assertions(
         };
         group_body.push_str(&format!(
             "      {{ let ok = check(res, {{ '{}': (r) => {{ try {{ return {}; }} catch(e) {{ return false; }} }} }}); if (!ok) __captureFailure('{}', res, 'body field {} is {}'); }}\n",
-            field_check_name, type_check, field_check_name, field.name, field.field_type
+            field_check_name,
+            type_check,
+            field_check_name,
+            js_escape_sq(&field.name),
+            js_escape_sq(&field.field_type)
         ));
     }
 }
@@ -1295,9 +1330,9 @@ fn generate_field_accessor(field_name: &str) -> String {
     for part in &parts {
         if let Some(arr_name) = part.strip_suffix("[]") {
             // Array field — access the array then index first element
-            expr.push_str(&format!("['{}'][0]", arr_name));
+            expr.push_str(&format!("['{}'][0]", js_escape_sq(arr_name)));
         } else {
-            expr.push_str(&format!("['{}']", part));
+            expr.push_str(&format!("['{}']", js_escape_sq(part)));
         }
     }
 
@@ -1733,5 +1768,68 @@ custom_checks:
         ok.validate_for_k6().unwrap();
         let script = ok.generate_k6_group("BASE_URL", &[]);
         assert!(script.contains("${BASE_URL}/aA?q={\"a\":1}"), "{script}");
+    }
+
+    #[test]
+    fn k6_script_substitutes_chain_tokens_in_raw_path() {
+        let c = parse(
+            "custom_checks:\n  - {name: 'custom:r', method: GET, raw_path: '/a/${var:t}?q=1', expected_status: 200}\n",
+        );
+        let script = c.generate_k6_group("BASE_URL", &[]);
+        assert!(script.contains("let __ctx_var_t = '';"), "{script}");
+        assert!(script.contains("${BASE_URL}/a/${__ctx_var_t}?q=1"), "{script}");
+    }
+
+    #[test]
+    fn header_values_with_line_breaks_are_refused_at_load() {
+        let c = parse(
+            "custom_checks:\n  - name: 'custom:h'\n    method: GET\n    path: /\n    expected_status: 200\n    headers:\n      - ['X-A', \"a\\r\\nX-Evil: 1\"]\n",
+        );
+        let err = c.validate().unwrap_err().to_string();
+        assert!(err.contains("CR, LF or NUL"), "{err}");
+    }
+
+    #[test]
+    fn chain_token_text_cannot_break_out_of_the_template_literal() {
+        // An unknown token used to be copied raw, so a backtick or a nested
+        // `${` in it closed the literal or started an interpolation.
+        let out = substitute_chain_tokens("${x`); console.log('PWNED'); //}");
+        assert_eq!(out, "\\${x\\`); console.log('PWNED'); //}");
+        let out = substitute_chain_tokens("/b${a${console.log(1)}");
+        assert_eq!(out, "/b\\${a\\${console.log(1)}");
+        // Unterminated: the rest is escaped too.
+        assert_eq!(substitute_chain_tokens("a${b${c"), "a\\${b\\${c");
+        // Known tokens still interpolate, and only as sanitized identifiers.
+        assert_eq!(substitute_chain_tokens("${var:a-b}"), "${__ctx_var_a_b}");
+    }
+
+    #[test]
+    fn names_and_assertion_keys_cannot_break_out_of_the_script() {
+        let c = parse(
+            r#"
+custom_checks:
+  - name: "custom:a\nconsole.log('PWNED');//\u2028console.log('PWNED2')"
+    method: POST
+    path: /p
+    expected_status: 200
+    upload: {path: /nonexistent/f.bin}
+    expected_headers: {"X'); console.log('PWNED3'); //": '.*'}
+    expected_body_fields:
+      - {name: "a'] ); console.log('PWNED4'); //", type: "string'); console.log('PWNED5'); //"}
+"#,
+        );
+        let emit = c.emit_k6_with_options("BASE_URL", &[], true);
+        let all = format!("{}{}", emit.init_code, emit.group_body);
+        assert!(!all.lines().any(|l| l.trim_start().starts_with("console.log('PWNED")), "{all}");
+        assert!(!all.contains('\u{2028}'), "U+2028 must be escaped");
+        // Mid-line breakouts: the quote that would close a string literal
+        // must be escaped wherever a key or name is placed in one.
+        assert!(!all.contains("'); console.log("), "{all}");
+        assert!(!all.contains("'] ); console.log("), "{all}");
+        // A comment line never carries text past a line break.
+        for l in all.lines().filter(|l| l.trim_start().starts_with("//")) {
+            assert!(!l.contains("PWNED') ") || l.starts_with("//"), "{l}");
+        }
+        assert_eq!(comment_safe("a\nb\r\u{2028}c\u{2029}"), "a b  c ");
     }
 }

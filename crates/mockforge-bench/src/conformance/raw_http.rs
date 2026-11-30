@@ -169,7 +169,7 @@ async fn send_inner(
         .map_err(|e| RawError::new("request", e.to_string()))?;
     stream.flush().await.map_err(|e| RawError::new("request", e.to_string()))?;
 
-    read_response(&mut stream, req.method).await
+    read_response(&mut stream, req.method, Limits::default()).await
 }
 
 fn tls_config(skip_verify: bool) -> Result<rustls::ClientConfig, RawError> {
@@ -238,46 +238,121 @@ impl rustls::client::danger::ServerCertVerifier for NoVerify {
     }
 }
 
-async fn read_response(
-    stream: &mut Box<dyn Stream>,
-    method: &str,
-) -> Result<RawResponse, RawError> {
-    let mut buf: Vec<u8> = Vec::with_capacity(4096);
-    let head_end = loop {
-        if let Some(pos) = find_subslice(&buf, b"\r\n\r\n") {
-            break pos;
+/// Size limits for a response read from an untrusted server.
+#[derive(Clone, Copy, Debug)]
+pub struct Limits {
+    /// Status line plus headers.
+    pub head: usize,
+    /// Body bytes, after chunk decoding.
+    pub body: usize,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            head: 64 * 1024,
+            body: 16 * 1024 * 1024,
         }
-        let mut chunk = [0u8; 4096];
-        let n = stream
+    }
+}
+
+/// Buffered reader that searches only the bytes it has not scanned yet.
+struct Conn<'a, R> {
+    r: &'a mut R,
+    buf: Vec<u8>,
+    scanned: usize,
+}
+
+impl<R: AsyncRead + Unpin> Conn<'_, R> {
+    /// Read more bytes; `Ok(0)` at end of stream.
+    async fn fill(&mut self) -> Result<usize, RawError> {
+        let mut chunk = [0u8; 8192];
+        let n = self
+            .r
             .read(&mut chunk)
             .await
-            .map_err(|e| RawError::new("body", format!("reading response head: {e}")))?;
-        if n == 0 {
-            return Err(RawError::new(
-                "body",
-                if buf.is_empty() {
-                    "connection closed before any response (the server or a WAF dropped the request)"
-                        .to_string()
-                } else {
-                    "connection closed in the middle of the response head".to_string()
-                },
-            ));
-        }
-        buf.extend_from_slice(&chunk[..n]);
-    };
+            .map_err(|e| RawError::new("body", e.to_string()))?;
+        self.buf.extend_from_slice(&chunk[..n]);
+        Ok(n)
+    }
 
-    let head = String::from_utf8_lossy(&buf[..head_end]).into_owned();
-    let mut lines = head.split("\r\n");
-    let status_line = lines.next().unwrap_or("");
-    let status: u16 = status_line
-        .split_whitespace()
-        .nth(1)
-        .and_then(|s| s.parse().ok())
-        .ok_or_else(|| RawError::new("body", format!("malformed status line: {status_line:?}")))?;
-    let headers: Vec<(String, String)> = lines
-        .filter_map(|l| l.split_once(':'))
-        .map(|(k, v)| (k.trim().to_string(), v.trim().to_string()))
-        .collect();
+    /// Remove and return everything before the next `needle`, consuming the
+    /// needle. Fails past `cap` bytes without one, or at end of stream.
+    async fn take_until(
+        &mut self,
+        needle: &[u8],
+        cap: usize,
+        what: &str,
+    ) -> Result<Vec<u8>, RawError> {
+        loop {
+            let from = self.scanned.saturating_sub(needle.len() - 1);
+            if let Some(pos) = find_subslice(&self.buf[from..], needle).map(|p| p + from) {
+                let out = self.buf[..pos].to_vec();
+                self.buf.drain(..pos + needle.len());
+                self.scanned = 0;
+                return Ok(out);
+            }
+            self.scanned = self.buf.len();
+            if self.buf.len() > cap {
+                return Err(RawError::new("body", format!("{what} larger than {cap} bytes")));
+            }
+            if self.fill().await? == 0 {
+                return Err(RawError::new(
+                    "body",
+                    if self.buf.is_empty() {
+                        format!("connection closed before the {what} (the server or a WAF dropped the request)")
+                    } else {
+                        format!("connection closed in the middle of the {what}")
+                    },
+                ));
+            }
+        }
+    }
+
+    /// Take exactly `n` bytes.
+    async fn take_exact(&mut self, n: usize) -> Result<Vec<u8>, RawError> {
+        while self.buf.len() < n {
+            if self.fill().await? == 0 {
+                return Err(RawError::new("body", "connection closed inside the body"));
+            }
+        }
+        let out = self.buf[..n].to_vec();
+        self.buf.drain(..n);
+        self.scanned = 0;
+        Ok(out)
+    }
+}
+
+/// Read one response, skipping interim 1xx responses (100, 103, ...).
+pub async fn read_response<R: AsyncRead + Unpin>(
+    r: &mut R,
+    method: &str,
+    limits: Limits,
+) -> Result<RawResponse, RawError> {
+    let mut conn = Conn {
+        r,
+        buf: Vec::with_capacity(4096),
+        scanned: 0,
+    };
+    let (status, headers) = loop {
+        let head = conn.take_until(b"\r\n\r\n", limits.head, "response head").await?;
+        let head = String::from_utf8_lossy(&head).into_owned();
+        let mut lines = head.split("\r\n");
+        let status_line = lines.next().unwrap_or("");
+        let status: u16 =
+            status_line.split_whitespace().nth(1).and_then(|s| s.parse().ok()).ok_or_else(
+                || RawError::new("body", format!("malformed status line: {status_line:?}")),
+            )?;
+        // 101 switches protocols and has no final response to wait for.
+        if (100..200).contains(&status) && status != 101 {
+            continue;
+        }
+        let headers: Vec<(String, String)> = lines
+            .filter_map(|l| l.split_once(':'))
+            .map(|(k, v)| (k.trim().to_string(), v.trim().to_string()))
+            .collect();
+        break (status, headers);
+    };
     let header = |name: &str| {
         headers
             .iter()
@@ -285,7 +360,6 @@ async fn read_response(
             .map(|(_, v)| v.as_str())
     };
 
-    let mut rest = buf[head_end + 4..].to_vec();
     let no_body = method.eq_ignore_ascii_case("HEAD")
         || status == 204
         || status == 304
@@ -295,31 +369,29 @@ async fn read_response(
     } else if header("transfer-encoding")
         .is_some_and(|v| v.to_ascii_lowercase().contains("chunked"))
     {
-        read_chunked(stream, &mut rest).await?
+        read_chunked(&mut conn, limits).await?
     } else if let Some(len) = header("content-length").and_then(|v| v.parse::<usize>().ok()) {
-        while rest.len() < len {
-            let mut chunk = [0u8; 8192];
-            let n = stream
-                .read(&mut chunk)
-                .await
-                .map_err(|e| RawError::new("body", e.to_string()))?;
-            if n == 0 {
+        if len > limits.body {
+            return Err(RawError::new(
+                "body",
+                format!("response body of {len} bytes exceeds the {} byte limit", limits.body),
+            ));
+        }
+        conn.take_exact(len).await?
+    } else {
+        // No framing: the body runs to end of stream, up to the limit.
+        loop {
+            if conn.buf.len() > limits.body {
+                return Err(RawError::new(
+                    "body",
+                    format!("response body exceeds the {} byte limit", limits.body),
+                ));
+            }
+            if conn.fill().await.unwrap_or(0) == 0 {
                 break;
             }
-            rest.extend_from_slice(&chunk[..n]);
         }
-        rest.truncate(len);
-        rest
-    } else {
-        // No framing: the body runs to end of stream.
-        loop {
-            let mut chunk = [0u8; 8192];
-            match stream.read(&mut chunk).await {
-                Ok(0) | Err(_) => break,
-                Ok(n) => rest.extend_from_slice(&chunk[..n]),
-            }
-        }
-        rest
+        std::mem::take(&mut conn.buf)
     };
     Ok(RawResponse {
         status,
@@ -328,59 +400,36 @@ async fn read_response(
     })
 }
 
-async fn read_chunked(
-    stream: &mut Box<dyn Stream>,
-    pending: &mut Vec<u8>,
+async fn read_chunked<R: AsyncRead + Unpin>(
+    conn: &mut Conn<'_, R>,
+    limits: Limits,
 ) -> Result<Vec<u8>, RawError> {
     let mut body = Vec::new();
     loop {
-        let line = read_line(stream, pending).await?;
+        let line = conn.take_until(b"\r\n", 4096, "chunk size line").await?;
+        let line = String::from_utf8_lossy(&line).into_owned();
         let size_str = line.split(';').next().unwrap_or("").trim();
         let size = usize::from_str_radix(size_str, 16)
             .map_err(|_| RawError::new("body", format!("bad chunk size {size_str:?}")))?;
         if size == 0 {
-            // Trailers until blank line.
+            // Trailers until a blank line.
             loop {
-                if read_line(stream, pending).await?.is_empty() {
+                let t = conn.take_until(b"\r\n", 4096, "chunk trailer").await?;
+                if t.is_empty() {
                     return Ok(body);
                 }
             }
         }
-        while pending.len() < size + 2 {
-            let mut chunk = [0u8; 8192];
-            let n = stream
-                .read(&mut chunk)
-                .await
-                .map_err(|e| RawError::new("body", e.to_string()))?;
-            if n == 0 {
-                return Err(RawError::new("body", "connection closed inside a chunked body"));
-            }
-            pending.extend_from_slice(&chunk[..n]);
+        let total = body.len().checked_add(size);
+        if total.is_none_or(|t| t > limits.body) {
+            return Err(RawError::new(
+                "body",
+                format!("chunked response body exceeds the {} byte limit", limits.body),
+            ));
         }
-        body.extend_from_slice(&pending[..size]);
-        pending.drain(..size + 2);
-    }
-}
-
-async fn read_line(
-    stream: &mut Box<dyn Stream>,
-    pending: &mut Vec<u8>,
-) -> Result<String, RawError> {
-    loop {
-        if let Some(pos) = find_subslice(pending, b"\r\n") {
-            let line = String::from_utf8_lossy(&pending[..pos]).into_owned();
-            pending.drain(..pos + 2);
-            return Ok(line);
-        }
-        let mut chunk = [0u8; 4096];
-        let n = stream
-            .read(&mut chunk)
-            .await
-            .map_err(|e| RawError::new("body", e.to_string()))?;
-        if n == 0 {
-            return Err(RawError::new("body", "connection closed inside a chunked body"));
-        }
-        pending.extend_from_slice(&chunk[..n]);
+        // `size` is at most the body limit here, so `size + 2` cannot overflow.
+        let chunk = conn.take_exact(size + 2).await?;
+        body.extend_from_slice(&chunk[..size]);
     }
 }
 
@@ -429,5 +478,79 @@ mod tests {
         let got = String::from_utf8(build_request_bytes(&req, "h")).unwrap();
         assert_eq!(got.matches("ost:").count(), 1);
         assert_eq!(got.to_lowercase().matches("content-length").count(), 1);
+    }
+
+    async fn parse(wire: &[u8], method: &str, limits: Limits) -> Result<RawResponse, RawError> {
+        let mut r = wire;
+        read_response(&mut r, method, limits).await
+    }
+
+    #[tokio::test]
+    async fn chunk_size_that_would_overflow_is_an_error_not_a_panic() {
+        let wire = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nffffffffffffffff\r\nx";
+        let err = parse(wire, "GET", Limits::default()).await.unwrap_err();
+        assert!(err.message.contains("limit"), "{}", err.message);
+        let wire = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nfffffffffffffffe\r\nx";
+        assert!(parse(wire, "GET", Limits::default()).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn chunked_bodies_decode_and_are_capped() {
+        let ok = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n2;ext=1\r\nde\r\n0\r\nX: y\r\n\r\n";
+        assert_eq!(parse(ok, "GET", Limits::default()).await.unwrap().body, b"abcde");
+        let small = Limits {
+            head: 1024,
+            body: 4,
+        };
+        let err = parse(ok, "GET", small).await.unwrap_err();
+        assert!(err.message.contains("exceeds"), "{}", err.message);
+    }
+
+    #[tokio::test]
+    async fn oversized_head_is_an_error() {
+        let mut wire = b"HTTP/1.1 200 OK\r\nX-Big: ".to_vec();
+        wire.extend(std::iter::repeat_n(b'a', 200_000));
+        wire.extend_from_slice(b"\r\n\r\n");
+        let err = parse(&wire, "GET", Limits::default()).await.unwrap_err();
+        assert!(err.message.contains("response head larger"), "{}", err.message);
+    }
+
+    #[tokio::test]
+    async fn oversized_content_length_and_unframed_bodies_are_errors() {
+        let small = Limits {
+            head: 1024,
+            body: 8,
+        };
+        let cl = b"HTTP/1.1 200 OK\r\nContent-Length: 1000000000\r\n\r\n";
+        assert!(parse(cl, "GET", small).await.unwrap_err().message.contains("exceeds"));
+        let mut unframed = b"HTTP/1.1 200 OK\r\n\r\n".to_vec();
+        unframed.extend(std::iter::repeat_n(b'z', 100));
+        assert!(parse(&unframed, "GET", small).await.unwrap_err().message.contains("exceeds"));
+        // Within the limit it works.
+        let ok = b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\nabcEXTRA";
+        assert_eq!(parse(ok, "GET", small).await.unwrap().body, b"abc");
+    }
+
+    #[tokio::test]
+    async fn interim_1xx_responses_are_skipped() {
+        let wire = b"HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 103 Early Hints\r\nLink: </a>\r\n\r\nHTTP/1.1 201 Created\r\nContent-Length: 2\r\n\r\nok";
+        let r = parse(wire, "POST", Limits::default()).await.unwrap();
+        assert_eq!(r.status, 201);
+        assert_eq!(r.body, b"ok");
+    }
+
+    #[tokio::test]
+    async fn head_search_is_incremental_across_reads() {
+        // A byte-at-a-time reader still finds the terminator, with a needle
+        // split across reads.
+        let wire = b"HTTP/1.1 204 No Content\r\nX: y\r\n\r\n".to_vec();
+        let (mut tx, mut rx) = tokio::io::duplex(8);
+        tokio::spawn(async move {
+            for b in wire {
+                tx.write_all(&[b]).await.unwrap();
+            }
+        });
+        let r = read_response(&mut rx, "GET", Limits::default()).await.unwrap();
+        assert_eq!(r.status, 204);
     }
 }

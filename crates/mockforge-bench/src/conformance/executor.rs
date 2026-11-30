@@ -51,10 +51,10 @@ pub struct ConformanceCheck {
 /// Wire-exact request options for a custom check (#1767).
 #[derive(Debug, Clone, Default)]
 pub struct WireSpec {
-    /// Request target (path and query) bytes as they go on the request
-    /// line, with the base URL's path prefix already applied. `None`: use
+    /// The check's `raw_path` as written (with `\xHH` escapes and any chain
+    /// tokens), decoded at send time after chain substitution. `None`: use
     /// the normalized target a URL parser would produce.
-    pub raw_target: Option<Vec<u8>>,
+    pub raw_path: Option<String>,
 }
 
 /// Request body variants
@@ -1039,7 +1039,18 @@ impl NativeConformanceExecutor {
             if let Some(wire) = &check.wire {
                 match self.send_wire(check, wire, &base_url).await {
                     Ok(r) => {
-                        let headers = r.headers.iter().cloned().collect();
+                        // Lowercase names (as the reqwest path does) so
+                        // header lookups are case-insensitive; join repeats.
+                        let mut headers: HashMap<String, String> = HashMap::new();
+                        for (k, v) in &r.headers {
+                            headers
+                                .entry(k.to_ascii_lowercase())
+                                .and_modify(|e| {
+                                    e.push_str(", ");
+                                    e.push_str(v);
+                                })
+                                .or_insert_with(|| v.clone());
+                        }
                         (r.status, headers, String::from_utf8_lossy(&r.body).into_owned())
                     }
                     Err(e) => return network_failure(e.kind, e.message),
@@ -1191,10 +1202,28 @@ impl NativeConformanceExecutor {
         use super::raw_http::{send, RawError, RawOptions, RawRequest};
         let base = url::Url::parse(base_url)
             .map_err(|e| RawError::new("request", format!("invalid target URL: {e}")))?;
-        let target: Vec<u8> = match &wire.raw_target {
-            Some(t) => {
+        // A header value captured from a response (or written in the YAML)
+        // must not carry a line break: it would end the header and let the
+        // rest be read as more headers or another request.
+        for (name, value) in &check.headers {
+            if has_line_break(name) || has_line_break(value) {
+                return Err(RawError::new(
+                    "request",
+                    format!(
+                        "header '{}' contains CR, LF or NUL; refusing to send it",
+                        name.escape_debug()
+                    ),
+                ));
+            }
+        }
+        let target: Vec<u8> = match &wire.raw_path {
+            Some(raw) => {
+                // Decoded after chain substitution, and checked again: a
+                // substituted value must not add a space or control byte.
+                let t = super::custom::decode_raw_path(raw)
+                    .map_err(|e| RawError::new("request", format!("invalid raw_path: {e}")))?;
                 let mut v = base.path().trim_end_matches('/').as_bytes().to_vec();
-                v.extend_from_slice(t);
+                v.extend_from_slice(&t);
                 v
             }
             None => {
@@ -1933,7 +1962,7 @@ impl NativeConformanceExecutor {
             )));
         }
         let wire = needs_wire.then(|| WireSpec {
-            raw_target: check.raw_path_bytes(),
+            raw_path: check.raw_path.clone(),
         });
         let path = if check.path.is_empty() {
             check.raw_path.clone().unwrap_or_default()
@@ -1957,6 +1986,10 @@ impl NativeConformanceExecutor {
         });
         Ok(())
     }
+}
+
+fn has_line_break(s: &str) -> bool {
+    s.contains(['\r', '\n', '\0'])
 }
 
 /// Round 38 (#79) — return a clone of `check` with every
@@ -1997,7 +2030,9 @@ fn apply_chain_context(check: &ConformanceCheck, ctx: &ChainContext) -> Conforma
         headers,
         body,
         validation: check.validation.clone(),
-        wire: check.wire.clone(),
+        wire: check.wire.as_ref().map(|w| WireSpec {
+            raw_path: w.raw_path.as_ref().map(|r| ctx.substitute(r)),
+        }),
     }
 }
 
@@ -2626,5 +2661,61 @@ custom_checks:
         let open = NativeConformanceExecutor::with_ssrf_guard(config(), None).unwrap();
         open.client.get(format!("http://127.0.0.1:{outer}/")).send().await.unwrap();
         assert_eq!(hits.load(Ordering::SeqCst), 1);
+    }
+
+    fn wire_check(headers: Vec<(&str, &str)>, raw_path: Option<&str>) -> ConformanceCheck {
+        ConformanceCheck {
+            wire: Some(WireSpec {
+                raw_path: raw_path.map(str::to_string),
+            }),
+            name: "custom:w".into(),
+            method: Method::GET,
+            path: "/p".into(),
+            headers: headers.into_iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(),
+            body: None,
+            validation: CheckValidation::ExactStatus(200),
+        }
+    }
+
+    fn ctx_with(var: &str, value: &str) -> ChainContext {
+        let mut ctx = ChainContext::default();
+        ctx.vars.insert(var.to_string(), value.to_string());
+        ctx
+    }
+
+    #[test]
+    fn raw_path_gets_chain_substitution() {
+        let check = wire_check(vec![], Some("/a/${var:t}?x=\\xE9"));
+        let out = apply_chain_context(&check, &ctx_with("t", "tok"));
+        assert_eq!(out.wire.unwrap().raw_path.as_deref(), Some("/a/tok?x=\\xE9"));
+    }
+
+    #[tokio::test]
+    async fn a_substituted_value_with_a_line_break_or_space_is_refused_before_connecting() {
+        let exec = NativeConformanceExecutor::new(ConformanceConfig {
+            target_url: "http://127.0.0.1:9".to_string(),
+            ..Default::default()
+        })
+        .unwrap();
+        // Header value captured from a response: CRLF would add a header.
+        let check = apply_chain_context(
+            &wire_check(vec![("X-A", "${var:t}")], None),
+            &ctx_with("t", "a\r\nX-Evil: 1"),
+        );
+        // Port 9 is never reached: the check fails first.
+        let err = exec.send_wire(&check, check.wire.as_ref().unwrap(), "http://127.0.0.1:9").await;
+        let err = err.unwrap_err();
+        assert_eq!(err.kind, "request");
+        assert!(err.message.contains("CR, LF or NUL"), "{}", err.message);
+        // A raw_path value with a space would end the request line.
+        let check = apply_chain_context(
+            &wire_check(vec![], Some("/a/${var:t}")),
+            &ctx_with("t", "x HTTP/1.1\r\nEvil: 1"),
+        );
+        let err = exec
+            .send_wire(&check, check.wire.as_ref().unwrap(), "http://127.0.0.1:9")
+            .await
+            .unwrap_err();
+        assert!(err.message.contains("invalid raw_path"), "{}", err.message);
     }
 }

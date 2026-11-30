@@ -106,7 +106,7 @@ impl Listener {
                     seen.lock().unwrap().push(Captured { raw: buf });
                     let _ = sock
                         .write_all(
-                            b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                            b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nX-Mixed: A\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
                         )
                         .await;
                     let _ = sock.shutdown().await;
@@ -196,13 +196,18 @@ fn k6_binary() -> Option<PathBuf> {
 
 /// Run the checks with real k6. Returns false when no k6 is available.
 async fn run_k6(l: &Listener, fx: &Fixture) -> bool {
+    run_k6_output(l, fx).await.is_some()
+}
+
+/// Like [`run_k6`], returning k6's stdout and stderr.
+async fn run_k6_output(l: &Listener, fx: &Fixture) -> Option<String> {
     let Some(k6) = k6_binary() else {
         assert!(
             std::env::var("MOCKFORGE_REQUIRE_K6").is_err(),
             "MOCKFORGE_REQUIRE_K6 is set but no k6 binary was found"
         );
         eprintln!("NOTICE: k6 not found; skipping the k6 half of this test");
-        return false;
+        return None;
     };
     let script = ConformanceGenerator::new(config(&l.url(), &fx.yaml()))
         .generate()
@@ -222,7 +227,11 @@ async fn run_k6(l: &Listener, fx: &Fixture) -> bool {
         String::from_utf8_lossy(&out.stdout),
         String::from_utf8_lossy(&out.stderr)
     );
-    true
+    Some(format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    ))
 }
 
 const XML: &str = r#"<note id="1"><![CDATA[<script>x</script>]]></note>"#;
@@ -675,4 +684,65 @@ async fn the_waf_false_positive_pack_loads_and_sends_on_both_executors() {
             "expected the k6 executor to take most pack files, took {k6_files}"
         );
     }
+}
+
+// ------------------------------------------------ script injection and response headers
+
+// The payloads print "PWNED" only when executed: the source text spells it
+// 'PW'+'NED', so a k6 summary that echoes a check name never contains it.
+const INJECTION_BODY: &str = "${x`); console.log('PW'+'NED'); //}";
+
+fn injection_yaml() -> String {
+    format!(
+        r#"custom_checks:
+  - name: "custom:inj\nconsole.log('PW'+'NED2');//"
+    method: POST
+    path: '/inj/${{a${{console.log(''PW''+''NED1'')}}'
+    expected_status: 200
+    expected_headers: {{"X'); console.log('PW'+'NED3'); //": '.*'}}
+    headers:
+      X-Case: inj
+    body: {body:?}
+  - name: "custom:inj-raw"
+    method: GET
+    path: /inj-raw
+    raw_path: '/inj-raw/b${{a${{console.log(''PW''+''NED7'')}}'
+    expected_status: 200
+    headers:
+      X-Case: inj-raw
+"#,
+        body = INJECTION_BODY
+    )
+}
+
+#[tokio::test]
+async fn a_hostile_yaml_cannot_run_code_in_the_generated_k6_script() {
+    let l = Listener::start().await;
+    let fx = Fixture::new(&injection_yaml(), &[]);
+    let script = ConformanceGenerator::new(config(&l.url(), &fx.yaml()))
+        .generate()
+        .expect("script generates");
+    // Pure check, no k6 needed: no injected statement starts a line.
+    assert!(
+        !script.lines().any(|x| x.trim_start().starts_with("console.log('PW'+'NED")),
+        "an injected statement reached the script"
+    );
+    let Some(out) = run_k6_output(&l, &fx).await else {
+        return;
+    };
+    for marker in ["PWNED", "PWNED1", "PWNED2", "PWNED3", "PWNED7"] {
+        assert!(!out.contains(marker), "{marker} ran in k6:\n{out}");
+    }
+    // The body went out as the literal text it was written as.
+    assert_eq!(l.request_for("inj").body(), INJECTION_BODY.as_bytes());
+}
+
+#[tokio::test]
+async fn expected_headers_match_case_insensitively_on_the_raw_client() {
+    let l = Listener::start().await;
+    // A header list sends through the raw client. The server answers
+    // `Content-Type: text/plain` and `X-Mixed: A`.
+    let y = "custom_checks:\n  - name: 'custom:hdrs'\n    method: GET\n    path: '/h'\n    expected_status: 200\n    expected_headers:\n      content-type: 'text/plain'\n      'X-MIXED': '^A$'\n    headers:\n      - ['X-Case', 'hdrs']\n";
+    let fx = Fixture::new(y, &[]);
+    run_native(&l, &fx).await;
 }
