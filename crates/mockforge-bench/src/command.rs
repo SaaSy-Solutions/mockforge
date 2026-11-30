@@ -83,8 +83,77 @@ pub fn parse_header_string(inputs: &[String]) -> Result<HashMap<String, String>>
 /// cannot drift; `conformance_advisory_names_every_discarded_flag` guards it.
 const CONFORMANCE_REPLACES_LOAD_ADVISORY: &str =
     "Conformance mode REPLACES the load run: 1 VU, 1 iteration per endpoint. \
-     --vus, --rps and -d are ignored. Run bench a second time without \
-     --conformance if you also want a load test.";
+     --vus, --rps and -d are ignored here. Run bench a second time without \
+     --conformance if you also want a load test. To send more traffic from a \
+     custom-check file, use `chain_iterations` / `repeat` in the YAML, or pass \
+     --conformance-custom without --spec and give --vus, --rps or -d to run \
+     it as a load test (#1788).";
+
+/// Printed instead of the advisory above when a custom-check-only run switches
+/// to load mode (#1788).
+fn conformance_load_banner(
+    plan: &crate::conformance::load::LoadPlan,
+    backend: &str,
+    vus_sized_from_rps: bool,
+) -> String {
+    format!(
+        "Conformance load mode ({backend}): {} concurrent worker(s){} replay the custom check \
+         list for {}s{}. Without --vus/--rps/-d this run is a single pass.",
+        plan.vus,
+        if vus_sized_from_rps {
+            " (sized from --rps; pass --vus to change)"
+        } else {
+            ""
+        },
+        plan.duration.as_secs(),
+        plan.rps.map(|r| format!(", capped at {r} requests/s")).unwrap_or_default()
+    )
+}
+
+/// Checks that need exact wire bytes (header lists, `raw_path`) use the raw
+/// client, which opens a new connection per request. Under load that is a
+/// connection-rate test, so say so.
+fn warn_if_wire_checks_under_load(
+    executor: &crate::conformance::executor::NativeConformanceExecutor,
+    load: bool,
+) {
+    let n = executor.wire_check_count();
+    if load && n > 0 {
+        TerminalReporter::print_warning(&format!(
+            "{n} check(s) use the raw wire client (header lists, raw_path), which opens a new \
+             connection for every request; under load they measure connection setup too."
+        ));
+    }
+}
+
+/// Say so when a rate-capped load run fell well short of its cap, because the
+/// workers (or the target) could not keep up: more `--vus` may help.
+fn warn_if_below_rps(report: &crate::conformance::report::ConformanceReport) {
+    let Some(load) = report.load() else { return };
+    let (Some(cap), Some(got)) = (load["rps_cap"].as_f64(), load["achieved_rps"].as_f64()) else {
+        return;
+    };
+    if got < cap * 0.9 {
+        TerminalReporter::print_warning(&format!(
+            "Achieved {got:.1} requests/s against a cap of {cap:.0}: the {} worker(s) were \
+             waiting on responses. Raise --vus to reach the rate.",
+            load["vus"]
+        ));
+    }
+}
+
+/// Which load flags the user actually typed (clap defaults do not count), plus
+/// the load-run export cap. Filled in by the CLI; `Default` means single pass
+/// (#1788).
+#[derive(Debug, Clone, Default)]
+pub struct ConformanceLoadFlags {
+    /// `--vus` was given on the command line.
+    pub vus_explicit: bool,
+    /// `-d` / `--duration` was given on the command line.
+    pub duration_explicit: bool,
+    /// `--export-requests-cap`; `None` uses the default (1000), `0` is unlimited.
+    pub export_cap: Option<usize>,
+}
 
 /// Bench command configuration
 pub struct BenchCommand {
@@ -252,6 +321,8 @@ pub struct BenchCommand {
     /// When true, export all request/response pairs to
     /// `conformance-requests.json` in the output directory.
     pub export_requests: bool,
+    /// Which of `--vus` / `-d` were explicit, and the load-run export cap (#1788).
+    pub conformance_load: ConformanceLoadFlags,
     /// When true, validate each request against the OpenAPI spec and report
     /// violations to `conformance-request-violations.json`.
     pub validate_requests: bool,
@@ -1248,6 +1319,7 @@ impl BenchCommand {
                 use_k6: false,
                 conformance_custom_filter: None,
                 export_requests: false,
+                conformance_load: ConformanceLoadFlags::default(),
                 validate_requests: false,
                 conformance_self_test: false,
                 conformance_self_test_capture: false,
@@ -2865,6 +2937,38 @@ impl BenchCommand {
     }
 
     /// Execute OpenAPI 3.0.0 conformance testing mode
+    /// #1788 — the load plan for a conformance run, or `None` for the default
+    /// single pass.
+    ///
+    /// Load mode applies only to a custom-check-only run (`--conformance-custom`
+    /// without `--spec`, not self-test) and only when `--vus`, `--rps` or `-d`
+    /// was given explicitly. Built-in and spec-driven conformance stay one pass,
+    /// for the reason #980 gave: that matrix is a correctness check (one probe
+    /// per feature, some of them state-changing negatives), not traffic the
+    /// user authored, and replaying it for a duration proves nothing.
+    fn conformance_load_plan(&self) -> Result<Option<crate::conformance::load::LoadPlan>> {
+        let in_scope = self.spec.is_empty()
+            && self.conformance_custom.is_some()
+            && !self.conformance_self_test;
+        let plan = crate::conformance::load::LoadPlan::resolve(
+            self.conformance_load.vus_explicit,
+            self.vus,
+            self.conformance_load.duration_explicit,
+            Self::parse_duration(&self.duration)?,
+            self.target_rps,
+            self.conformance_load.export_cap,
+        )
+        .map_err(BenchError::Other)?;
+        if plan.is_some() && !in_scope {
+            TerminalReporter::print_warning(
+                "--vus, --rps and -d only apply to --conformance-custom runs without --spec; \
+                 this conformance run stays a single pass.",
+            );
+            return Ok(None);
+        }
+        Ok(plan)
+    }
+
     async fn execute_conformance_test(&self) -> Result<()> {
         use crate::conformance::generator::{ConformanceConfig, ConformanceGenerator};
         use crate::conformance::report::ConformanceReport;
@@ -2872,7 +2976,15 @@ impl BenchCommand {
 
         TerminalReporter::print_progress("OpenAPI 3.0.0 Conformance Testing Mode");
 
-        TerminalReporter::print_progress(CONFORMANCE_REPLACES_LOAD_ADVISORY);
+        let load_plan = self.conformance_load_plan()?;
+        match &load_plan {
+            Some(plan) => TerminalReporter::print_progress(&conformance_load_banner(
+                plan,
+                if self.use_k6 { "k6" } else { "native" },
+                !self.conformance_load.vus_explicit && plan.rps.is_some(),
+            )),
+            None => TerminalReporter::print_progress(CONFORMANCE_REPLACES_LOAD_ADVISORY),
+        }
 
         // Parse category filter
         let categories = self.conformance_categories.as_ref().map(|cats_str| {
@@ -3402,7 +3514,7 @@ impl BenchCommand {
                 ));
                 script
             } else {
-                let generator = ConformanceGenerator::new(config);
+                let generator = ConformanceGenerator::new(config).with_load(load_plan.clone());
                 generator.generate()?
             };
 
@@ -3500,7 +3612,8 @@ impl BenchCommand {
         } else {
             executor.with_reference_checks()
         };
-        executor = executor.with_custom_checks()?;
+        executor = executor.with_custom_checks()?.with_load(load_plan.clone());
+        warn_if_wire_checks_under_load(&executor, load_plan.is_some());
 
         TerminalReporter::print_success(&format!(
             "Executing {} conformance checks...",
@@ -3508,6 +3621,7 @@ impl BenchCommand {
         ));
 
         let report = executor.execute().await?;
+        warn_if_below_rps(&report);
         report.print_report_with_options(self.conformance_all_operations);
 
         // Save failure details to a separate file for easy debugging
@@ -3851,7 +3965,15 @@ impl BenchCommand {
             return Err(BenchError::Other("No targets found in file".to_string()));
         }
 
-        TerminalReporter::print_progress(CONFORMANCE_REPLACES_LOAD_ADVISORY);
+        let load_plan = self.conformance_load_plan()?;
+        match &load_plan {
+            Some(plan) => TerminalReporter::print_progress(&conformance_load_banner(
+                plan,
+                if self.use_k6 { "k6" } else { "native" },
+                !self.conformance_load.vus_explicit && plan.rps.is_some(),
+            )),
+            None => TerminalReporter::print_progress(CONFORMANCE_REPLACES_LOAD_ADVISORY),
+        }
 
         // Parse category filter (shared across all targets)
         let categories = self.conformance_categories.as_ref().map(|cats_str| {
@@ -4011,7 +4133,8 @@ impl BenchCommand {
                     let (script, _check_count) = gen.generate()?;
                     script
                 } else {
-                    let generator = ConformanceGenerator::new(config.clone());
+                    let generator =
+                        ConformanceGenerator::new(config.clone()).with_load(load_plan.clone());
                     generator.generate()?
                 };
 
@@ -4061,7 +4184,8 @@ impl BenchCommand {
                 } else {
                     executor.with_reference_checks()
                 };
-                executor = executor.with_custom_checks()?;
+                executor = executor.with_custom_checks()?.with_load(load_plan.clone());
+                warn_if_wire_checks_under_load(&executor, load_plan.is_some());
 
                 TerminalReporter::print_success(&format!(
                     "Executing {} conformance checks against {}...",
@@ -4069,7 +4193,9 @@ impl BenchCommand {
                     target.url
                 ));
 
-                executor.execute().await?
+                let report = executor.execute().await?;
+                warn_if_below_rps(&report);
+                report
             };
             let target_elapsed = target_start.elapsed();
 
@@ -4619,6 +4745,7 @@ mod tests {
             use_k6: false,
             conformance_custom_filter: None,
             export_requests: false,
+            conformance_load: ConformanceLoadFlags::default(),
             validate_requests: false,
             conformance_self_test: false,
             conformance_self_test_capture: false,
@@ -4810,6 +4937,7 @@ mod tests {
             use_k6: false,
             conformance_custom_filter: None,
             export_requests: false,
+            conformance_load: ConformanceLoadFlags::default(),
             validate_requests: false,
             conformance_self_test: false,
             conformance_self_test_capture: false,
@@ -4904,6 +5032,7 @@ mod tests {
             use_k6: false,
             conformance_custom_filter: None,
             export_requests: false,
+            conformance_load: ConformanceLoadFlags::default(),
             validate_requests: false,
             conformance_self_test: false,
             conformance_self_test_capture: false,
@@ -5033,6 +5162,7 @@ mod tests {
             use_k6: false,
             conformance_custom_filter: None,
             export_requests: false,
+            conformance_load: ConformanceLoadFlags::default(),
             validate_requests: false,
             conformance_self_test: false,
             conformance_self_test_capture: false,

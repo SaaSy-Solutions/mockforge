@@ -75,11 +75,35 @@ lines to cases. `--export-requests` writes every request and response to
 
 ## Sending more than one pass of traffic
 
-`--conformance` is a functional check: each check is sent once, in order, and
-`--vus`, `--rps` and `-d` are ignored (the run prints this). A file with 8
-checks therefore sends 8 requests. To send more, put load options in the YAML,
-which both executors honour (see
-[Bench Custom Checks](../../book/src/reference/bench-custom-checks.md)):
+`--conformance` is a functional check: each check is sent once, in order. A file
+with 8 checks sends 8 requests. For more, either give a load flag or put load
+options in the YAML.
+
+**Time-based load** (both executors): pass `--vus`, `--rps` or `-d` with
+`--conformance-custom` (no `--spec`) and the file is replayed until the
+duration ends. With none of them, the run stays a single pass.
+
+```bash
+mockforge bench --conformance --conformance-custom checks/01-json-embedded.native.yaml \
+  --target https://your-waf.example.com --vus 4 -d 30s          # 4 workers for 30s
+mockforge bench --conformance --conformance-custom checks/01-json-embedded.native.yaml \
+  --target https://your-waf.example.com --rps 20 -d 30s         # at most 20 req/s
+mockforge bench --conformance --conformance-custom checks/02-urlencoded-embedded.k6.yaml --use-k6 \
+  --target https://your-waf.example.com --rps 20 -d 30s         # same, via k6
+```
+
+Measured against a local listener that counts requests (k6 1.4.2): file `01`
+sent 8 requests by default, 273 with `--vus 4 -d 3s`, and 60 with
+`--rps 20 -d 3s`; file `02` with `--use-k6` sent 8 by default and 64 with
+`--rps 20 -d 3s`. `conformance-report.json` gets a `load` section with the
+status distribution and latency for each check. `--export-requests` keeps the
+first 1000 exchanges in a load run (`--export-requests-cap N`, `0` for all).
+`--max-concurrency` is the number of targets run in parallel with
+`--targets-file`; the concurrency against one target is `--vus`. Details:
+[Bench Custom Checks](../../book/src/reference/bench-custom-checks.md#load-mode---vus---rps-and--d-1788).
+
+**Count-based load** in the YAML works with or without those flags
+(see the same page):
 
 ```yaml
 chain_iterations: 5          # run the whole list 5 times (8 checks -> 40 requests)

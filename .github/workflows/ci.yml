@@ -309,6 +309,9 @@ jobs:
         tar -xzf "$K6_DIR/k6.tgz" -C "$K6_DIR"
         MOCKFORGE_TEST_K6="$K6_DIR/k6-v1.4.2-linux-amd64/k6" \
           cargo test -p mockforge-bench --test custom_checks_wire_test
+        # The load-mode tests (#1788) drive the real binary with k6 too.
+        MOCKFORGE_TEST_K6="$K6_DIR/k6-v1.4.2-linux-amd64/k6" \
+          cargo test -p mockforge-cli --test bench_conformance_custom_load
 
 
     # The all-features test run (continue-on-error, so it could never fail a

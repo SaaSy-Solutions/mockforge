@@ -6,6 +6,7 @@
 
 use super::custom::{CustomCheck, CustomConformanceConfig};
 use super::generator::ConformanceConfig;
+use super::load::{LoadPlan, LoadStats, Pacer, RunSummary, FAILURE_DETAILS_PER_CHECK};
 use super::report::{ConformanceReport, FailureDetail, FailureRequest, FailureResponse};
 use super::spec::ConformanceFeature;
 use super::spec_driven::{AnnotatedOperation, ApiKeyLocation, SecuritySchemeInfo};
@@ -212,10 +213,14 @@ pub enum ConformanceProgress {
 }
 
 /// Result of executing a single conformance check
-#[derive(Debug)]
+#[derive(Debug, Default)]
 struct CheckResult {
     name: String,
     passed: bool,
+    /// HTTP status of the response, `None` for a wire-level failure.
+    status: Option<u16>,
+    /// Round-trip time as measured by the load wrapper (zero outside load runs).
+    latency: Duration,
     failure_detail: Option<FailureDetail>,
     /// Captured request/response data for --export-requests (always populated
     /// when export_requests is enabled, regardless of pass/fail).
@@ -258,6 +263,23 @@ pub struct NativeConformanceExecutor {
     /// so the user can see WHEN traffic stopped landing and WHY,
     /// without having to grep through reqwest's debug logs.
     network_events: std::sync::Mutex<Vec<NetworkEvent>>,
+    /// #1788 — load plan; `None` keeps the single-pass behaviour of #980.
+    load: Option<LoadPlan>,
+    /// #1788 — live state of a load run (pacer, in-flight gauge), set once by
+    /// `execute_load`.
+    load_rt: std::sync::OnceLock<LoadRuntime>,
+}
+
+/// #1788 — runtime state shared by all workers of a load run.
+#[derive(Debug)]
+struct LoadRuntime {
+    started: std::time::Instant,
+    /// Completion time of the last request, ns since `started`: the end of the
+    /// send window `achieved_rps` is computed over.
+    last_done_ns: std::sync::atomic::AtomicU64,
+    pacer: Pacer,
+    in_flight: std::sync::atomic::AtomicU64,
+    peak_in_flight: std::sync::atomic::AtomicU64,
 }
 
 /// Round 46 (#79) — one wire-level error captured by the native
@@ -314,7 +336,39 @@ impl NativeConformanceExecutor {
             chain_meta: HashMap::new(),
             chain_iterations: 1,
             network_events: std::sync::Mutex::new(Vec::new()),
+            load: None,
+            load_rt: std::sync::OnceLock::new(),
         })
+    }
+
+    /// #1788 — switch `execute()` from one pass to a load run: the check list
+    /// is replayed by `plan.vus` workers until `plan.duration` ends, capped at
+    /// `plan.rps` request starts per second when set.
+    #[must_use]
+    pub fn with_load(mut self, plan: Option<LoadPlan>) -> Self {
+        self.load = plan;
+        self
+    }
+
+    /// How many checks go out on the raw wire client (#1767), which opens a new
+    /// connection for every request. A load run against them measures
+    /// connection setup as much as the target.
+    pub fn wire_check_count(&self) -> usize {
+        self.checks.iter().filter(|c| c.wire.is_some()).count()
+    }
+
+    /// Requests one pass sends: checks x repeat count, times `chain_iterations`.
+    /// Used to turn `--rps` into a k6 iteration rate and for the CLI summary.
+    pub fn requests_per_pass(&self) -> u64 {
+        let per_chain: u64 = self
+            .checks
+            .iter()
+            .enumerate()
+            .map(|(i, _)| {
+                self.chain_meta.get(&i).map(|m| m.repeat.count.max(1) as u64).unwrap_or(1)
+            })
+            .sum();
+        per_chain * self.chain_iterations.max(1) as u64
     }
 
     /// Round 46 (#79) — push one wire-level failure into the
@@ -323,6 +377,11 @@ impl NativeConformanceExecutor {
     /// crashing the run mid-bench.
     fn record_network_event(&self, ev: NetworkEvent) {
         if let Ok(mut guard) = self.network_events.lock() {
+            // A load run against a dead target would otherwise log one event per
+            // request, for minutes.
+            if self.load.is_some() && guard.len() >= crate::conformance::load::NETWORK_EVENT_CAP {
+                return;
+            }
             guard.push(ev);
         }
     }
@@ -797,6 +856,9 @@ impl NativeConformanceExecutor {
 
     /// Execute all checks and return a `ConformanceReport`
     pub async fn execute(&self) -> Result<ConformanceReport> {
+        if let Some(plan) = self.load.clone() {
+            return self.execute_load(plan).await;
+        }
         let chain_iters = self.chain_iterations.max(1);
         let mut results = Vec::with_capacity(self.checks.len() * chain_iters as usize);
         let delay = self.config.request_delay_ms;
@@ -878,6 +940,189 @@ impl NativeConformanceExecutor {
         }
 
         Ok(Self::aggregate(results))
+    }
+
+    /// #1788 — send one check through the load scheduler. Returns `None` when
+    /// the run is over (deadline reached or no rate slot before it). Outside a
+    /// load run this is a plain `execute_check`.
+    async fn paced_check(&self, check: &ConformanceCheck) -> Option<CheckResult> {
+        let Some(rt) = self.load_rt.get() else {
+            return Some(self.execute_check(check).await);
+        };
+        if !rt.pacer.acquire().await {
+            return None;
+        }
+        use std::sync::atomic::Ordering::Relaxed;
+        let now = rt.in_flight.fetch_add(1, Relaxed) + 1;
+        rt.peak_in_flight.fetch_max(now, Relaxed);
+        let started = std::time::Instant::now();
+        let mut result = self.execute_check(check).await;
+        result.latency = started.elapsed();
+        rt.in_flight.fetch_sub(1, Relaxed);
+        rt.last_done_ns
+            .fetch_max(rt.started.elapsed().as_nanos().min(u64::MAX as u128) as u64, Relaxed);
+        Some(result)
+    }
+
+    /// #1788 — the load run: `plan.vus` workers each loop over the whole check
+    /// list (fresh chain context per pass, `chain_iterations` and `repeat`
+    /// honoured inside a pass) until the deadline. Results are folded into
+    /// per-check statistics as they arrive, so memory stays flat however long
+    /// the run is; exported exchanges and failure details are capped.
+    async fn execute_load(&self, plan: LoadPlan) -> Result<ConformanceReport> {
+        let started = std::time::Instant::now();
+        let rt = LoadRuntime {
+            started,
+            last_done_ns: Default::default(),
+            pacer: Pacer::new(started, plan.duration, plan.rps),
+            in_flight: Default::default(),
+            peak_in_flight: Default::default(),
+        };
+        if self.load_rt.set(rt).is_err() {
+            return Err(BenchError::Other("load run already executed".to_string()));
+        }
+        let rt = self.load_rt.get().expect("just set");
+
+        struct Sink {
+            stats: LoadStats,
+            failures: Vec<FailureDetail>,
+            failures_per_check: HashMap<String, usize>,
+            exported: Vec<serde_json::Value>,
+            export_dropped: u64,
+        }
+        let sink = std::sync::Mutex::new(Sink {
+            stats: LoadStats::default(),
+            failures: Vec::new(),
+            failures_per_check: HashMap::new(),
+            exported: Vec::new(),
+            export_dropped: 0,
+        });
+        let export = self.config.export_requests;
+        let delay = self.config.request_delay_ms;
+        let chain_iters = self.chain_iterations.max(1);
+
+        let worker = || async {
+            while !rt.pacer.expired() {
+                for _ in 0..chain_iters {
+                    let mut ctx = ChainContext::default();
+                    for (i, check) in self.checks.iter().enumerate() {
+                        if delay > 0 && i > 0 {
+                            // Never sleeps past the end of the run, wakes on Ctrl-C.
+                            rt.pacer.sleep(Duration::from_millis(delay)).await;
+                        }
+                        let results = if let Some(meta) = self.chain_meta.get(&i).cloned() {
+                            self.execute_chain_check(check, &meta, &mut ctx).await
+                        } else {
+                            self.paced_check(check).await.into_iter().collect()
+                        };
+                        if results.is_empty() {
+                            return;
+                        }
+                        let mut g = sink.lock().expect("sink poisoned");
+                        for r in results {
+                            g.stats.record(&r.name, r.passed, r.status, r.latency);
+                            if let Some(d) = r.failure_detail {
+                                let n = g.failures_per_check.entry(r.name.clone()).or_insert(0);
+                                if *n < FAILURE_DETAILS_PER_CHECK {
+                                    *n += 1;
+                                    g.failures.push(d);
+                                }
+                            }
+                            if export {
+                                if let Some(c) = r.captured {
+                                    if plan.export_cap == 0 || g.exported.len() < plan.export_cap {
+                                        g.exported.push(Self::export_entry(&r.name, r.passed, &c));
+                                    } else {
+                                        g.export_dropped += 1;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                // A pass that sent nothing (every request refused) must not spin.
+                tokio::task::yield_now().await;
+            }
+        };
+        // Ctrl-C stops new requests, lets in-flight ones finish, and still
+        // writes the partial report and export.
+        let interrupted = {
+            let all = futures::future::join_all((0..plan.vus).map(|_| worker()));
+            tokio::pin!(all);
+            let mut interrupted = false;
+            tokio::select! {
+                _ = &mut all => {}
+                _ = tokio::signal::ctrl_c() => {
+                    interrupted = true;
+                    tracing::warn!("Interrupted: finishing in-flight requests and writing the partial report");
+                    rt.pacer.abort();
+                    (&mut all).await;
+                }
+            }
+            interrupted
+        };
+
+        let elapsed = started.elapsed();
+        let send_window =
+            Duration::from_nanos(rt.last_done_ns.load(std::sync::atomic::Ordering::Relaxed));
+        let sink = sink.into_inner().expect("sink poisoned");
+        let peak = rt.peak_in_flight.load(std::sync::atomic::Ordering::Relaxed);
+
+        if export {
+            if let Some(ref output_dir) = self.config.output_dir {
+                let path = output_dir.join("conformance-requests.json");
+                if let Ok(json) = serde_json::to_string_pretty(&sink.exported) {
+                    let _ = std::fs::write(&path, json);
+                }
+            }
+        }
+        self.write_network_events();
+
+        let load_json = sink.stats.to_json(
+            &plan,
+            &RunSummary {
+                elapsed,
+                send_window,
+                interrupted,
+                peak_in_flight: peak,
+                exported: sink.exported.len(),
+                export_dropped: sink.export_dropped,
+            },
+        );
+        Ok(ConformanceReport::from_results(sink.stats.pass_fail(), sink.failures)
+            .with_load(load_json))
+    }
+
+    fn export_entry(name: &str, passed: bool, c: &CapturedExchange) -> serde_json::Value {
+        serde_json::json!({
+            "check": name,
+            "passed": passed,
+            "request": {
+                "method": c.method,
+                "url": c.url,
+                "headers": c.request_headers,
+                "body": c.request_body,
+            },
+            "response": {
+                "status": c.response_status,
+                "headers": c.response_headers,
+                "body": c.response_body,
+            },
+        })
+    }
+
+    /// Write `conformance-network-events.json` when any wire error was seen.
+    fn write_network_events(&self) {
+        if let Some(ref output_dir) = self.config.output_dir {
+            if let Ok(guard) = self.network_events.lock() {
+                if !guard.is_empty() {
+                    let path = output_dir.join("conformance-network-events.json");
+                    if let Ok(json) = serde_json::to_string_pretty(&*guard) {
+                        let _ = std::fs::write(&path, json);
+                    }
+                }
+            }
+        }
     }
 
     /// Execute all checks with progress events sent to the channel
@@ -1036,6 +1281,8 @@ impl NativeConformanceExecutor {
             CheckResult {
                 name: check.name.clone(),
                 passed: false,
+                status: None,
+                latency: Duration::ZERO,
                 failure_detail: Some(FailureDetail {
                     check: check.name.clone(),
                     request: FailureRequest {
@@ -1206,6 +1453,8 @@ impl NativeConformanceExecutor {
         CheckResult {
             name: check.name.clone(),
             passed,
+            status: Some(status),
+            latency: Duration::ZERO,
             failure_detail,
             captured,
         }
@@ -1313,13 +1562,16 @@ impl NativeConformanceExecutor {
             super::custom::RepeatMode::Sequential => {
                 let mut out = Vec::with_capacity(count as usize);
                 for _ in 0..count {
-                    out.push(self.execute_check(&substituted).await);
+                    match self.paced_check(&substituted).await {
+                        Some(r) => out.push(r),
+                        None => break,
+                    }
                 }
                 out
             }
             super::custom::RepeatMode::Parallel => {
-                let futs = (0..count).map(|_| self.execute_check(&substituted));
-                futures::future::join_all(futs).await
+                let futs = (0..count).map(|_| self.paced_check(&substituted));
+                futures::future::join_all(futs).await.into_iter().flatten().collect()
             }
         };
 
@@ -2647,11 +2899,14 @@ custom_checks:
                 passed: true,
                 failure_detail: None,
                 captured: None,
+                ..Default::default()
             },
             CheckResult {
                 name: "check2".to_string(),
                 passed: false,
                 captured: None,
+                status: None,
+                latency: Duration::ZERO,
                 failure_detail: Some(FailureDetail {
                     check: "check2".to_string(),
                     request: FailureRequest {
