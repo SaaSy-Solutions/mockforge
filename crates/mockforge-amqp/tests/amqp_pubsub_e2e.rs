@@ -8,8 +8,9 @@
 //! locks in the end-to-end pub/sub contract.
 
 use lapin::options::{
-    BasicConsumeOptions, BasicNackOptions, BasicPublishOptions, ConfirmSelectOptions,
-    ExchangeDeclareOptions, QueueBindOptions, QueueDeclareOptions,
+    BasicAckOptions, BasicConsumeOptions, BasicGetOptions, BasicNackOptions, BasicPublishOptions,
+    BasicRecoverOptions, BasicRejectOptions, ConfirmSelectOptions, ExchangeDeclareOptions,
+    QueueBindOptions, QueueDeclareOptions,
 };
 use lapin::types::FieldTable;
 use lapin::{BasicProperties, Connection, ConnectionProperties, ExchangeKind};
@@ -56,6 +57,15 @@ async fn spawn_broker() -> (u16, tokio::task::JoinHandle<()>) {
     });
     wait_for_port(port, Duration::from_secs(5)).await;
     (port, handle)
+}
+
+/// The next delivery of a consumer, within five seconds.
+async fn next_delivery(consumer: &mut lapin::Consumer) -> lapin::message::Delivery {
+    tokio::time::timeout(Duration::from_secs(5), consumer.next())
+        .await
+        .expect("the consumer receives within 5s")
+        .expect("the stream produced an item")
+        .expect("the delivery")
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -760,6 +770,252 @@ async fn amqp_tx_commit_flushes_and_rollback_discards() {
         extra.is_err(),
         "no further deliveries expected — the rolled-back publish must not leak: {extra:?}"
     );
+
+    let _ = conn.close(0, "bye").await;
+    server.abort();
+}
+
+/// A consumer that gives a message back with `basic.nack`, requeue set, is
+/// given it again at once, with `redelivered` set, as a broker that follows
+/// AMQP 0-9-1 does. Before #1696 was fixed the message went back to its
+/// queue and stayed there until something else moved the queue.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn amqp_nack_with_requeue_redelivers_to_the_active_consumer() {
+    let (port, server) = spawn_broker().await;
+    let uri = format!("amqp://127.0.0.1:{port}/%2f");
+    let conn = Connection::connect(&uri, ConnectionProperties::default())
+        .await
+        .expect("lapin connects to mock broker");
+    let channel = conn.create_channel().await.expect("open channel");
+    channel
+        .queue_declare("requeue-queue", QueueDeclareOptions::default(), FieldTable::default())
+        .await
+        .expect("queue_declare");
+
+    let mut consumer = channel
+        .basic_consume(
+            "requeue-queue",
+            "requeue-consumer",
+            BasicConsumeOptions::default(),
+            FieldTable::default(),
+        )
+        .await
+        .expect("basic_consume");
+    channel
+        .basic_publish(
+            "",
+            "requeue-queue",
+            BasicPublishOptions::default(),
+            b"payload",
+            BasicProperties::default(),
+        )
+        .await
+        .expect("basic_publish");
+
+    let first = next_delivery(&mut consumer).await;
+    assert_eq!(first.data, b"payload");
+    assert!(!first.redelivered, "the first delivery is not a redelivery");
+    first
+        .nack(BasicNackOptions {
+            multiple: false,
+            requeue: true,
+        })
+        .await
+        .expect("nack");
+
+    let second = next_delivery(&mut consumer).await;
+    assert_eq!(second.data, b"payload");
+    assert!(
+        second.redelivered,
+        "a message given back is delivered again with `redelivered` set"
+    );
+
+    // The same through `basic.reject`, and then it is acknowledged, and
+    // nothing more comes.
+    second.reject(BasicRejectOptions { requeue: true }).await.expect("reject");
+    let third = next_delivery(&mut consumer).await;
+    assert!(third.redelivered);
+    third.ack(BasicAckOptions::default()).await.expect("ack");
+    assert!(
+        tokio::time::timeout(Duration::from_millis(500), consumer.next()).await.is_err(),
+        "an acknowledged message is not delivered again"
+    );
+
+    let _ = conn.close(0, "bye").await;
+    server.abort();
+}
+
+/// `basic.nack` with `multiple` set gives back every message up to the tag,
+/// and they go back to the queue in the order they were delivered in.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn amqp_nack_multiple_with_requeue_gives_them_all_back_in_order() {
+    let (port, server) = spawn_broker().await;
+    let uri = format!("amqp://127.0.0.1:{port}/%2f");
+    let conn = Connection::connect(&uri, ConnectionProperties::default())
+        .await
+        .expect("lapin connects to mock broker");
+    let channel = conn.create_channel().await.expect("open channel");
+    channel
+        .queue_declare("multiple-queue", QueueDeclareOptions::default(), FieldTable::default())
+        .await
+        .expect("queue_declare");
+    let mut consumer = channel
+        .basic_consume(
+            "multiple-queue",
+            "multiple-consumer",
+            BasicConsumeOptions::default(),
+            FieldTable::default(),
+        )
+        .await
+        .expect("basic_consume");
+
+    // The broker delivers each as it is published, and the stream holds them.
+    for body in ["one", "two", "three"] {
+        channel
+            .basic_publish(
+                "",
+                "multiple-queue",
+                BasicPublishOptions::default(),
+                body.as_bytes(),
+                BasicProperties::default(),
+            )
+            .await
+            .expect("basic_publish");
+    }
+    let mut delivered = Vec::new();
+    for _ in 0..3 {
+        let delivery = next_delivery(&mut consumer).await;
+        assert!(!delivery.redelivered);
+        delivered.push(delivery);
+    }
+    // The tag of the last one, with `multiple`: all three go back.
+    let tag = delivered[2].delivery_tag;
+    delivered.clear();
+    channel
+        .basic_nack(
+            tag,
+            BasicNackOptions {
+                multiple: true,
+                requeue: true,
+            },
+        )
+        .await
+        .expect("nack");
+
+    let mut again = Vec::new();
+    for _ in 0..3 {
+        let delivery = next_delivery(&mut consumer).await;
+        assert!(delivery.redelivered);
+        again.push(String::from_utf8_lossy(&delivery.data).to_string());
+        delivery.ack(BasicAckOptions::default()).await.expect("ack");
+    }
+    assert_eq!(again, ["one", "two", "three"]);
+
+    let _ = conn.close(0, "bye").await;
+    server.abort();
+}
+
+/// `basic.recover`, requeue set, gives every unacked message of the channel
+/// back and redelivers it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn amqp_recover_requeues_unacked_messages_and_redelivers_them() {
+    let (port, server) = spawn_broker().await;
+    let uri = format!("amqp://127.0.0.1:{port}/%2f");
+    let conn = Connection::connect(&uri, ConnectionProperties::default())
+        .await
+        .expect("lapin connects to mock broker");
+    let channel = conn.create_channel().await.expect("open channel");
+    channel
+        .queue_declare("recover-queue", QueueDeclareOptions::default(), FieldTable::default())
+        .await
+        .expect("queue_declare");
+    let mut consumer = channel
+        .basic_consume(
+            "recover-queue",
+            "recover-consumer",
+            BasicConsumeOptions::default(),
+            FieldTable::default(),
+        )
+        .await
+        .expect("basic_consume");
+    channel
+        .basic_publish(
+            "",
+            "recover-queue",
+            BasicPublishOptions::default(),
+            b"unacked",
+            BasicProperties::default(),
+        )
+        .await
+        .expect("basic_publish");
+    let delivery = tokio::time::timeout(Duration::from_secs(5), consumer.next())
+        .await
+        .expect("the consumer receives within 5s")
+        .expect("the stream produced an item")
+        .expect("the delivery");
+    assert!(!delivery.redelivered);
+
+    // Not acknowledged: a recover gives it back.
+    channel
+        .basic_recover(BasicRecoverOptions { requeue: true })
+        .await
+        .expect("basic_recover");
+    let again = tokio::time::timeout(Duration::from_secs(5), consumer.next())
+        .await
+        .expect("the message comes back within 5s")
+        .expect("the stream produced an item")
+        .expect("the delivery");
+    assert!(again.redelivered);
+    assert_eq!(again.data, b"unacked");
+
+    let _ = conn.close(0, "bye").await;
+    server.abort();
+}
+
+/// A message given back while no consumer is there is had by `basic.get`,
+/// with `redelivered` set.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn amqp_a_requeued_message_is_had_by_basic_get_as_redelivered() {
+    let (port, server) = spawn_broker().await;
+    let uri = format!("amqp://127.0.0.1:{port}/%2f");
+    let conn = Connection::connect(&uri, ConnectionProperties::default())
+        .await
+        .expect("lapin connects to mock broker");
+    let channel = conn.create_channel().await.expect("open channel");
+    channel
+        .queue_declare("get-queue", QueueDeclareOptions::default(), FieldTable::default())
+        .await
+        .expect("queue_declare");
+    channel
+        .basic_publish(
+            "",
+            "get-queue",
+            BasicPublishOptions::default(),
+            b"taken by get",
+            BasicProperties::default(),
+        )
+        .await
+        .expect("basic_publish");
+    let delivery = channel
+        .basic_get("get-queue", BasicGetOptions::default())
+        .await
+        .expect("basic_get")
+        .expect("the message");
+    assert!(!delivery.redelivered);
+    delivery
+        .nack(BasicNackOptions {
+            multiple: false,
+            requeue: true,
+        })
+        .await
+        .expect("nack");
+    let again = channel
+        .basic_get("get-queue", BasicGetOptions::default())
+        .await
+        .expect("basic_get")
+        .expect("the message is back on the queue");
+    assert!(again.redelivered);
+    assert_eq!(again.data, b"taken by get");
 
     let _ = conn.close(0, "bye").await;
     server.abort();

@@ -73,6 +73,15 @@ impl QueuedMessage {
         }
     }
 
+    /// The same message, back on its queue after a consumer gave it back:
+    /// it was delivered before, and says so when it is delivered again.
+    pub fn again(message: Message, was_redelivered: bool) -> Self {
+        Self {
+            delivery_count: if was_redelivered { 2 } else { 1 },
+            ..Self::new(message)
+        }
+    }
+
     /// Check if the message has expired
     pub fn is_expired(&self) -> bool {
         if let Some(expiration) = &self.message.properties.expiration {
