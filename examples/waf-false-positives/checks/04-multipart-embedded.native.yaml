@@ -1,0 +1,182 @@
+# multipart/form-data bodies whose parts are the six payload kinds.
+# Part files live in bodies/; paths are relative, so run from the pack directory.
+# The native executor honours the method (PUT/PATCH/DELETE too). The k6 path
+# always sends uploads as POST and needs absolute paths (#1766).
+#
+# Run with the default (native) executor, from the pack directory:
+#   mockforge bench --conformance --conformance-custom checks/04-multipart-embedded.native.yaml \
+#     --target https://your-waf.example.com --export-requests --output results/04-multipart-embedded
+# expected_status 200 means "the backend accepted it". A WAF block (403, 406,
+# a challenge page...) on any of these is a false positive.
+
+custom_checks:
+  # one part: bodies/nested.json (application/json)
+  - name: 'custom:multipart-part-nested_json'
+    method: POST
+    path: '/waf-fp/multipart/nested_json'
+    expected_status: 200
+    headers:
+      X-WAF-FP-Case: 'multipart-part-nested_json'
+    uploads:
+      - path: 'bodies/nested.json'
+        content_type: 'application/json'
+        field_name: 'nested_json'
+  # one part: bodies/order.xml (application/xml)
+  - name: 'custom:multipart-part-xml'
+    method: POST
+    path: '/waf-fp/multipart/xml'
+    expected_status: 200
+    headers:
+      X-WAF-FP-Case: 'multipart-part-xml'
+    uploads:
+      - path: 'bodies/order.xml'
+        content_type: 'application/xml'
+        field_name: 'xml'
+  # one part: bodies/form.txt (application/x-www-form-urlencoded)
+  - name: 'custom:multipart-part-urlencoded'
+    method: POST
+    path: '/waf-fp/multipart/urlencoded'
+    expected_status: 200
+    headers:
+      X-WAF-FP-Case: 'multipart-part-urlencoded'
+    uploads:
+      - path: 'bodies/form.txt'
+        content_type: 'application/x-www-form-urlencoded'
+        field_name: 'urlencoded'
+  # one part: bodies/inner-multipart.txt (multipart/mixed; boundary=inner-79)
+  - name: 'custom:multipart-part-multipart'
+    method: POST
+    path: '/waf-fp/multipart/multipart'
+    expected_status: 200
+    headers:
+      X-WAF-FP-Case: 'multipart-part-multipart'
+    uploads:
+      - path: 'bodies/inner-multipart.txt'
+        content_type: 'multipart/mixed; boundary=inner-79'
+        field_name: 'multipart'
+  # one part: bodies/config.yaml (application/yaml)
+  - name: 'custom:multipart-part-yaml'
+    method: POST
+    path: '/waf-fp/multipart/yaml'
+    expected_status: 200
+    headers:
+      X-WAF-FP-Case: 'multipart-part-yaml'
+    uploads:
+      - path: 'bodies/config.yaml'
+        content_type: 'application/yaml'
+        field_name: 'yaml'
+  # one part: bodies/query.graphql (application/graphql)
+  - name: 'custom:multipart-part-graphql'
+    method: POST
+    path: '/waf-fp/multipart/graphql'
+    expected_status: 200
+    headers:
+      X-WAF-FP-Case: 'multipart-part-graphql'
+    uploads:
+      - path: 'bodies/query.graphql'
+        content_type: 'application/graphql'
+        field_name: 'graphql'
+  # all six parts in one multipart/form-data POST
+  - name: 'custom:multipart-all-six-post'
+    method: POST
+    path: '/waf-fp/multipart/all-post'
+    expected_status: 200
+    headers:
+      X-WAF-FP-Case: 'multipart-all-six-post'
+    uploads:
+      - path: 'bodies/nested.json'
+        content_type: 'application/json'
+        field_name: 'nested_json'
+      - path: 'bodies/order.xml'
+        content_type: 'application/xml'
+        field_name: 'xml'
+      - path: 'bodies/form.txt'
+        content_type: 'application/x-www-form-urlencoded'
+        field_name: 'urlencoded'
+      - path: 'bodies/inner-multipart.txt'
+        content_type: 'multipart/mixed; boundary=inner-79'
+        field_name: 'multipart'
+      - path: 'bodies/config.yaml'
+        content_type: 'application/yaml'
+        field_name: 'yaml'
+      - path: 'bodies/query.graphql'
+        content_type: 'application/graphql'
+        field_name: 'graphql'
+  # all six parts in one multipart/form-data PUT
+  - name: 'custom:multipart-all-six-put'
+    method: PUT
+    path: '/waf-fp/multipart/all-put'
+    expected_status: 200
+    headers:
+      X-WAF-FP-Case: 'multipart-all-six-put'
+    uploads:
+      - path: 'bodies/nested.json'
+        content_type: 'application/json'
+        field_name: 'nested_json'
+      - path: 'bodies/order.xml'
+        content_type: 'application/xml'
+        field_name: 'xml'
+      - path: 'bodies/form.txt'
+        content_type: 'application/x-www-form-urlencoded'
+        field_name: 'urlencoded'
+      - path: 'bodies/inner-multipart.txt'
+        content_type: 'multipart/mixed; boundary=inner-79'
+        field_name: 'multipart'
+      - path: 'bodies/config.yaml'
+        content_type: 'application/yaml'
+        field_name: 'yaml'
+      - path: 'bodies/query.graphql'
+        content_type: 'application/graphql'
+        field_name: 'graphql'
+  # all six parts in one multipart/form-data PATCH
+  - name: 'custom:multipart-all-six-patch'
+    method: PATCH
+    path: '/waf-fp/multipart/all-patch'
+    expected_status: 200
+    headers:
+      X-WAF-FP-Case: 'multipart-all-six-patch'
+    uploads:
+      - path: 'bodies/nested.json'
+        content_type: 'application/json'
+        field_name: 'nested_json'
+      - path: 'bodies/order.xml'
+        content_type: 'application/xml'
+        field_name: 'xml'
+      - path: 'bodies/form.txt'
+        content_type: 'application/x-www-form-urlencoded'
+        field_name: 'urlencoded'
+      - path: 'bodies/inner-multipart.txt'
+        content_type: 'multipart/mixed; boundary=inner-79'
+        field_name: 'multipart'
+      - path: 'bodies/config.yaml'
+        content_type: 'application/yaml'
+        field_name: 'yaml'
+      - path: 'bodies/query.graphql'
+        content_type: 'application/graphql'
+        field_name: 'graphql'
+  # all six parts in one multipart/form-data DELETE
+  - name: 'custom:multipart-all-six-delete'
+    method: DELETE
+    path: '/waf-fp/multipart/all-delete'
+    expected_status: 200
+    headers:
+      X-WAF-FP-Case: 'multipart-all-six-delete'
+    uploads:
+      - path: 'bodies/nested.json'
+        content_type: 'application/json'
+        field_name: 'nested_json'
+      - path: 'bodies/order.xml'
+        content_type: 'application/xml'
+        field_name: 'xml'
+      - path: 'bodies/form.txt'
+        content_type: 'application/x-www-form-urlencoded'
+        field_name: 'urlencoded'
+      - path: 'bodies/inner-multipart.txt'
+        content_type: 'multipart/mixed; boundary=inner-79'
+        field_name: 'multipart'
+      - path: 'bodies/config.yaml'
+        content_type: 'application/yaml'
+        field_name: 'yaml'
+      - path: 'bodies/query.graphql'
+        content_type: 'application/graphql'
+        field_name: 'graphql'

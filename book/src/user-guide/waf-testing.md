@@ -129,3 +129,14 @@ mockforge bench --wafbench-dir ./traffic --wafbench-verbatim \
 
 If you only want the generated script, add `--generate-only` and inspect
 `k6-script.js` in `--output`.
+
+## False-positive examples
+
+[`examples/waf-false-positives`](https://github.com/SaaSy-Solutions/mockforge/tree/main/examples/waf-false-positives)
+is a pack of `--conformance-custom` files whose requests carry ordinary, valid
+content that WAF rules commonly block: SQL keywords in prose, `<script>` inside
+XML CDATA, non-UTF-8 query bytes, repeated and custom `Content-Type` headers,
+and the same cases over every method. Every check expects `200`, so a blocked
+request is a false positive to tune. Its README lists what each file trips, why
+the block is a false positive, and which executor each file needs (the default,
+or `--use-k6` for non-JSON bodies).

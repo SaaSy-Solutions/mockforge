@@ -1,0 +1,95 @@
+# Query parameters whose value is URL-encoded JSON.
+#
+# Run with the default (native) executor, from the pack directory:
+#   mockforge bench --conformance --conformance-custom checks/14-get-embedded-json.native.yaml \
+#     --target https://your-waf.example.com --export-requests --output results/14-get-embedded-json
+# expected_status 200 means "the backend accepted it". A WAF block (403, 406,
+# a challenge page...) on any of these is a false positive.
+
+custom_checks:
+  # ?parameter={"bar":42}, fully percent-encoded (what most HTTP clients send)
+  - name: 'custom:get-json-param-encoded'
+    method: GET
+    path: '/waf-fp/?parameter=%7B%22bar%22%3A42%7D'
+    expected_status: 200
+    headers:
+      X-WAF-FP-Case: 'get-json-param-encoded'
+  # written raw; the native executor sends ?parameter={%22bar%22:42} (quotes encoded,
+  # braces kept, which is what browsers do). The k6 path sends the quotes raw.
+  - name: 'custom:get-json-param-browser-form'
+    method: GET
+    path: '/waf-fp/?parameter={"bar":42}'
+    expected_status: 200
+    headers:
+      X-WAF-FP-Case: 'get-json-param-browser-form'
+  # nested JSON with keyword keys (type, where, or)
+  - name: 'custom:get-json-param-nested'
+    method: GET
+    path: '/waf-fp/?filter=%7B%22type%22%3A%20%22alert%22%2C%20%22where%22%3A%20%7B%22status%22%3A%20%22open%22%2C%20%22or%22%3A%20%5B%22new%22%2C%20%22union%22%5D%7D%7D'
+    expected_status: 200
+    headers:
+      X-WAF-FP-Case: 'get-json-param-nested'
+  # the 10-level JSON object as one query value
+  - name: 'custom:get-json-param-10-levels'
+    method: GET
+    path: '/waf-fp/?state=%7B%22level%22%3A%201%2C%20%22note%22%3A%20%22select%20a%20type%2C%20then%20alert%20the%20team%22%2C%20%22child%22%3A%20%7B%22level%22%3A%202%2C%20%22note%22%3A%20%22meet%20at%20Union%20Station%2C%20then%20select%20a%20seat%22%2C%20%22child%22%3A%20%7B%22level%22%3A%203%2C%20%22note%22%3A%20%22drop%20off%20the%20package%20at%20the%20front%20desk%22%2C%20%22child%22%3A%20%7B%22level%22%3A%204%2C%20%22note%22%3A%20%22update%3A%20the%20script%20for%20the%20school%20play%20is%20ready%22%2C%20%22child%22%3A%20%7B%22level%22%3A%205%2C%20%22note%22%3A%20%22insert%20tab%20A%20into%20slot%20B%22%2C%20%22child%22%3A%20%7B%22level%22%3A%206%2C%20%22note%22%3A%20%22delete%20old%20photos%20or%20archive%20them%22%2C%20%22child%22%3A%20%7B%22level%22%3A%207%2C%20%22note%22%3A%20%221%20or%202%20items%20per%20order%22%2C%20%22child%22%3A%20%7B%22level%22%3A%208%2C%20%22note%22%3A%20%22O%27Brien%27s%20order%20--%20ship%20by%20Friday%22%2C%20%22child%22%3A%20%7B%22level%22%3A%209%2C%20%22note%22%3A%20%22type%3Dalert%20shows%20a%20yellow%20banner%22%2C%20%22child%22%3A%20%7B%22level%22%3A%2010%2C%20%22note%22%3A%20%22exec%20summary%20is%20in%20the%20shared%20folder%22%2C%20%22value%22%3A%20%22or%20else%20we%20ship%20on%20Monday%22%2C%20%22tags%22%3A%20%5B%22select%22%2C%20%22union%22%2C%20%22script%22%5D%7D%7D%7D%7D%7D%7D%7D%7D%7D%7D'
+    expected_status: 200
+    headers:
+      X-WAF-FP-Case: 'get-json-param-10-levels'
+  # JSON arrays as values
+  - name: 'custom:get-json-array-param'
+    method: GET
+    path: '/waf-fp/?ids=%5B1%2C%202%2C%203%5D&fields=%5B%22select%22%2C%20%22union%22%2C%20%22script%22%5D'
+    expected_status: 200
+    headers:
+      X-WAF-FP-Case: 'get-json-array-param'
+  # Strapi-style filters[title][$contains]=select; bracket keys and $ operators are
+  # normal for that API, and look like NoSQL operator injection to a WAF
+  - name: 'custom:get-strapi-style-filters'
+    method: GET
+    path: '/waf-fp/api/articles?filters%5Btitle%5D%5B%24contains%5D=select&filters%5Btype%5D%5B%24eq%5D=alert&sort%5B0%5D=createdAt%3Adesc'
+    expected_status: 200
+    headers:
+      X-WAF-FP-Case: 'get-strapi-style-filters'
+  # base64 of {"type":"alert","select":"all"} (OAuth/OIDC 'state' values look like this)
+  - name: 'custom:get-base64-json-param'
+    method: GET
+    path: '/waf-fp/?state=eyJ0eXBlIjoiYWxlcnQiLCJzZWxlY3QiOiJhbGwifQ%3D%3D'
+    expected_status: 200
+    headers:
+      X-WAF-FP-Case: 'get-base64-json-param'
+  # same over PUT
+  - name: 'custom:put-json-param'
+    method: PUT
+    path: '/waf-fp/?parameter=%7B%22bar%22%3A42%7D'
+    expected_status: 200
+    headers:
+      X-WAF-FP-Case: 'put-json-param'
+  # same over PATCH
+  - name: 'custom:patch-json-param'
+    method: PATCH
+    path: '/waf-fp/?parameter=%7B%22bar%22%3A42%7D'
+    expected_status: 200
+    headers:
+      X-WAF-FP-Case: 'patch-json-param'
+  # same over DELETE
+  - name: 'custom:delete-json-param'
+    method: DELETE
+    path: '/waf-fp/?parameter=%7B%22bar%22%3A42%7D'
+    expected_status: 200
+    headers:
+      X-WAF-FP-Case: 'delete-json-param'
+  # same over HEAD
+  - name: 'custom:head-json-param'
+    method: HEAD
+    path: '/waf-fp/?parameter=%7B%22bar%22%3A42%7D'
+    expected_status: 200
+    headers:
+      X-WAF-FP-Case: 'head-json-param'
+  # same over OPTIONS
+  - name: 'custom:options-json-param'
+    method: OPTIONS
+    path: '/waf-fp/?parameter=%7B%22bar%22%3A42%7D'
+    expected_status: 200
+    headers:
+      X-WAF-FP-Case: 'options-json-param'
