@@ -39,6 +39,8 @@ env:
   # "could not parse/generate dep info" (file disappearing mid-compile,
   # consistent with rustc being killed under CPU/memory pressure
   # without triggering the OOM-killer log).
+  # A GitHub-hosted runner has four virtual processors, so the cap leaves
+  # it at its width.
   CARGO_BUILD_JOBS: "4"
   # This job already needs the release CLI and release E2E harness. Keep
   # integration tests in that profile too, instead of retaining a second
@@ -61,13 +63,26 @@ concurrency:
 jobs:
   integration-tests:
     name: Integration Tests
-    runs-on: [self-hosted, linux, x64, rust]
-    # Cold release builds plus test execution can exceed 30 minutes.
+    # GitHub-hosted runners, free on this public repository, for every event
+    # and for every pull request but one of this repository labelled
+    # `ci:pool`: that one runs where the build directory stays warm between
+    # runs, the Hetzner pool. Until 2026-11-30 every run waited for the pool.
+    # Over five pull requests on that day the job waited from 10 to 42
+    # minutes, then ran from 21 to 36. Hosted, its first run started two
+    # seconds after the pull request was opened and took 33 minutes, a cold
+    # release build of 19 among them.
+    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && contains(github.event.pull_request.labels.*.name, 'ci:pool')) && fromJSON('["self-hosted","linux","x64","rust"]') || 'ubuntu-latest' }}
+    # A cold release build of the binary and of the harness, then the tests.
     # The cache guard is read-only and never wipes target/.
-    timeout-minutes: 60
+    timeout-minutes: 120
 
     steps:
+      - name: Free runner disk space
+        if: runner.environment == 'github-hosted'
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+
       - name: Set per-runner CARGO_HOME
+        if: runner.environment == 'self-hosted'
         # `runner.name` is unavailable in workflow- or job-level `env:` blocks
         # (GH Actions context: `runner.*` is step-scoped). Writing to
         # `$GITHUB_ENV` here exports it to every subsequent step in this job,
@@ -89,7 +104,10 @@ jobs:
       # action installs the pinned toolchain without touching the default.
       # The default is healed here for the runner's other users. Nothing in
       # this job depends on it: every command runs with `RUSTUP_TOOLCHAIN`.
+      # A hosted runner is new with every job and has no other user to heal
+      # it for.
       - name: Ensure rustup default = stable
+        if: runner.environment == 'self-hosted'
         run: rustup default stable
 
       # The pin holds only as long as the variable above names it. A job
@@ -103,8 +121,19 @@ jobs:
           [[ "$rustc_version" == "rustc ${RUSTUP_TOOLCHAIN}"* ]]
           [[ "$cargo_version" == "cargo ${RUSTUP_TOOLCHAIN}"* ]]
 
-      - name: Install protoc (protobuf compiler)
+      - name: Verify native build dependencies on Hetzner
+        # The pool's runners are provisioned once, by hand, and nothing a pull
+        # request runs installs a package on them: this only checks, and stops
+        # the job with the command the host needs.
+        if: runner.environment == 'self-hosted'
         run: 'dpkg -s protobuf-compiler libfontconfig1-dev libglib2.0-dev libgtk-3-dev libsoup2.4-dev libasound2-dev libwebkit2gtk-4.1-dev libjavascriptcoregtk-4.1-dev > /dev/null 2>&1 || { echo "::error::Required system deps missing on self-hosted runner. Run on the runner host: sudo apt-get install -y protobuf-compiler libfontconfig1-dev libglib2.0-dev libgtk-3-dev libsoup2.4-dev libasound2-dev libwebkit2gtk-4.1-dev libjavascriptcoregtk-4.1-dev"; exit 1; }'
+
+      - name: Install native build dependencies
+        # A hosted runner is new with every job and does not start with these.
+        if: runner.environment == 'github-hosted'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y protobuf-compiler libfontconfig1-dev libglib2.0-dev libgtk-3-dev libsoup2.4-dev libasound2-dev libwebkit2gtk-4.1-dev libjavascriptcoregtk-4.1-dev
 
       - name: Verify cache guard fixtures
         run: |
@@ -119,19 +148,28 @@ jobs:
       # floor), so the gate below measures the disk after reclamation instead
       # of failing the job on space this runner could have freed.
       - name: Use runner-persistent cargo target
+        if: runner.environment == 'self-hosted'
         # Replaces Swatinem/rust-cache: no target or registry tarballs in
         # GitHub cache storage. See scripts/ci/runner-cargo-target.sh.
         env:
           MOCKFORGE_RUNNER_TARGET_MAX_GB: ${{ vars.MOCKFORGE_RUNNER_TARGET_MAX_GB || '25' }}
         run: bash scripts/ci/guard-runner-cargo-targets.sh && bash scripts/ci/runner-cargo-target.sh integration >> "$GITHUB_ENV"
 
+      - name: Keep the build in the job's own directory
+        # A hosted runner keeps nothing between jobs: the build starts cold
+        # here and is gone with the job.
+        if: runner.environment == 'github-hosted'
+        run: echo "CARGO_TARGET_DIR=$GITHUB_WORKSPACE/target" >> "$GITHUB_ENV"
+
       - name: Check disk headroom before cache restore
+        if: runner.environment == 'self-hosted'
         run: python3 scripts/ci/check_rust_cache.py --workspace "$GITHUB_WORKSPACE"
 
       # The warm target needs checking too. This guard never deletes a target
       # or follows its symlinks. When the warm dir fails it, this run builds in
       # a fresh job-scoped dir instead and the warm dir is left for host cleanup.
       - name: Check warm Rust target and disk headroom
+        if: runner.environment == 'self-hosted'
         run: |
           if ! python3 scripts/ci/check_rust_cache.py --workspace "$GITHUB_WORKSPACE" --target "$CARGO_TARGET_DIR"; then
             fresh="$RUNNER_TEMP/cargo-target-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
@@ -244,7 +282,7 @@ jobs:
       # E2E runs only on PRs and main (the former job's `if:` gate) — skipped
       # on develop pushes and manual dispatch.
       - name: Check disk headroom before E2E execution
-        if: github.event_name == 'pull_request' || github.ref == 'refs/heads/main'
+        if: (github.event_name == 'pull_request' || github.ref == 'refs/heads/main') && runner.environment == 'self-hosted'
         run: python3 scripts/ci/check_rust_cache.py --workspace "$GITHUB_WORKSPACE" --target "$CARGO_TARGET_DIR"
 
       - name: Run E2E tests
