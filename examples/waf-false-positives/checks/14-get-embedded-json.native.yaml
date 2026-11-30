@@ -22,6 +22,22 @@ custom_checks:
     expected_status: 200
     headers:
       X-WAF-FP-Case: 'get-json-param-browser-form'
+  # ?parameter={"type1":"select", "type2":"alert()"}, fully percent-encoded.
+  # Plain strings that look like SQL (select) and XSS (alert()) inside the JSON value
+  - name: 'custom:get-json-param-keywords-encoded'
+    method: GET
+    path: '/waf-fp/?parameter=%7B%22type1%22%3A%22select%22%2C%20%22type2%22%3A%22alert%28%29%22%7D'
+    expected_status: 200
+    headers:
+      X-WAF-FP-Case: 'get-json-param-keywords-encoded'
+  # same value written raw, as typed (the native executor encodes the quotes and the space;
+  # k6 cannot send a URL with a literal space, so this one fails under --use-k6)
+  - name: 'custom:get-json-param-keywords-browser-form'
+    method: GET
+    path: '/waf-fp/?parameter={"type1":"select", "type2":"alert()"}'
+    expected_status: 200
+    headers:
+      X-WAF-FP-Case: 'get-json-param-keywords-browser-form'
   # nested JSON with keyword keys (type, where, or)
   - name: 'custom:get-json-param-nested'
     method: GET

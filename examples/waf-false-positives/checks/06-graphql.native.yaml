@@ -10,7 +10,7 @@ custom_checks:
   # a query named SelectOrders with a where: argument
   - name: 'custom:graphql-json-query'
     method: POST
-    path: '/graphql'
+    path: '/waf-fp/graphql'
     expected_status: 200
     headers:
       X-WAF-FP-Case: 'graphql-json-query'
@@ -27,7 +27,7 @@ custom_checks:
   # mutation whose variables embed nested JSON, XML, 256 pairs and YAML
   - name: 'custom:graphql-json-mutation-embedded-vars'
     method: POST
-    path: '/graphql'
+    path: '/waf-fp/graphql'
     expected_status: 200
     headers:
       X-WAF-FP-Case: 'graphql-json-mutation-embedded-vars'
@@ -93,14 +93,14 @@ custom_checks:
   # GraphQL over GET: the query and a JSON variables object, URL-encoded in the query string
   - name: 'custom:graphql-over-get'
     method: GET
-    path: '/graphql?query=query%20SelectOrders%28%24type%3A%20String%20%3D%20%22alert%22%2C%20%24first%3A%20Int%20%3D%2010%29%20%7B%0A%20%20orders%28type%3A%20%24type%2C%20first%3A%20%24first%2C%20where%3A%20%7Bstatus%3A%20%22union%22%7D%29%20%7B%0A%20%20%20%20id%0A%20%20%20%20script%0A%20%20%20%20note%0A%20%20%20%20customer%20%7B%0A%20%20%20%20%20%20name%0A%20%20%20%20%7D%0A%20%20%7D%0A%7D&variables=%7B%22type%22%3A%20%22alert%22%2C%20%22first%22%3A%2010%7D'
+    path: '/waf-fp/graphql?query=query%20SelectOrders%28%24type%3A%20String%20%3D%20%22alert%22%2C%20%24first%3A%20Int%20%3D%2010%29%20%7B%0A%20%20orders%28type%3A%20%24type%2C%20first%3A%20%24first%2C%20where%3A%20%7Bstatus%3A%20%22union%22%7D%29%20%7B%0A%20%20%20%20id%0A%20%20%20%20script%0A%20%20%20%20note%0A%20%20%20%20customer%20%7B%0A%20%20%20%20%20%20name%0A%20%20%20%20%7D%0A%20%20%7D%0A%7D&variables=%7B%22type%22%3A%20%22alert%22%2C%20%22first%22%3A%2010%7D'
     expected_status: 200
     headers:
       X-WAF-FP-Case: 'graphql-over-get'
   # a batched request (JSON array of operations)
   - name: 'custom:graphql-batch'
     method: POST
-    path: '/graphql'
+    path: '/waf-fp/graphql'
     expected_status: 200
     headers:
       X-WAF-FP-Case: 'graphql-batch'

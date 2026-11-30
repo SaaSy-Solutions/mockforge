@@ -106,7 +106,7 @@ custom_checks:
   # raw GraphQL payload matching the second type
   - name: 'custom:comma-list-graphql-raw'
     method: POST
-    path: '/graphql'
+    path: '/waf-fp/graphql'
     expected_status: 200
     headers:
       X-WAF-FP-Case: 'comma-list-graphql-raw'

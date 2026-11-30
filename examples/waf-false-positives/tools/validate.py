@@ -173,6 +173,9 @@ def validate_path(c, where):
     path = c["path"]
     if not path.startswith("/"):
         raise ValueError("path must start with /")
+    # One prefix lets a WAF rule match every request in the pack (#79).
+    if path != "/waf-fp" and not path.startswith(("/waf-fp/", "/waf-fp?")):
+        raise ValueError("path must start with /waf-fp")
     q = urlsplit(path).query
     if not q:
         return
@@ -254,6 +257,15 @@ def main():
             except Exception as e:  # noqa: BLE001
                 fail(where, f"{type(e).__name__}: {e}")
     validate_parts()
+
+    # Every URL workarounds.sh sends goes under /waf-fp too.
+    import re
+    sh = os.path.join(PACK, "workarounds.sh")
+    if os.path.isfile(sh):
+        for n, line in enumerate(open(sh, encoding="utf-8"), 1):
+            for m in re.finditer(r'\$TARGET(/[^"\s]*)', line):
+                if not re.match(r"/waf-fp(/|\?|$)", m.group(1)):
+                    fail(f"workarounds.sh:{n}", "URL path must start with /waf-fp")
 
     # No em dashes anywhere in the pack's text files.
     for root, _, files in os.walk(PACK):
