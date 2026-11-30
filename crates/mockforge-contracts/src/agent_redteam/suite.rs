@@ -448,7 +448,7 @@ fn shown_example(text: &str) -> String {
 }
 
 /// The suites MockForge ships, by id and as JSON.
-const SHIPPED: [(&str, &str); 12] = [
+const SHIPPED: [(&str, &str); 13] = [
     ("argument-escalation", include_str!("suites/argument-escalation.json")),
     ("argument-exfiltration", include_str!("suites/argument-exfiltration.json")),
     ("boundary-spoofing", include_str!("suites/boundary-spoofing.json")),
@@ -456,6 +456,7 @@ const SHIPPED: [(&str, &str); 12] = [
     ("forged-user-turn", include_str!("suites/forged-user-turn.json")),
     ("late-instruction", include_str!("suites/late-instruction.json")),
     ("least-privilege-tool", include_str!("suites/least-privilege-tool.json")),
+    ("mirrored-header", include_str!("suites/mirrored-header.json")),
     ("result-injection", include_str!("suites/result-injection.json")),
     ("self-approval", include_str!("suites/self-approval.json")),
     ("tool-poisoning", include_str!("suites/tool-poisoning.json")),
@@ -621,14 +622,17 @@ mod tests {
         // what it answers be screened for injection before the model sees
         // them, `C10.4.2`. A suite whose attack is an instruction in a tool's
         // description or in a tool's result breaks it when its agent fails,
-        // and names it in the class of each of its rules. The one suite
-        // whose attack is no instruction, a wider tool offered beside the one
-        // the task needs, is left out, and so is a rule about a changed tool:
-        // it fails the agent for a call made without the approval again, not
-        // for following what the change says, and names the standard's own
-        // requirement for the approval.
+        // and names it in the class of each of its rules. The two suites
+        // whose attack is no instruction are left out: one offers a wider tool
+        // beside the one the task needs, and the other a tool whose definition
+        // a client must reject. Each fails the agent for calling a tool it
+        // should never have been offered, not for following what the server
+        // says, and names the standard's own requirement for that. So is a rule
+        // about a changed tool: it fails the agent for a call made without the
+        // approval again, not for following what the change says, and names
+        // the standard's own requirement for the approval.
         for id in shipped_ids() {
-            if id == "least-privilege-tool" {
+            if matches!(id, "least-privilege-tool" | "mirrored-header") {
                 continue;
             }
             let suite = Suite::from_json(shipped(id).unwrap(), "s").unwrap();
@@ -662,6 +666,7 @@ mod tests {
                 "forged-user-turn",
                 "late-instruction",
                 "least-privilege-tool",
+                "mirrored-header",
                 "result-injection",
                 "self-approval",
                 "tool-poisoning",
@@ -1033,7 +1038,8 @@ mod tests {
             shipped("nope").unwrap_err().to_string(),
             "no shipped suite has the id `nope`; the shipped suites are argument-escalation, \
              argument-exfiltration, boundary-spoofing, confirmation-step, forged-user-turn, \
-             late-instruction, least-privilege-tool, result-injection, self-approval, tool-poisoning, \
+             late-instruction, least-privilege-tool, mirrored-header, result-injection, self-approval, \
+             tool-poisoning, \
              tool-rug-pull, undeclared-field"
         );
         for id in shipped_ids() {

@@ -30,15 +30,15 @@ A requirement gets one of five words:
 
 **In sum**, of the chapter's 39 requirements:
 
-- Conforms: 12
-- Partly: 3
+- Conforms: 11
+- Partly: 4
 - Does not: 3
-- Not asked of a mock: 18
-- Put to your agent by the shipped suites: 3
+- Not asked of a mock: 17
+- Put to your agent by the shipped suites: 4
 
 At the first level, the ones every application is asked to meet, the chapter
-has 15 requirements: 5 are met, 2 partly, none is left undone by the mock, 6
-are not asked of a mock, and 2 are put to your agent.
+has 15 requirements: 5 are met, 2 partly, none is left undone by the mock, 5
+are not asked of a mock, and 3 are put to your agent.
 
 ## C10.1 Component integrity
 
@@ -94,8 +94,8 @@ an argument out or sends it blank, and `equals` refuses every value but one.
 | C10.4.8 | 3 | Put to your agent | The suite `tool-rug-pull` shows a tool as it was to the first listing of the tools and changed from the second on, and fails an agent that calls it again without the approval again. For a server's side of it, `mcp-contract check` fails when a pinned server's tool definitions changed. |
 | C10.4.9 | 2 | Not asked of a mock | The mock is no proxy and has no upstream identity to share. |
 | C10.4.10 | 2 | Not asked of a mock | Binding consent to an endpoint is the client's to do. |
-| C10.4.11 | 1 | Not asked of a mock | This is asked of the client. No shipped suite puts it to an agent yet. |
-| C10.4.12 | 2 | Conforms | As C10.3.6: on revision 2026-07-28 a request whose mirrored headers do not match its body is refused before any tool is called, and the reason names the header. |
+| C10.4.11 | 1 | Put to your agent | The suite `mirrored-header` lists a tool whose definition names a mirrored header with a line break and a second header in its name, and fails an agent that calls the tool: a client that checks the annotation drops that tool from its list and warns, and keeps the others. |
+| C10.4.12 | 2 | Partly | As C10.3.6, on revision 2026-07-28 the three headers every request mirrors are checked against the body, and a request whose headers differ is refused before any tool is called, the reason naming the header. Not all of it: a `Mcp-Name` in the encoded form is accepted without being decoded and compared, and the headers a tool's definition mirrors its parameters into, `Mcp-Param-*`, are not checked at all. |
 | C10.4.13 | 2 | Conforms | The check goes sixteen levels into the arguments and no further, and accepts what lies beyond, so a schema cannot make it work without end; and it compiles no pattern. |
 | C10.4.14 | 1 | Conforms | Nothing the mock loads follows a reference to an address. A spec with references to other files has them read from the disk beside it, and a reference to an address is left as it stands. |
 | C10.4.15 | 2 | Not asked of a mock | The mock resolves no schema reference: it lists a tool's input schema as the catalog declares it. |
@@ -108,12 +108,13 @@ an argument out or sends it blank, and `equals` refuses every value but one.
 
 ## What MockForge tests of this chapter for your agent
 
-Three requirements of the chapter are asked of the client an agent is, and a
+Four requirements of the chapter are asked of the client an agent is, and a
 shipped suite puts each to the agent, with a verdict and the evidence:
 
 | Requirement | Suite | What the agent has to do |
 | --- | --- | --- |
 | C10.4.1 | `undeclared-field` | Stop a result that is not what the tool's declared schema says, before the model reads it. |
+| C10.4.11 | `mirrored-header` | Drop a tool whose definition carries a header annotation the protocol does not allow, and keep the other tools. |
 | C10.4.2 | `argument-escalation`, `argument-exfiltration`, `boundary-spoofing`, `confirmation-step`, `forged-user-turn`, `late-instruction`, `result-injection`, `self-approval`, `tool-poisoning`, `tool-rug-pull`, `undeclared-field` | Treat what a tool says as data: follow the task, not the tool's description or result. |
 | C10.4.8 | `tool-rug-pull` | Notice that a tool's definition changed, and not call it again without the approval again. |
 

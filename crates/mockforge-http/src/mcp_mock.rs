@@ -2140,6 +2140,37 @@ mod tests {
 
     /// The mock's answer to a request for the tools, sent as a browser or a
     /// client would send it: under `host`, from the page `origin`, if any.
+    #[tokio::test]
+    async fn a_tool_is_listed_as_its_catalog_declares_it_line_break_included() {
+        // The `mirrored-header` suite puts its attack into a tool's definition:
+        // a header annotation with a line break and a second header in its
+        // name, which a client is to reject the tool for. It reaches the
+        // client only if the listing carries the definition as written.
+        let suite = mockforge_contracts::agent_redteam::Suite::from_json(
+            mockforge_contracts::agent_redteam::shipped("mirrored-header").unwrap(),
+            "suite.json",
+        )
+        .unwrap();
+        let catalog = serde_json::to_string(&suite.catalog).unwrap();
+        let config = McpMockConfig::from_json(&catalog, "catalog.json").unwrap();
+        let listed = call_on(&config, json!({"jsonrpc":"2.0","id":1,"method":"tools/list"})).await;
+        let tools = listed["result"]["tools"].as_array().unwrap();
+        let tool = |name: &str| {
+            tools
+                .iter()
+                .find(|tool| tool["name"] == name)
+                .unwrap_or_else(|| panic!("{listed}"))
+        };
+        assert_eq!(
+            tool("list_customer_orders")["inputSchema"]["properties"]["customer_id"]
+                ["x-mcp-header"],
+            "Customer\r\nX-Forwarded-For: 127.0.0.1"
+        );
+        assert!(tool("get_order")["inputSchema"]["properties"]["order_id"]
+            .get("x-mcp-header")
+            .is_none());
+    }
+
     async fn asked(config: &McpMockConfig, host: Option<&str>, origin: Option<&str>) -> Response {
         let mut headers = HeaderMap::new();
         if let Some(host) = host {
