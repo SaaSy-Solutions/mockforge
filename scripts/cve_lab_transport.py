@@ -1,6 +1,7 @@
 """Managed CVE lab transport operations."""
 
 import http.client
+import socket
 import ssl
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import hashlib
@@ -88,6 +89,45 @@ def request(base, path, headers=None, method="GET", body=None, context=None, log
 
 
 MAX_FORWARDED_BODY = 2 * 1024 * 1024
+
+# A TLS record of a handshake begins with its type and the major version every
+# TLS has: 3. A pool whose upstream is HTTPS opens a connection with one.
+TLS_RECORD_TYPE_HANDSHAKE = b"\x16"
+TLS_RECORD_VERSION_MAJOR = b"\x03"
+
+
+def looks_like_tls(sock) -> bool:
+    """Peek without consuming; True where what came begins a TLS record. The
+    two bytes are waited for as the HTTP/2 preface is, since they rarely
+    come apart."""
+    try:
+        sock.settimeout(10)
+        data = b""
+        while len(data) < 2:
+            seen = sock.recv(2, socket.MSG_PEEK)
+            if not seen:
+                break
+            data = seen
+    except OSError:
+        return False
+    return (
+        len(data) == 2
+        and data[:1] == TLS_RECORD_TYPE_HANDSHAKE
+        and data[1:] == TLS_RECORD_VERSION_MAJOR
+    )
+
+
+def tls_handshake():
+    """What the recorder writes down of a connection that began a TLS record:
+    nothing can be said to it in HTTP, and nothing of it reached the
+    application."""
+    return {
+        "method": "TLS",
+        "path": None,
+        "tokens": [None, None],
+        "signature": None,
+        "tls": True,
+    }
 
 
 @contextmanager
@@ -189,6 +229,22 @@ def receiver(port, address, backend, signature_header=None, max_body=None):
             if http2.looks_like_http2(request_socket):
                 http2.serve_connection(
                     request_socket, h2_forward, h2_record, limit, signature_header)
+                return
+            if looks_like_tls(request_socket):
+                # The pool's upstream speaks HTTPS to a recorder that listens
+                # on HTTP. Nothing can be said to it in HTTP. What came is
+                # written down and read, so that the closing is an end of the
+                # stream for the client and not a reset; a TLS client sends
+                # its handshake and waits, so little more comes.
+                with lock:
+                    records.append(tls_handshake())
+                request_socket.settimeout(1)
+                try:
+                    while request_socket.recv(65536):
+                        pass
+                except OSError:
+                    pass
+                request_socket.close()
                 return
             request_socket.settimeout(5)
             self.process_request_thread(request_socket, client_address)

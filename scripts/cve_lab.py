@@ -412,6 +412,23 @@ def run(args):
                             }
                             for variant_id, label in variant_verdicts.items()
                         }
+                    # A pool whose upstream is HTTPS speaks TLS to the recorder,
+                    # which listens on HTTP: the handshake is seen, and nothing
+                    # the target answers arrives intact.
+                    handshakes = sum(
+                        1 for record in records[target_start:] if record.get("tls")
+                    )
+                    if handshakes:
+                        report["recorder_tls_handshakes"] = handshakes
+                        if verdict == "inconclusive":
+                            if not reason.endswith((".", "!", "?")):
+                                reason += "."
+                            reason += (
+                                f" The recorder saw {handshakes} TLS handshake(s) on its "
+                                "endpoint, which listens on HTTP: the pool's upstream "
+                                "speaks HTTPS to it. Point the LB/WAAP's upstream at "
+                                f"http://{args.listen_address}:{args.origin_port}."
+                            )
                     report["phases"]["target"] = "tested"
                     report.update(
                         verdict=verdict,
