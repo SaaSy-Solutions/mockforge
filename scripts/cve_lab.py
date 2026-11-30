@@ -14,8 +14,10 @@ import uuid
 from cve_lab_catalog import CATALOG, CVE, DETECT_PACKS, PACKS, validate_data_driven_pack
 from cve_lab_detect import detect
 from cve_lab_engine import (
+    DEFAULT_ANSWER_SECONDS,
     DEFAULT_MEMORY,
     DEFAULT_READINESS_SECONDS,
+    answer_seconds,
     cleanup,
     doctor,
     host_network_probe,
@@ -133,11 +135,17 @@ def run_plan_lines(args):
     app = PACKS[args.cve]["app"]
     memory = memory_limit(app)
     budget = readiness_budget(app)
+    patience = answer_seconds(app)
     if (memory, budget) != (DEFAULT_MEMORY, DEFAULT_READINESS_SECONDS):
         lines.append(
             f"Reviewed allowances for this pack: {memory} of memory and up to "
             f"{budget} seconds to start (other packs: {DEFAULT_MEMORY}, "
             f"{DEFAULT_READINESS_SECONDS} seconds)"
+        )
+    if patience != DEFAULT_ANSWER_SECONDS:
+        lines.append(
+            f"Reviewed allowance for this pack: up to {patience} seconds to answer "
+            f"one request (other packs: {DEFAULT_ANSWER_SECONDS} seconds)"
         )
     if pack_catalog.get("image_status") == "pending-lab-host-review":
         lines.append(
@@ -159,6 +167,7 @@ def run(args):
     # A pack's reviewed allowances are checked before anything is downloaded.
     memory_limit(pack["app"])
     readiness_budget(pack["app"])
+    patience = answer_seconds(pack["app"])
     if (
         pack["baseline_gate"] == "data-driven"
         or pack["classifier"] == "data-driven"
@@ -206,6 +215,8 @@ def run(args):
         },
         "target_contacted": False,
         "runtime_patch_evidence": "unverified",
+        # How long the recorder and the scanner waited for one answer.
+        "answer_seconds": patience,
         "sent_requests": "sent_requests.jsonl",
         "scope": "Selected CVE lab reproduction and request-blocking regression, not comprehensive CVE coverage",
     }
@@ -275,6 +286,7 @@ def run(args):
                 backend,
                 signature_header=pack["probe"].get("signature_header"),
                 max_body=(pack.get("exploit") or {}).get("max_forwarded_body"),
+                answer_seconds=patience,
             ) as records:
                 origin = f"http://{direct_host}:{args.origin_port}"
                 print(
@@ -284,11 +296,17 @@ def run(args):
                 direct_baseline_started = True
                 report["phases"].update(setup="finished", baseline="ran")
                 baseline_control = control(
-                    pack, origin, run_id, "baseline-control", context=tls_context
+                    pack,
+                    origin,
+                    run_id,
+                    "baseline-control",
+                    context=tls_context,
+                    timeout=patience,
                 )
                 baseline = probe(
                     args.engine, origin, output, "baseline", run_id, pack,
                     insecure=args.skip_tls_verify,
+                    patience=patience,
                 )
                 report.update(
                     baseline=baseline,

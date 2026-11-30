@@ -12,21 +12,24 @@ import uuid
 import http.client
 from contextlib import contextmanager
 from cve_lab_catalog import LABEL
-from cve_lab_transport import request
+from cve_lab_transport import DEFAULT_ANSWER_SECONDS, request
 import re
 
 
 ALLOWED_APP_CAPABILITIES = frozenset(("SETUID", "SETGID", "CHOWN"))
 
 # What every lab application container gets unless its pack, as reviewed
-# data, says it needs more: a memory cap and a readiness budget. Both have
-# an upper bound here so a pack cannot turn the lab into an unbounded load
-# on the host, and both are checked before anything is downloaded.
+# data, says it needs more: a memory cap, a readiness budget and a budget to
+# answer one request in. All have an upper bound here so a pack cannot turn
+# the lab into an unbounded load on the host, and all are checked before
+# anything is downloaded.
 DEFAULT_MEMORY = "1g"
 MAX_MEMORY_MIB = 4096
 DEFAULT_READINESS_SECONDS = 90
 MAX_READINESS_SECONDS = 300
 MIN_READINESS_SECONDS = 10
+MAX_ANSWER_SECONDS = 60
+MIN_ANSWER_SECONDS = 5
 
 
 def memory_limit(app):
@@ -50,6 +53,20 @@ def readiness_budget(app):
         raise RuntimeError(
             f"app.readiness_seconds must be between {MIN_READINESS_SECONDS} "
             f"and {MAX_READINESS_SECONDS}"
+        )
+    return value
+
+
+def answer_seconds(app):
+    """Seconds one request to the application is waited for: by the recorder,
+    which forwards it, and by the scanner, which sends it."""
+    value = app.get("answer_seconds", DEFAULT_ANSWER_SECONDS)
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise RuntimeError("app.answer_seconds must be a whole number of seconds")
+    if not MIN_ANSWER_SECONDS <= value <= MAX_ANSWER_SECONDS:
+        raise RuntimeError(
+            f"app.answer_seconds must be between {MIN_ANSWER_SECONDS} "
+            f"and {MAX_ANSWER_SECONDS}"
         )
     return value
 
