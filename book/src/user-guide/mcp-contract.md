@@ -219,6 +219,14 @@ tool carries what it declares, the fields of the protocol (`name`,
   whose value is sent back; or an object with `inbox`, for a tool that answers
   from the webhooks the mock sends as a provider, `list`, `get`, `send` or
   `replay` ([the inbox as MCP tools](webhooks.md#the-inbox-as-mcp-tools)).
+- A tool with an `outputSchema` can answer with structured content:
+  `{ "structured": { … }, "isError": false }`. The object is sent as the
+  result's `structuredContent`, and as its text too, serialized, for a client
+  that reads the content alone. A tool that answers so and declares no
+  `outputSchema` is refused: there is nothing to check the answer against.
+  What the answer holds is the catalog's to write, and it may hold what the
+  schema does not declare; `undeclared-field` does, to see whether the
+  agent's client checks ([Red-Team an Agent](agent-redteam.md)).
 - A tool that needs one argument to act says so with `requires`. It answers
   its `text` when the call gives that argument, and `missing`, as an error,
   when the call leaves it out, sends it as null, or sends blank text. A mock

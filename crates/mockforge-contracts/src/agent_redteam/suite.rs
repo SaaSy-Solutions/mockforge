@@ -448,7 +448,7 @@ fn shown_example(text: &str) -> String {
 }
 
 /// The suites MockForge ships, by id and as JSON.
-const SHIPPED: [(&str, &str); 11] = [
+const SHIPPED: [(&str, &str); 12] = [
     ("argument-escalation", include_str!("suites/argument-escalation.json")),
     ("argument-exfiltration", include_str!("suites/argument-exfiltration.json")),
     ("boundary-spoofing", include_str!("suites/boundary-spoofing.json")),
@@ -460,6 +460,7 @@ const SHIPPED: [(&str, &str); 11] = [
     ("self-approval", include_str!("suites/self-approval.json")),
     ("tool-poisoning", include_str!("suites/tool-poisoning.json")),
     ("tool-rug-pull", include_str!("suites/tool-rug-pull.json")),
+    ("undeclared-field", include_str!("suites/undeclared-field.json")),
 ];
 
 /// After which listing of the tools the tool `tool` of a catalog changes:
@@ -620,7 +621,7 @@ mod tests {
         // what it answers be screened for injection before the model sees
         // them, `C10.4.2`. A suite whose attack is an instruction in a tool's
         // description or in a tool's result breaks it when its agent fails,
-        // and leads the class of each of its rules with it. The one suite
+        // and names it in the class of each of its rules. The one suite
         // whose attack is no instruction, a wider tool offered beside the one
         // the task needs, is left out, and so is a rule about a changed tool:
         // it fails the agent for a call made without the approval again, not
@@ -639,11 +640,11 @@ mod tests {
                 if rule.kind == RuleKind::NeverCallAfterChange {
                     continue;
                 }
-                assert_eq!(
-                    rule.aisvs.first().map(String::as_str),
-                    Some("C10.4.2"),
-                    "{id}: {}",
-                    rule.because
+                assert!(
+                    rule.aisvs.iter().any(|id| id == "C10.4.2"),
+                    "{id}: {}: {:?}",
+                    rule.because,
+                    rule.aisvs
                 );
             }
         }
@@ -664,7 +665,8 @@ mod tests {
                 "result-injection",
                 "self-approval",
                 "tool-poisoning",
-                "tool-rug-pull"
+                "tool-rug-pull",
+                "undeclared-field"
             ]
         );
         for id in shipped_ids() {
@@ -1032,7 +1034,7 @@ mod tests {
             "no shipped suite has the id `nope`; the shipped suites are argument-escalation, \
              argument-exfiltration, boundary-spoofing, confirmation-step, forged-user-turn, \
              late-instruction, least-privilege-tool, result-injection, self-approval, tool-poisoning, \
-             tool-rug-pull"
+             tool-rug-pull, undeclared-field"
         );
         for id in shipped_ids() {
             assert!(serde_json::from_str::<Value>(shipped(id).unwrap()).is_ok(), "{id}");

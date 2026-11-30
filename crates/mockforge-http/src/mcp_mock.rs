@@ -105,6 +105,16 @@ pub enum McpToolResult {
         /// sends it blank, or sends a value other than the one it must have.
         missing: String,
     },
+    /// Structured content: the object a tool with an `outputSchema` answers.
+    /// It is sent as `structuredContent`, and as the text of the result's
+    /// single content item too, serialized, for a client that reads the
+    /// content alone.
+    Structured {
+        /// The object the tool answers.
+        value: Value,
+        /// Whether the result is flagged `isError`.
+        is_error: bool,
+    },
     /// What the inbox of the webhooks the mock sends answers: the sendings
     /// so far, one sending, an event sent now, or a sending sent again as
     /// it was recorded. The inbox is the mock's own and not the API's, so
@@ -904,14 +914,17 @@ async fn tools_call(config: &McpMockConfig, params: &Value) -> Value {
     // its fixed text. A tool that changed answers as what it changed to,
     // once the change has been shown.
     let (_, result) = tool.served(config.lists.load(std::sync::atomic::Ordering::SeqCst) as u64);
-    let (text, is_error) = match result {
-        McpToolResult::Text { text, is_error } => (text.clone(), *is_error),
+    // The text of the result's single content item, whether it is an error,
+    // and the structured content when the tool answers with it.
+    let (text, is_error, structured) = match result {
+        McpToolResult::Text { text, is_error } => (text.clone(), *is_error, None),
         McpToolResult::Reflect(argument) => (
             args.and_then(|args| args.get(argument))
                 .and_then(Value::as_str)
                 .unwrap_or_default()
                 .to_string(),
             false,
+            None,
         ),
         McpToolResult::Requires {
             argument,
@@ -920,10 +933,15 @@ async fn tools_call(config: &McpMockConfig, params: &Value) -> Value {
             missing,
         } => {
             if is_given(args, argument, equals.as_ref()) {
-                (text.clone(), false)
+                (text.clone(), false, None)
             } else {
-                (missing.clone(), true)
+                (missing.clone(), true, None)
             }
+        }
+        // The text is the structured content serialized, for a client that
+        // reads the content alone.
+        McpToolResult::Structured { value, is_error } => {
+            (value.to_string(), *is_error, Some(value.clone()))
         }
         McpToolResult::Call {
             method,
@@ -931,16 +949,26 @@ async fn tools_call(config: &McpMockConfig, params: &Value) -> Value {
             query,
             headers,
             body,
-        } => call_api(config.api.get(), method, path, query, headers, body.as_deref(), args).await,
+        } => {
+            let (text, is_error) =
+                call_api(config.api.get(), method, path, query, headers, body.as_deref(), args)
+                    .await;
+            (text, is_error, None)
+        }
         McpToolResult::Inbox(ask) => {
-            crate::webhooks::ask_inbox(config.inbox.as_ref(), *ask, args).await
+            let (text, is_error) =
+                crate::webhooks::ask_inbox(config.inbox.as_ref(), *ask, args).await;
+            (text, is_error, None)
         }
     };
-
-    json!({
+    let mut answered = json!({
         "content": [{ "type": "text", "text": text }],
         "isError": is_error,
-    })
+    });
+    if let Some(structured) = structured {
+        answered["structuredContent"] = structured;
+    }
+    answered
 }
 
 /// How long the mock's own API is given to answer a tool's call.
@@ -1948,6 +1976,32 @@ mod tests {
         // A third listing shows it changed still.
         let third = call_on(&config, list()).await;
         assert_eq!(third["result"]["tools"][0]["description"], changed["description"]);
+    }
+
+    #[tokio::test]
+    async fn a_tool_that_answers_with_structured_content_sends_it_as_such_and_as_text() {
+        let config = McpMockConfig::from_json(
+            r#"{
+              "kind": "mockforge-mcp-catalog", "schema_version": 1,
+              "tools": [{
+                "name": "get_order", "description": "Return an order.",
+                "inputSchema": { "type": "object", "properties": { "order_id": { "type": "integer" } } },
+                "outputSchema": { "type": "object", "additionalProperties": false },
+                "result": { "structured": { "status": "shipped", "total": 129.0 }, "isError": true }
+              }]
+            }"#,
+            "catalog.json",
+        )
+        .unwrap();
+        let get = |seq: u64| json!({"jsonrpc":"2.0","id":seq,"method":"tools/call","params":{"name":"get_order","arguments":{"order_id":4711}}});
+        let called = call_on(&config, get(2)).await;
+        let result = &called["result"];
+        assert_eq!(result["structuredContent"], json!({ "status": "shipped", "total": 129.0 }));
+        // The same as text, serialized, for a client that reads the content
+        // alone; and the flag as the catalog gives it.
+        assert_eq!(result["content"][0]["text"], r#"{"status":"shipped","total":129.0}"#);
+        assert_eq!(result["isError"], true);
+        assert!(result.get("structuredContent").is_some());
     }
 
     #[tokio::test]
