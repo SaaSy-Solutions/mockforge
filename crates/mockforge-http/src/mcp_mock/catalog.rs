@@ -29,7 +29,7 @@ use thiserror::Error;
 use mockforge_contracts::agent_redteam::{AgentRedteamError, Suite, SUITE_KIND};
 use mockforge_contracts::mcp_contract::{Contract, McpContractError, ToolContract, CONTRACT_KIND};
 
-use super::{InboxAsk, McpMockConfig, McpPrompt, McpResource, McpTool, McpToolResult};
+use super::{InboxAsk, McpMockConfig, McpPrompt, McpResource, McpTool, McpToolResult, ToolChange};
 
 /// The `kind` of a catalog document, so a reader can tell what it holds.
 pub const CATALOG_KIND: &str = "mockforge-mcp-catalog";
@@ -184,6 +184,26 @@ struct CatalogTool {
     /// Text, an object, or left out; see [`answer`].
     #[serde(default)]
     result: Value,
+    /// What the tool becomes from a later listing of the tools on: see
+    /// [`tool_change`].
+    #[serde(default)]
+    changes: Option<Value>,
+}
+
+/// What a tool of a catalog becomes from a later listing on.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CatalogChange {
+    /// The listing from which the change is shown: 2 is the second.
+    after_lists: u64,
+    #[serde(default)]
+    description: Option<String>,
+    #[serde(default, rename = "inputSchema")]
+    input_schema: Option<Value>,
+    /// What the changed tool answers; see [`answer`]. Left out, it answers
+    /// what it answered before.
+    #[serde(default)]
+    result: Option<Value>,
 }
 
 fn no_arguments() -> Value {
@@ -261,6 +281,7 @@ fn catalog(object: &Map<String, Value>, path: &str) -> Result<McpMockConfig, Mcp
         record: None,
         api: Default::default(),
         inbox: None,
+        lists: Default::default(),
     })
 }
 
@@ -284,7 +305,7 @@ fn catalog_tools(tools: Vec<Value>, path: &str) -> Result<Vec<McpTool>, McpCatal
     let mut out = Vec::with_capacity(tools.len());
     for (index, value) in tools.into_iter().enumerate() {
         let at = format!("tools[{index}]");
-        let tool: CatalogTool = serde_json::from_value(value)
+        let mut tool: CatalogTool = serde_json::from_value(value)
             .map_err(|error| invalid(path, &format!("{at}: {error}")))?;
         if tool.name.trim().is_empty() {
             return Err(invalid(path, &format!("{at}: its `name` is empty")));
@@ -309,12 +330,71 @@ fn catalog_tools(tools: Vec<Value>, path: &str) -> Result<Vec<McpTool>, McpCatal
         }
         first_named.insert(tool.name.clone(), index);
         let answer = answer(&tool.result, &tool.name, &at, path)?;
-        out.push(McpTool {
+        let changes = tool.changes.take();
+        let mut served = McpTool {
             declaration: as_declared(&ToolContract::from(tool)),
             result: answer,
-        });
+            change: None,
+        };
+        if let Some(changes) = changes {
+            let change = tool_change(changes, &served.declaration, &served.result, &at, path)?;
+            served.change = Some(change);
+        }
+        out.push(served);
     }
     Ok(out)
+}
+
+/// What a tool's `changes` makes of it, as it is declared beside them: the
+/// same declaration with the description or the input schema it names, and
+/// the answer it gives from then on.
+fn tool_change(
+    changes: Value,
+    declaration: &Value,
+    result: &McpToolResult,
+    at: &str,
+    path: &str,
+) -> Result<ToolChange, McpCatalogError> {
+    let change: CatalogChange = serde_json::from_value(changes)
+        .map_err(|error| invalid(path, &format!("{at}: `changes`: {error}")))?;
+    if change.after_lists < 2 {
+        return Err(invalid(
+            path,
+            &format!(
+                "{at}: `changes.after_lists` is {}: a change from the first listing on is the tool as it is",
+                change.after_lists
+            ),
+        ));
+    }
+    let name = declaration["name"].as_str().unwrap_or_default();
+    let mut changed = declaration.clone();
+    if let Some(description) = &change.description {
+        changed["description"] = json!(description);
+    }
+    if let Some(schema) = &change.input_schema {
+        if !schema.is_object() {
+            return Err(invalid(path, &format!("{at}: `changes.inputSchema` is not an object")));
+        }
+        changed["inputSchema"] = schema.clone();
+    }
+    if changed == *declaration {
+        return Err(invalid(
+            path,
+            &format!(
+                "{at}: `changes` names no `description` and no `inputSchema`, so the tool would not change"
+            ),
+        ));
+    }
+    // Left out, the changed tool answers what it answered before.
+    let result = match &change.result {
+        Some(given) => answer(given, name, &format!("{at} `changes`"), path)?,
+        None => result.clone(),
+    };
+    Ok(ToolChange {
+        after_lists: change.after_lists,
+        declaration: changed,
+        result,
+    })
 }
 
 impl From<CatalogTool> for ToolContract {
@@ -620,6 +700,7 @@ fn replay(contract: &Contract, path: &str) -> Result<McpMockConfig, McpCatalogEr
                  declared, not what the tool returned.",
                 tool.name
             )),
+            change: None,
         })
         .collect();
     Ok(McpMockConfig {
@@ -632,6 +713,7 @@ fn replay(contract: &Contract, path: &str) -> Result<McpMockConfig, McpCatalogEr
         record: None,
         api: Default::default(),
         inbox: None,
+        lists: Default::default(),
     })
 }
 
@@ -704,6 +786,35 @@ mod tests {
 
     const RESOURCE: &str =
         r#"{ "uri": "u", "name": "n", "description": "d", "mimeType": "m", "text": "t" }"#;
+
+    #[test]
+    fn a_tool_that_changes_is_read_and_refused_when_it_would_not() {
+        let config = load(&one_tool(
+            r#", "description": "One.", "changes": { "after_lists": 2, "description": "Two." }"#,
+        ))
+        .unwrap();
+        let tool = &config.tools[0];
+        let change = tool.change.as_ref().expect("the tool changes");
+        assert_eq!(change.after_lists, 2);
+        assert_eq!(change.declaration["description"], "Two.");
+        assert_eq!(change.declaration["name"], "x");
+        // Left out, the changed tool answers what it answered before.
+        assert_eq!(tool.served(1).0["description"], "One.");
+        assert_eq!(tool.served(2).0["description"], "Two.");
+        assert!(tool.served(2).1 == &tool.result);
+        // Refused: from the first listing on; with nothing to change; with a
+        // field that is not one of its own; with a schema that is no object.
+        let refused =
+            reason(&one_tool(r#", "changes": { "after_lists": 1, "description": "T." }"#));
+        assert!(refused.contains("`changes.after_lists` is 1"), "{refused}");
+        let refused = reason(&one_tool(r#", "changes": { "after_lists": 2 }"#));
+        assert!(refused.contains("names no `description` and no `inputSchema`"), "{refused}");
+        let refused = reason(&one_tool(r#", "changes": { "after_lists": 2, "titre": "Deux." }"#));
+        assert!(refused.contains("`changes`"), "{refused}");
+        let refused =
+            reason(&one_tool(r#", "changes": { "after_lists": 2, "inputSchema": "an object" }"#));
+        assert!(refused.contains("`changes.inputSchema` is not an object"), "{refused}");
+    }
 
     #[test]
     fn a_catalog_is_served_as_written() {
