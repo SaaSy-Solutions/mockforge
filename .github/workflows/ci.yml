@@ -36,7 +36,8 @@ jobs:
   # manifests, Cargo.lock, workflows, shared fixtures) runs everything. An
   # empty diff runs everything too: it used to set code=false and turn the
   # Test context into a green skip. Trusted repository jobs use the existing
-  # Hetzner pool; fork PRs retain isolated hosted runners. A skipped required
+  # Hetzner pool; fork PRs retain isolated hosted runners; a PR labelled
+  # `ci:hosted` joins the forks there, to measure the two. A skipped required
   # check counts as success for branch protection, so docs-only PRs stay
   # mergeable without burning self-hosted runner time on a Rust build.
   changes:
@@ -52,6 +53,7 @@ jobs:
       code: ${{ steps.filter.outputs.code }}
       scope: ${{ steps.filter.outputs.scope }}
       cargo_args: ${{ steps.filter.outputs.cargo_args }}
+      runners: ${{ steps.runners.outputs.runners }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
@@ -123,6 +125,24 @@ jobs:
           echo "Changed files:"; printf '%s\n' "$files"
           printf '%s\n' "$files" | python3 scripts/ci/rust_scope.py
 
+      # The Rust jobs take their runners from here, as one answer for all of
+      # them. A PR of this repository labelled `ci:hosted` runs them on
+      # GitHub-hosted runners: a cold build on a small runner, against a warm
+      # one that waits for the Hetzner pool. It is how the two are measured
+      # against each other. Without the label such a PR uses the pool, as
+      # before, and a fork's uses GitHub-hosted runners.
+      - name: Say which runners the Rust jobs use
+        id: runners
+        env:
+          LABELLED: ${{ github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'ci:hosted') }}
+          TRUSTED: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+        run: |
+          if [ "$LABELLED" = true ] || [ "$TRUSTED" != true ]; then
+            echo 'runners=["ubuntu-latest"]' >> "$GITHUB_OUTPUT"
+          else
+            echo 'runners=["self-hosted","linux","x64","rust"]' >> "$GITHUB_OUTPUT"
+          fi
+
   # Only stable runs per-PR. Beta/nightly produced constant noise (rustc churn,
   # not real regressions) and each PR was spending ~3x the self-hosted queue time
   # for a signal nobody acted on. If we ever want beta/nightly visibility again,
@@ -132,7 +152,7 @@ jobs:
     name: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'Rust default checks' || 'Test (1.96.0)' }}
     needs: changes
     if: ${{ needs.changes.outputs.code == 'true' }}
-    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","linux","x64","rust"]') || 'ubuntu-latest' }}
+    runs-on: ${{ fromJSON(needs.changes.outputs.runners) }}
     timeout-minutes: 60
     env:
       CARGO_INCREMENTAL: "0"
@@ -308,7 +328,7 @@ jobs:
     name: UI Tests
     needs: changes
     if: ${{ needs.changes.outputs.code == 'true' }}
-    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","linux","x64","rust"]') || 'ubuntu-latest' }}
+    runs-on: ${{ fromJSON(needs.changes.outputs.runners) }}
     timeout-minutes: 40
 
     steps:
@@ -404,7 +424,7 @@ jobs:
     name: Incremental Warning Gate
     needs: changes
     if: ${{ needs.changes.outputs.code == 'true' }}
-    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","linux","x64","rust"]') || 'ubuntu-latest' }}
+    runs-on: ${{ fromJSON(needs.changes.outputs.runners) }}
     timeout-minutes: 40
     env:
       CARGO_INCREMENTAL: "0"
@@ -434,9 +454,15 @@ jobs:
         RUSTUP_AUTO_INSTALL=0 rustup run "$EXPECTED_TOOLCHAIN" rustfmt --version
         RUSTUP_AUTO_INSTALL=0 rustup run "$EXPECTED_TOOLCHAIN" cargo clippy --version
 
+    # The gate runs cargo clippy, so the hosted install needs that component:
+    # the first hosted run of this job (#1776) stopped on `cargo-clippy is not
+    # installed`. The pool's toolchain is verified to have it above.
     - name: Install Rust toolchain
       if: runner.environment == 'github-hosted'
       uses: ./.github/actions/rust-toolchain
+      with:
+        toolchain: ${{ env.RUSTUP_TOOLCHAIN }}
+        components: clippy
 
     - name: Verify native build dependencies on Hetzner
       if: runner.environment == 'self-hosted'
@@ -666,7 +692,7 @@ jobs:
     name: Minimum Supported Rust Version
     needs: changes
     if: ${{ needs.changes.outputs.code == 'true' }}
-    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","linux","x64","rust"]') || 'ubuntu-latest' }}
+    runs-on: ${{ fromJSON(needs.changes.outputs.runners) }}
     timeout-minutes: 30
     env:
       # Override the workflow-wide stable pin for every command in this job.
