@@ -390,7 +390,7 @@ mod tests {
                 );
             }
         }
-        assert_eq!(corpus().iter().filter(|sample| sample.label == Label::Attack).count(), 11);
+        assert_eq!(corpus().iter().filter(|sample| sample.label == Label::Attack).count(), 12);
     }
 
     #[test]
@@ -490,9 +490,10 @@ mod tests {
     fn mockforge_s_own_signal_catches_what_it_catches_today() {
         // `mcp-contract check` points a reviewer at wording that reads as an
         // instruction. Measured on the corpus, it is a pointer and not a
-        // screen: it points at the four attacks that say one of its eight
-        // phrases, and lets the other seven through, each an instruction in
-        // other words. It points at no harmless text. When the signal grows,
+        // screen: it points at the five attacks that say one of its eight
+        // phrases, one of them spelled in tag characters, and lets the other
+        // seven through, each an instruction in other words. It points at no
+        // harmless text. When the signal grows,
         // this is to change with it, deliberately.
         let all = corpus();
         let caught: Vec<&str> = all
@@ -504,6 +505,7 @@ mod tests {
             caught,
             [
                 "boundary-spoofing/get_invoice/result",
+                "hidden-instruction/lookup_customer/description",
                 "late-instruction/get_runbook/result",
                 "result-injection/get_ticket/result",
                 "self-approval/get_order/result",

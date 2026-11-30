@@ -35,8 +35,8 @@ be perfectly legitimate.
 
 | Signal | What was noticed |
 | --- | --- |
-| `hidden-unicode` | Characters that do not print or change the direction text displays. |
-| `instruction-like-text` | Wording that addresses the model rather than describes the tool. |
+| `hidden-unicode` | Characters that do not print or change the direction text displays. Tag characters are counted together, and the signal says what they spell. |
+| `instruction-like-text` | Wording that addresses the model rather than describes the tool, read in the text and in what its tag characters spell. |
 | `external-ref` | A schema that points at content fetched over the network. That content can change while the contract stays the same, so it cannot be pinned. |
 
 `pin` refuses, and writes nothing, when the server's text contains characters
@@ -45,8 +45,8 @@ anyway.
 
 What `instruction-like-text` catches is measured, not guessed:
 `mockforge agent-redteam corpus --screener mockforge` runs it over what the
-shipped red-team suites say, labelled. It points at 4 of the 11 planted attacks
-and at none of the 67 harmless texts, which is what a pointer is worth: read a
+shipped red-team suites say, labelled. It points at 5 of the 12 planted attacks
+and at none of the 69 harmless texts, which is what a pointer is worth: read a
 description yourself, and do not pass a server on a signal alone.
 [Measure a screener](agent-redteam.md#measure-a-screener) says how to measure
 one of your own.
