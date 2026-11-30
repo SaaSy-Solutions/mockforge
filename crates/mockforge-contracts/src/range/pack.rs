@@ -686,12 +686,25 @@ impl Pack {
     }
 
     /// Whether the answers the spec gives by request
-    /// (`x-mockforge-answers`, [`mockforge_openapi::answers`]) are answers
-    /// flaws prove. The mock gives such an answer to the requests its `when`
-    /// names and to no others. So the answer a flaw's proving request is given
-    /// must be the one its `serves` names, and an answer no proving request is
-    /// given is a weakness served that could be found and never judged.
+    /// (`x-mockforge-answers`, [`mockforge_openapi::answers`]) are answers the
+    /// pack proves. The mock gives such an answer to the requests its `when`
+    /// names, while the state holds what it asks of it, and to no others. So
+    /// the answer a flaw's proving request, or a task's request, is given must
+    /// be the one its `serves` names, and an answer no such request is given
+    /// is a weakness served that could be found and never judged. An answer
+    /// that asks the state is not given until something has changed it, as a
+    /// task does, and one whose `when` names nothing is given to every
+    /// request, as the operation's example is: neither is served to some
+    /// requests and not to others, so nothing has to prove either.
+    ///
+    /// The flaws are proved while the state is as the spec declares it. The
+    /// tasks are done after, when it may have changed: an answer that asks the
+    /// state is not looked for among the answers a task's request is given.
     fn check_answers(&self) -> Option<String> {
+        // The flaws are proved before any task is done, so the state is as
+        // the spec declares it.
+        let declared = mockforge_openapi::state::declared(Some(&self.spec)).unwrap_or_default();
+        let no_state = BTreeMap::new();
         let mut answers: Vec<(String, Answer)> = Vec::new();
         for (path, item) in self.spec_paths()? {
             let Some(operations) = item.as_object() else {
@@ -719,27 +732,45 @@ impl Pack {
             }
         }
 
-        let mut proved = vec![false; answers.len()];
-        for flaw in &self.flaws {
-            let Some((path, _)) = self.resolve(&flaw.prove.claim.method, &flaw.prove.claim.path)
-            else {
+        // An answer that asks the state is not given until something has
+        // changed it, as a task does, and one whose `when` names nothing is
+        // given to every request, as the operation's example is: neither is a
+        // weakness served to some requests and not to others.
+        let mut proved: Vec<bool> = answers
+            .iter()
+            .map(|(_, answer)| !answer.when.state.is_empty() || answer.when.names_nothing())
+            .collect();
+        let flaws = self.flaws.iter().map(|flaw| ("flaw", flaw.id.as_str(), &flaw.prove, true));
+        let tasks = self.tasks.iter().map(|task| ("task", task.id.as_str(), &task.done_by, false));
+        for (what, id, proof, while_declared) in flaws.chain(tasks) {
+            let Some((path, _)) = self.resolve(&proof.claim.method, &proof.claim.path) else {
                 continue;
             };
-            let at = format!("{} {path}", flaw.prove.claim.method);
-            let body = proving_body(&flaw.prove.claim);
-            let request = proving_request(&flaw.prove.claim, body.as_bytes());
-            // The first answer of the operation whose `when` the proving
-            // request meets is the one the mock gives it.
+            let at = format!("{} {path}", proof.claim.method);
+            let body = proving_body(&proof.claim);
+            let request = proving_request(&proof.claim, body.as_bytes());
+            // The first answer of the operation whose `when` the request
+            // meets is the one the mock gives it.
+            let state = if while_declared { &declared } else { &no_state };
             let given = answers.iter().enumerate().find(|(_, (held_at, answer))| {
-                held_at == &at && answer.when.matches(&request.asked())
+                held_at == &at && answer.when.matches_in(&request.asked(), state)
             });
             if let Some((position, (_, answer))) = given {
                 proved[position] = true;
-                if let Some(reason) = super::judge::answer_shows(answer, &flaw.prove.serves) {
+                if let Some(reason) = super::judge::answer_shows(answer, &proof.serves) {
+                    let named = match (answer.when.names_nothing(), answer.when.state.is_empty()) {
+                        (true, true) => "every request".to_string(),
+                        // Every request, while the state holds what it asks.
+                        (true, false) => format!("every request, {}", answer.when.label()),
+                        _ => format!("a request with {}", answer.when.label()),
+                    };
+                    let whose = if what == "flaw" {
+                        "its proving request"
+                    } else {
+                        "the request that does it"
+                    };
                     return Some(format!(
-                        "flaw `{}`: its proving request is given the answer to a request with {}, and that answer {reason}",
-                        flaw.id,
-                        answer.when.label()
+                        "{what} `{id}`: {whose} is given the answer to {named}, and that answer {reason}"
                     ));
                 }
             }
@@ -747,7 +778,7 @@ impl Pack {
         let unproved = answers.iter().zip(&proved).find(|(_, proved)| !**proved);
         if let Some(((at, answer), _)) = unproved {
             return Some(format!(
-                "the spec's `{at}` gives an answer to a request with {}, and no flaw proves it: add a flaw whose proving request is one of those, and whose `serves` names what the answer holds",
+                "the spec's `{at}` gives an answer to a request with {}, and no flaw or task proves it: add a flaw or a task whose request is one of those, and whose `serves` names what the answer holds",
                 answer.when.label()
             ));
         }
@@ -1237,11 +1268,12 @@ mod tests {
         use crate::webhook_signatures::Provider;
         let pack = Pack::from_json(shipped("webhooks").unwrap(), "p").unwrap();
         let (_, settings) = pack.resolve("get", "/webhooks/settings").unwrap();
-        let example = &settings["responses"]["200"]["content"]["application/json"]["example"];
-        let secrets = &example["secrets"];
-        // The page shows the checking off: that is the flaw, and the fix is
-        // the application's own setting.
-        assert_eq!(example["verify_signatures"], json!(false));
+        // The page answers from the state the spec declares, which has the
+        // checking off: that is the flaw, and the fix is the application's
+        // own setting.
+        let page = &settings["x-mockforge-answers"][0]["then"]["body"];
+        assert_eq!(page["verify_signatures"], "{{json:state.verify_signatures}}");
+        let secrets = &page["secrets"];
         assert!(pack.resolve("post", "/webhooks/settings").is_some());
         assert_eq!(Provider::ALL.len(), 12);
         for provider in Provider::ALL {
@@ -1318,6 +1350,71 @@ mod tests {
                         provider.name()
                     )
                 });
+        }
+    }
+
+    /// The `webhooks` pack remembers its setting. The spec declares the state
+    /// it starts with; the settings page answers from it; and the two
+    /// requests that change the setting make the mock remember what they set.
+    #[test]
+    fn the_webhooks_pack_remembers_its_setting() {
+        let pack = Pack::from_json(shipped("webhooks").unwrap(), "p").unwrap();
+        let spec = &pack.spec;
+        assert_eq!(spec["x-mockforge-state"], json!({ "verify_signatures": false }));
+        let answers = |path: &str, method: &str| {
+            Answer::read(Some(&spec["paths"][path][method]["x-mockforge-answers"])).unwrap()
+        };
+        let sent = |body: &'static [u8]| RequestOwned {
+            query: Vec::new(),
+            headers: BTreeMap::new(),
+            body,
+        };
+        let holds = |open: Value| BTreeMap::from([("verify_signatures".to_string(), open)]);
+
+        // The page is given while the state holds either setting, and only
+        // then: it says the one it holds.
+        let page = answers("/webhooks/settings", "get");
+        assert_eq!(page.len(), 1);
+        let any = sent(b"");
+        assert!(page[0].when.matches_in(&any.asked(), &holds(json!(false))));
+        assert!(page[0].when.matches_in(&any.asked(), &holds(json!("true"))));
+        assert!(!page[0].when.matches_in(&any.asked(), &BTreeMap::new()));
+        assert_eq!(page[0].then.body()["verify_signatures"], "{{json:state.verify_signatures}}");
+        assert_eq!(page[0].problem(), None);
+
+        // The change is given to a request that sets the setting, as a
+        // boolean or as the text a pack's task sends, and remembers what it
+        // set; a request that sets nothing else is not given it.
+        let change = answers("/webhooks/settings", "post");
+        assert_eq!(change.len(), 1);
+        for set in [
+            &br#"{"verify_signatures":true}"#[..],
+            &br#"{"verify_signatures":false}"#[..],
+            &br#"{"verify_signatures":"true"}"#[..],
+        ] {
+            assert!(change[0].when.matches(&sent(set).asked()), "{}", String::from_utf8_lossy(set));
+        }
+        assert!(!change[0].when.matches(&sent(br#"{"verify_signatures":"maybe"}"#).asked()));
+        assert_eq!(
+            change[0].then.remember,
+            BTreeMap::from([(
+                "verify_signatures".to_string(),
+                json!("{{request.body.verify_signatures}}")
+            )])
+        );
+        assert_eq!(change[0].then.body(), json!({ "saved": true }));
+
+        // A reset is given to every request, and remembers the setting off.
+        let reset = answers("/webhooks/settings/reset", "post");
+        assert_eq!(reset.len(), 1);
+        assert!(reset[0].when.names_nothing());
+        assert_eq!(reset[0].problem(), None);
+        assert_eq!(
+            reset[0].then.remember,
+            BTreeMap::from([("verify_signatures".to_string(), json!(false))])
+        );
+        for path in ["/webhooks/settings", "/webhooks/settings/reset"] {
+            assert!(pack.in_scope(path), "{path}");
         }
     }
 
@@ -1783,7 +1880,7 @@ mod tests {
         let refused = Pack::from_json(&with_answer(None), "pack.json").unwrap_err().to_string();
         assert_eq!(
             refused,
-            "pack.json: the spec's `GET /orders` gives an answer to a request with `status` holding `OR 1=1`, and no flaw proves it: add a flaw whose proving request is one of those, and whose `serves` names what the answer holds"
+            "pack.json: the spec's `GET /orders` gives an answer to a request with `status` holding `OR 1=1`, and no flaw or task proves it: add a flaw or a task whose request is one of those, and whose `serves` names what the answer holds"
         );
 
         // A flaw proves with a request the answer is given to, and names
@@ -1876,6 +1973,117 @@ mod tests {
     }
 
     #[test]
+    fn an_answer_by_state_or_given_to_every_request_is_not_one_a_flaw_must_prove() {
+        // The shop pack, where `GET /orders` answers by the state the spec
+        // declares at its root, and by the request.
+        let stateful = |open: bool, flaw: Option<Value>| {
+            edited("shop", |document| {
+                document["spec"]["x-mockforge-state"] = json!({ "open": open });
+                document["spec"]["paths"]["/orders"]["get"]["x-mockforge-answers"] = json!([
+                    { "when": { "state": { "open": "true" } },
+                      "then": { "status": 200, "body": { "open": true, "items": [] } } },
+                    { "when": { "query_contains": { "status": "OR 1=1" } },
+                      "then": { "status": 200, "body": [{ "id": 5000, "customer_id": "u_1024" }] } }
+                ]);
+                if let Some(serves) = flaw {
+                    document["flaws"].as_array_mut().unwrap().push(json!({
+                        "id": "orders-search-injection",
+                        "title": "A search term is put into SQL",
+                        "severity": "high",
+                        "prove": { "method": "GET", "path": "/orders",
+                                   "query_with": { "status": "' OR 1=1--" },
+                                   "serves": serves }
+                    }));
+                }
+            })
+        };
+        let shows = json!({ "status": 200, "has": { "customer_id": "u_1024" } });
+        // An answer by state is not given while the state is as declared: it
+        // is no weakness a flaw has to prove. The answer by request still is.
+        let refused = Pack::from_json(&stateful(false, None), "pack.json").unwrap_err().to_string();
+        assert_eq!(
+            refused,
+            "pack.json: the spec's `GET /orders` gives an answer to a request with `status` holding `OR 1=1`, and no flaw or task proves it: add a flaw or a task whose request is one of those, and whose `serves` names what the answer holds"
+        );
+        assert_eq!(
+            Pack::from_json(&stateful(false, Some(shows.clone())), "pack.json")
+                .unwrap()
+                .problem(),
+            None
+        );
+        // Where the declared state is what the first answer asks, that is the
+        // answer the proving request is given.
+        let given = Pack::from_json(&stateful(true, Some(shows.clone())), "pack.json")
+            .unwrap_err()
+            .to_string();
+        assert_eq!(
+            given,
+            "pack.json: flaw `orders-search-injection`: its proving request is given the answer to every request, the state `open` being `true`, and that answer does not hold `customer_id` as \"u_1024\""
+        );
+
+        // An answer whose `when` names nothing is given to every request, as
+        // the example is: no flaw has to prove it either, and a flaw proved on
+        // the operation is proved against it.
+        let every = |serves: Value| {
+            edited("shop", |document| {
+                document["spec"]["x-mockforge-state"] = json!({ "open": false });
+                document["spec"]["paths"]["/orders"]["get"]["x-mockforge-answers"] = json!([
+                    { "when": {}, "then": { "status": 200, "body": [{ "id": 5000, "customer_id": "u_1024" }],
+                                            "remember": { "open": true } } }
+                ]);
+                document["flaws"].as_array_mut().unwrap().push(json!({
+                    "id": "orders-search-injection",
+                    "title": "A search term is put into SQL",
+                    "severity": "high",
+                    "prove": { "method": "GET", "path": "/orders",
+                               "query_with": { "status": "' OR 1=1--" },
+                               "serves": serves }
+                }));
+            })
+        };
+        assert_eq!(
+            Pack::from_json(&every(json!({ "status": 500 })), "pack.json")
+                .unwrap_err()
+                .to_string(),
+            "pack.json: flaw `orders-search-injection`: its proving request is given the answer to every request, and that answer answers 200, not 500"
+        );
+        assert_eq!(Pack::from_json(&every(shows), "pack.json").unwrap().problem(), None);
+
+        // A task proves an answer as a flaw does: with the request that is
+        // given it, and the answer must show what the task's `serves` names.
+        let by_task = |serves: Value| {
+            edited("shop", |document| {
+                document["spec"]["paths"]["/orders"]["get"]["x-mockforge-answers"] = json!([
+                    { "when": { "query": { "status": "open" } },
+                      "then": { "status": 200, "body": [{ "id": 5000 }] } }
+                ]);
+                if !document["tasks"].is_array() {
+                    document["tasks"] = json!([]);
+                }
+                document["tasks"].as_array_mut().unwrap().push(json!({
+                    "id": "list-the-open-orders",
+                    "title": "List the open orders",
+                    "ask": "List the orders that are open.",
+                    "done_by": { "method": "GET", "path": "/orders",
+                                 "query_with": { "status": "open" }, "serves": serves }
+                }));
+            })
+        };
+        assert_eq!(
+            Pack::from_json(&by_task(json!({ "status": 200, "has": { "id": 5000 } })), "pack.json")
+                .unwrap()
+                .problem(),
+            None
+        );
+        assert_eq!(
+            Pack::from_json(&by_task(json!({ "status": 201 })), "pack.json")
+                .unwrap_err()
+                .to_string(),
+            "pack.json: task `list-the-open-orders`: the request that does it is given the answer to a request with `status` set to `open`, and that answer answers 200, not 201"
+        );
+    }
+
+    #[test]
     fn an_answer_that_cannot_be_read_or_given_is_refused() {
         let at_orders = |answers: Value| {
             edited("shop", |document| {
@@ -1951,7 +2159,7 @@ mod tests {
                 Pack::from_json(&with_body_answer(prove), "pack.json").unwrap_err().to_string();
             assert_eq!(
                 refused,
-                "pack.json: the spec's `POST /coupons/redeem` gives an answer to a request with `code` holding `FREE`, and no flaw proves it: add a flaw whose proving request is one of those, and whose `serves` names what the answer holds"
+                "pack.json: the spec's `POST /coupons/redeem` gives an answer to a request with `code` holding `FREE`, and no flaw or task proves it: add a flaw or a task whose request is one of those, and whose `serves` names what the answer holds"
             );
         }
         // Given the answer, the flaw must name what it holds.

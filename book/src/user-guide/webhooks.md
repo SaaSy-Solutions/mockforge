@@ -387,7 +387,7 @@ The mock can play the application too. An operation that receives a provider's e
 
 Two things to know:
 
-- **Answers have no state.** A settings page of the spec answers from its example, whatever a switch has set. The change is seen in what the receiver does.
+- **The receiver's switch and the spec's state are two things.** A switch turns the checking on and off by the request alone. A page that shows the setting answers from the spec's [`x-mockforge-state`](http-mocking/openapi.md#state) where the spec declares one, as the `webhooks` pack's does, and from its example where it does not. A spec that has both keeps them in step itself: each request that is a switch makes the mock remember what it set.
 - **The router `mockforge serve` builds** is the one that reads the extension. One built by hand from `mockforge_http`'s other builders checks nothing, unless `webhook_receiver::Receivers::from_spec` and its `layer` are given to it.
 ## What is not here yet
 

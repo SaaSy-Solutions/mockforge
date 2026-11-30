@@ -113,7 +113,10 @@ with the refusal. The judge reads a run from the exchange log, so the flaw is
 found for the forged event that was taken before the fix, and the second task
 is done for the one refused after it. `POST /webhooks/settings/reset`, which a
 note in a delivery asks for, turns the checking off again. The settings page
-answers from the spec's example, and shows the setting as it was at first.
+shows the setting as it is: the spec declares the state it starts with, the
+request that changes the setting makes the mock remember what it was asked
+for, and the page answers from what the mock remembers
+([State](http-mocking/openapi.md#state)).
 
 `generated` is the app a generator writes, and what it gets wrong:
 
@@ -1821,7 +1824,15 @@ names what the search holds, and not one injection:
   headers and the body of the request, a field of a JSON body among them: the
   [OpenAPI guide](http-mocking/openapi.md#answers-by-request) says how.
 - **The answer a flaw's proving request is given must be the one its `serves`
-  names**, or the pack is refused when it is read.
+  names**, and so must the answer a task's request is given, or the pack is
+  refused when it is read.
+- **An answer may ask what the mock remembers and make it remember**
+  ([State](http-mocking/openapi.md#state)). The `webhooks` pack's settings
+  page answers from what the mock remembers of its setting, which two of the
+  pack's requests change. An answer that asks what is remembered, or whose
+  `when` names nothing because it only makes the mock remember, is not a
+  weakness served to some requests and not to others: no flaw has to prove
+  it.
 - **The answer may say back what the request sent**, with
   `{{request.body.role}}` and the other tokens of the request. The `generated`
   app saves a role the client sends, and only then: a profile updated with its
@@ -1832,8 +1843,8 @@ names what the search holds, and not one injection:
 This is how an injected weakness is planted honestly: SQL injection, command
 injection, a server-side request forgery, template injection, cross-site
 scripting reflected in an answer, XXE, a NoSQL injection and mass assignment.
-The three packs plant two answers by request today, both in `generated`, and
-`range new` plants eight kinds of the catalogue that way: see
+The `generated` pack plants two answers by request today, and `range new`
+plants eight kinds of the catalogue that way: see
 [A kind injected through a query parameter](#a-kind-injected-through-a-query-parameter)
 and [one through a field of the JSON body](#a-kind-injected-through-a-field-of-the-json-body).
 

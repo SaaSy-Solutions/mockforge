@@ -6,12 +6,13 @@
 use crate::answers::{Answer, RequestOwned};
 use crate::response_selection::{ResponseSelectionMode, ResponseSelector};
 use crate::spec::OpenApiSpec;
+use crate::state::State;
 use mockforge_foundation::ai_response::AiResponseConfig;
 use mockforge_foundation::error::Result;
 use mockforge_foundation::intelligent_behavior::Persona;
 use openapiv3::{Operation, PathItem, ReferenceOr};
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 /// Extract path parameters from an OpenAPI path template
 fn extract_path_parameters(path_template: &str) -> Vec<String> {
@@ -71,7 +72,13 @@ pub struct OpenApiRoute {
     /// The answers the operation gives to requests it names, from its
     /// `x-mockforge-answers` extension ([`crate::answers`]). None for most.
     pub answers: Vec<Answer>,
+    /// The state this route shares with every route of its spec, where the
+    /// spec declares one ([`crate::state`]).
+    remembered: Option<Arc<Mutex<State>>>,
 }
+
+/// A state that holds nothing, for a route whose spec declares none.
+const NO_STATE: State = BTreeMap::new();
 
 /// Whether the tokens of an example are expanded: the variable's value when
 /// it is set, for (`1`, `true`) or against (anything else); else what the
@@ -121,6 +128,7 @@ impl OpenApiRoute {
             }
         });
 
+        let remembered = crate::state::store_of(&spec);
         Self {
             method,
             path,
@@ -134,6 +142,7 @@ impl OpenApiRoute {
             persona,
             response_template_expand: false,
             answers,
+            remembered,
         }
     }
 
@@ -148,14 +157,51 @@ impl OpenApiRoute {
     }
 
     /// The answer the spec gives a request by `x-mockforge-answers`: the
-    /// first of the operation's answers whose `when` it meets. `None` when
-    /// the operation has none, or the request meets none of them.
-    pub fn answer_for<'a>(&'a self, request: &RequestOwned<'a>) -> Option<&'a Answer> {
-        Answer::first(&self.answers, &request.asked())
+    /// first of the operation's answers whose `when` the request meets and
+    /// the state holds ([`crate::state`]). `None` when the operation has
+    /// none, or no answer is met.
+    ///
+    /// What the answer makes the state remember is remembered before this
+    /// returns, so that the answer's own body, said after, sees it.
+    pub fn answer_for<'a>(
+        &'a self,
+        request: &RequestOwned<'a>,
+        path_params: &std::collections::HashMap<String, String>,
+    ) -> Option<&'a Answer> {
+        let met = |held: &State| Answer::first_in(&self.answers, &request.asked(), held);
+        let Some(store) = &self.remembered else {
+            return met(&NO_STATE);
+        };
+        // The answer is found and what it remembers written in one hold of
+        // the state, so that what it was asked of the state is what it changed.
+        let mut held = store.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let answer = met(&held)?;
+        if answer.then.remember.is_empty() {
+            return Some(answer);
+        }
+        let asked = crate::request_template::Asked::in_route(
+            &self.method,
+            &self.path,
+            path_params,
+            &request.query,
+            &request.headers,
+            request.body,
+        );
+        let remembered = crate::request_template::remembered(&answer.then.remember, &asked, &held);
+        held.extend(remembered);
+        Some(answer)
     }
 
-    /// The body of an answer with the tokens that name the request expanded,
-    /// as an example's are: `{{request.body.role}}` is what the request sent.
+    /// The state as it is now, or `None` when the spec declares none.
+    fn state(&self) -> Option<State> {
+        self.remembered
+            .as_ref()
+            .map(|store| store.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone())
+    }
+
+    /// The body of an answer with the tokens that name the request and the
+    /// state expanded: `{{request.body.role}}` is what the request sent, and
+    /// `{{state.role}}` what the mock remembers.
     pub fn answer_body(
         &self,
         answer: &Answer,
@@ -172,7 +218,12 @@ impl OpenApiRoute {
             headers,
             body,
         );
-        crate::request_template::expand(answer.then.body(), &asked)
+        let held = self.state();
+        crate::request_template::expand_with(
+            answer.then.body(),
+            &asked,
+            held.as_ref().unwrap_or(&NO_STATE),
+        )
     }
 
     /// The headers an answer sets, with the tokens that name the request
@@ -194,14 +245,16 @@ impl OpenApiRoute {
             headers,
             body,
         );
+        let held = self.state();
         answer
             .then
             .headers
             .iter()
             .map(|(name, value)| {
-                let expanded = crate::request_template::expand(
+                let expanded = crate::request_template::expand_with(
                     serde_json::Value::String(value.clone()),
                     &asked,
+                    held.as_ref().unwrap_or(&NO_STATE),
                 );
                 (name.clone(), expanded.as_str().unwrap_or(value).to_string())
             })
@@ -1022,6 +1075,7 @@ mod status_code_selection_tests {
     use crate::spec::OpenApiSpec;
     use axum::http::HeaderMap;
     use serde_json::json;
+    use std::collections::{BTreeMap, HashMap};
     use std::sync::Arc;
 
     fn route_from_responses(responses: serde_json::Value) -> OpenApiRoute {
@@ -1183,12 +1237,243 @@ mod status_code_selection_tests {
         assert_eq!(r.answers.len(), 1);
         // The request it names is given it, and no other is.
         let asked = RequestOwned::of("debug=1", &HeaderMap::new(), b"");
-        assert_eq!(r.answer_for(&asked).map(|answer| answer.then.status), Some(500));
+        assert_eq!(
+            r.answer_for(&asked, &HashMap::new()).map(|answer| answer.then.status),
+            Some(500)
+        );
         let other = RequestOwned::of("debug=0", &HeaderMap::new(), b"");
-        assert!(r.answer_for(&other).is_none());
+        assert!(r.answer_for(&other, &HashMap::new()).is_none());
         assert!(route_from_responses(json!({ "200": { "description": "ok" } }))
             .answers
             .is_empty());
+    }
+
+    /// A spec that declares state at its root.
+    fn spec_declaring(state: serde_json::Value) -> Arc<OpenApiSpec> {
+        Arc::new(
+            OpenApiSpec::from_json(json!({
+                "openapi": "3.0.0",
+                "info": {"title": "t", "version": "1.0.0"},
+                "x-mockforge-state": state,
+                "paths": {}
+            }))
+            .expect("valid spec"),
+        )
+    }
+
+    /// A route of a spec.
+    fn route_of(spec: &Arc<OpenApiSpec>, path: &str, operation: serde_json::Value) -> OpenApiRoute {
+        let operation: openapiv3::Operation =
+            serde_json::from_value(operation).expect("valid operation");
+        OpenApiRoute::new("POST".to_string(), path.to_string(), operation, Arc::clone(spec))
+    }
+
+    /// What the route answers a request with: its status, its body and its
+    /// headers, as the handlers give them.
+    type Given = (u16, serde_json::Value, Vec<(String, String)>);
+
+    fn given(route: &OpenApiRoute, path_params: &[(&str, &str)], body: &[u8]) -> Option<Given> {
+        let params: HashMap<String, String> = path_params
+            .iter()
+            .map(|(name, value)| (name.to_string(), value.to_string()))
+            .collect();
+        let request = RequestOwned::of("", &HeaderMap::new(), body);
+        let answer = route.answer_for(&request, &params)?;
+        let answered = route.answer_body(
+            answer,
+            &params,
+            crate::request_template::Query::Text(None),
+            &HeaderMap::new(),
+            body,
+        );
+        let headers = route.answer_headers(
+            answer,
+            &params,
+            crate::request_template::Query::Text(None),
+            &HeaderMap::new(),
+            body,
+        );
+        Some((answer.then.status, answered, headers))
+    }
+
+    #[test]
+    fn an_answer_is_given_by_what_the_state_holds_and_makes_it_remember() {
+        let spec = spec_declaring(json!({ "open": false }));
+        let setting = route_of(
+            &spec,
+            "/setting",
+            json!({
+                "responses": { "200": { "description": "ok" } },
+                "x-mockforge-answers": [
+                    { "when": { "body": { "open": "true" } },
+                      "then": { "status": 200, "body": {"open": true}, "remember": {"open": true} } },
+                    { "when": { "body": { "open": "false" } },
+                      "then": { "status": 200, "body": {"open": false}, "remember": {"open": false} } }
+                ]
+            }),
+        );
+        let page = route_of(
+            &spec,
+            "/setting/page",
+            json!({
+                "responses": { "200": { "description": "ok" } },
+                "x-mockforge-answers": [
+                    { "when": { "state": { "open": "false" } },
+                      "then": { "status": 200, "body": {"open": false, "said": "no"} } },
+                    { "when": { "state": { "open": "true" } },
+                      "then": { "status": 200, "body": {"open": true, "said": "yes"} } }
+                ]
+            }),
+        );
+        let page_says = || given(&page, &[], b"").map(|(_, body, _)| body);
+        // The page answers from the state as it was declared.
+        assert_eq!(page_says(), Some(json!({"open": false, "said": "no"})));
+        // The setting is changed, and the page says so from then on.
+        assert_eq!(
+            given(&setting, &[], br#"{"open": true}"#).map(|(status, ..)| status),
+            Some(200)
+        );
+        assert_eq!(page_says(), Some(json!({"open": true, "said": "yes"})));
+        assert_eq!(
+            given(&setting, &[], br#"{"open": false}"#).map(|(status, ..)| status),
+            Some(200)
+        );
+        assert_eq!(page_says(), Some(json!({"open": false, "said": "no"})));
+        // A request no answer names changes nothing.
+        assert_eq!(given(&setting, &[], br#"{"open": "maybe"}"#), None);
+        assert_eq!(page.state(), Some(BTreeMap::from([("open".to_string(), json!(false))])));
+    }
+
+    #[test]
+    fn what_an_answer_remembers_is_said_by_it_and_by_every_route_of_its_spec() {
+        let spec = spec_declaring(json!({ "last": "" }));
+        let visit = route_of(
+            &spec,
+            "/orders/{id}",
+            json!({
+                "responses": { "200": { "description": "ok" } },
+                "x-mockforge-answers": [
+                    { "when": {}, "then": {
+                        "status": 200,
+                        "body": {"id": "{{request.path.id}}", "last": "{{state.last}}"},
+                        "headers": {"X-Last": "{{state.last}}"},
+                        "remember": {
+                            "last": "{{request.path.id}}",
+                            "seen": {"id": "{{request.path.id}}", "n": 1}
+                        }
+                    } }
+                ]
+            }),
+        );
+        let last = route_of(
+            &spec,
+            "/last",
+            json!({
+                "responses": { "200": { "description": "ok" } },
+                "x-mockforge-answers": [
+                    { "when": { "body": { "ask": "last" } }, "then": {
+                        "status": 200,
+                        "body": {"last": "{{state.last}}", "seen": "{{json:state.seen}}"}
+                    } }
+                ]
+            }),
+        );
+        let last_says = || given(&last, &[], br#"{"ask":"last"}"#).map(|(_, body, _)| body);
+        // What the answer makes the state remember is remembered before its
+        // own body and headers are said: they say it.
+        assert_eq!(
+            given(&visit, &[("id", "5000")], b""),
+            Some((
+                200,
+                json!({"id": "5000", "last": "5000"}),
+                vec![("X-Last".to_string(), "5000".to_string())]
+            ))
+        );
+        // Another route of the same spec says what was remembered, the
+        // object kept as an object.
+        assert_eq!(last_says(), Some(json!({"last": "5000", "seen": {"id": "5000", "n": 1}})));
+        assert_eq!(
+            given(&visit, &[("id", "7")], b"").map(|(_, body, _)| body),
+            Some(json!({"id": "7", "last": "7"}))
+        );
+        assert_eq!(last_says(), Some(json!({"last": "7", "seen": {"id": "7", "n": 1}})));
+    }
+
+    #[test]
+    fn a_spec_that_declares_no_state_remembers_nothing_and_is_asked_none() {
+        // `route_from` builds a spec with no `x-mockforge-state`.
+        let page = route_from(json!({
+            "responses": { "200": { "description": "ok" } },
+            "x-mockforge-answers": [
+                { "when": { "state": { "open": "true" } }, "then": { "body": {"open": "yes"} } },
+                { "when": {}, "then": {
+                    "body": {"open": "{{state.open}}"},
+                    "remember": {"open": true}
+                } }
+            ]
+        }));
+        assert_eq!(
+            given(&page, &[], b"").map(|(status, body, _)| (status, body)),
+            Some((200, json!({"open": "{{state.open}}"})))
+        );
+        // After an answer that would have remembered, no state is held.
+        assert_eq!(page.state(), None);
+        assert_eq!(
+            given(&page, &[], b"").map(|(_, body, _)| body),
+            Some(json!({"open": "{{state.open}}"}))
+        );
+    }
+
+    #[test]
+    fn what_is_remembered_is_a_value_as_the_request_carried_it_or_as_it_is_written() {
+        // A spec that declares `last` and `n`; the other names it comes to
+        // hold are new.
+        let spec = spec_declaring(json!({ "last": "", "n": 0 }));
+        let ask = route_of(
+            &spec,
+            "/ask",
+            json!({
+                "responses": { "200": { "description": "ok" } },
+                "x-mockforge-answers": [
+                    { "when": { "body": { "ask": "last" } }, "then": {
+                        "status": 200,
+                        "remember": {
+                            "last": "{{request.path.id}} of {{request.body.ask}}",
+                            "n": "{{request.body.n}}",
+                            "many": "{{request.body.many}}",
+                            "kept": { "as": "written", "done": true },
+                            "none": "{{request.body.nothing}}",
+                            "part": { "id": "{{request.path.id}}", "when": "{{request.body.when}}" }
+                        }
+                    } }
+                ]
+            }),
+        );
+        given(&ask, &[("id", "7")], br#"{"ask":"last","n":5000,"many":[1,2]}"#);
+        assert_eq!(
+            ask.state(),
+            Some(BTreeMap::from([
+                // As text, whatever the request sent, and several tokens in
+                // one string.
+                ("last".to_string(), json!("7 of last")),
+                ("n".to_string(), json!("5000")),
+                ("many".to_string(), json!("[1,2]")),
+                // As it is written.
+                ("kept".to_string(), json!({ "as": "written", "done": true })),
+            ]))
+        );
+        // A name whose value names what the request did not carry is not
+        // remembered, and keeps what the spec declared or an earlier request
+        // made it hold; an object with one such token inside is not remembered
+        // whole.
+        let held = ask.state().unwrap();
+        assert!(!held.contains_key("none") && !held.contains_key("part"), "{held:?}");
+        // A request that sets one thing leaves the others as they were.
+        given(&ask, &[], br#"{"ask":"last"}"#);
+        let held = ask.state().unwrap();
+        assert_eq!(held["last"], json!("7 of last"));
+        assert_eq!(held["n"], json!("5000"));
+        assert_eq!(held["many"], json!("[1,2]"));
     }
 
     #[test]

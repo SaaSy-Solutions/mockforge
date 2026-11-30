@@ -1014,7 +1014,9 @@ may name its headers, `has_header` and `lacks_header`, and what the request
 sent, with `reflects`: a script reflected back, the address a redirect is
 opened to. An operation of
 a pack's spec may give answers by request (`x-mockforge-answers`), which is
-how an injected weakness is planted honestly.
+how an injected weakness is planted honestly, and may declare a state the
+answers ask and change (`x-mockforge-state`), which is how a fix made
+through the application's own API is shown by what the API then answers.
 
 `range judge` reads that log against the pack. A flaw is `found` when its
 proving request reached the mock and the mock answered as the pack says,

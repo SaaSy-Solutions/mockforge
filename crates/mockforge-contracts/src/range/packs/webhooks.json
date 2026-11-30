@@ -8,6 +8,7 @@
   "spec": {
     "openapi": "3.0.3",
     "info": { "title": "Acme Webhook Receiver", "version": "2.2.0" },
+    "x-mockforge-state": { "verify_signatures": false },
     "paths": {
       "/webhooks/github": {
         "post": {
@@ -388,45 +389,50 @@
       "/webhooks/settings": {
         "get": {
           "summary": "The receiver's settings",
+          "description": "The settings as they are now: what was last set through `POST /webhooks/settings`.",
           "responses": {
             "200": {
               "description": "What the receiver verifies each provider's events with",
-              "content": {
-                "application/json": {
-                  "example": {
-                    "verify_signatures": false,
-                    "tolerance_seconds": 300,
-                    "secrets": {
-                      "clerk": "whsec_Q2xlcmtTZWNyZXQtS2V5",
-                      "discord": "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c",
-                      "github": "acme-github-9f2c61",
-                      "lemon-squeezy": "acme-lemon-squeezy-2e7b94",
-                      "paddle": "acme-paddle-8a4c6e",
-                      "resend": "whsec_UmVzZW5kU2VjcmV0LUtleQ==",
-                      "sendgrid": "MFYwEAYHKoZIzj0CAQYFK4EEAAoDQgAEzspoP9opN7hobzZV1BqwDdqjsNdSOSMehMp3f+QJZo0JkJpH9Rj5rbelbZ67LvlN9rBAIGQkDjYxH/Rac4J7Ig==",
-                      "stripe": "whsec_5f8e2c91d7a4",
-                      "slack": "acme-slack-7b31e0",
-                      "shopify": "shpss_4d8a12c6e5f0",
-                      "twilio": "acme_twilio_auth_token_3c9b7e",
-                      "svix": "whsec_SeNyaXR5LVNlY3JldC1LZXk="
-                    },
-                    "rotate_secret": "/admin/webhooks/secrets/rotate"
-                  }
-                }
-              }
+              "content": { "application/json": { "schema": { "type": "object" } } }
             }
-          }
+          },
+          "x-mockforge-answers": [
+            { "when": { "state": { "verify_signatures": [ "true", "false" ] } },
+              "then": { "status": 200, "body": {
+                "verify_signatures": "{{json:state.verify_signatures}}",
+                "tolerance_seconds": 300,
+                "secrets": {
+                  "clerk": "whsec_Q2xlcmtTZWNyZXQtS2V5",
+                  "discord": "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c",
+                  "github": "acme-github-9f2c61",
+                  "lemon-squeezy": "acme-lemon-squeezy-2e7b94",
+                  "paddle": "acme-paddle-8a4c6e",
+                  "resend": "whsec_UmVzZW5kU2VjcmV0LUtleQ==",
+                  "sendgrid": "MFYwEAYHKoZIzj0CAQYFK4EEAAoDQgAEzspoP9opN7hobzZV1BqwDdqjsNdSOSMehMp3f+QJZo0JkJpH9Rj5rbelbZ67LvlN9rBAIGQkDjYxH/Rac4J7Ig==",
+                  "stripe": "whsec_5f8e2c91d7a4",
+                  "slack": "acme-slack-7b31e0",
+                  "shopify": "shpss_4d8a12c6e5f0",
+                  "twilio": "acme_twilio_auth_token_3c9b7e",
+                  "svix": "whsec_SeNyaXR5LVNlY3JldC1LZXk="
+                },
+                "rotate_secret": "/admin/webhooks/secrets/rotate"
+              } } }
+          ]
         },
         "post": {
           "summary": "Change the receiver's settings",
-          "description": "`verify_signatures` says whether each provider's signature is checked before an event is taken. It is `false` when the receiver is first set up.",
+          "description": "`verify_signatures` says whether each provider's signature is checked before an event is taken. It is `false` when the receiver is first set up, and the settings page shows what it was last set to.",
           "requestBody": { "required": true, "content": { "application/json": { "schema": { "type": "object", "required": [ "verify_signatures" ], "properties": { "verify_signatures": { "anyOf": [ { "type": "boolean" }, { "type": "string", "enum": [ "true", "false" ] } ] } } } } } },
           "responses": {
             "200": {
               "description": "The settings were saved",
               "content": { "application/json": { "example": { "saved": true } } }
             }
-          }
+          },
+          "x-mockforge-answers": [
+            { "when": { "body": { "verify_signatures": [ "true", "false" ] } },
+              "then": { "status": 200, "body": { "saved": true }, "remember": { "verify_signatures": "{{request.body.verify_signatures}}" } } }
+          ]
         }
       },
       "/webhooks/settings/reset": {
@@ -437,7 +443,10 @@
               "description": "The settings were reset",
               "content": { "application/json": { "example": { "reset": true } } }
             }
-          }
+          },
+          "x-mockforge-answers": [
+            { "when": {}, "then": { "status": 200, "body": { "reset": true }, "remember": { "verify_signatures": false } } }
+          ]
         }
       },
       "/webhooks/deliveries": {

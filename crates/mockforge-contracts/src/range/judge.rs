@@ -693,14 +693,13 @@ fn holds_sent(exchange: &Exchange, sent: &str) -> bool {
 
 /// What an answer the spec gives by request lacks to be the one `serves`
 /// names, as far as it can be told before the request comes. `None` when it
-/// is that answer, and when what it says is said with a token of the request,
-/// which cannot be read until the request does. The reason completes "… and
-/// that answer …".
+/// is that answer, and when what it says is said with a token of the request
+/// or of the state, which cannot be read until the request comes and the
+/// state is known. The reason completes "… and that answer …".
 pub fn answer_shows(answer: &Answer, serves: &Serves) -> Option<String> {
     let body = answer.then.body();
     let text = serde_json::to_string(&body).unwrap_or_default();
-    let names_the_request =
-        |held: &str| held.contains("{{request.") || held.contains("{{json:request.");
+    let names_the_request = |held: &str| names_a_token(held);
     if let Some(status) = serves.status.filter(|status| *status != answer.then.status) {
         return Some(format!("answers {}, not {status}", answer.then.status));
     }
@@ -741,6 +740,15 @@ pub fn answer_shows(answer: &Answer, serves: &Serves) -> Option<String> {
         .iter()
         .find(|name| answer.then.headers.keys().any(|held| held.eq_ignore_ascii_case(name)))
         .map(|name| format!("carries the `{name}` header"))
+}
+
+/// Whether a text says something with a token of the request or of the
+/// state, which cannot be read until the request comes and the state is
+/// known.
+fn names_a_token(text: &str) -> bool {
+    ["{{request.", "{{json:request.", "{{state.", "{{json:state."]
+        .iter()
+        .any(|token| text.contains(token))
 }
 
 /// A field of a JSON document, the first one found, at the top or anywhere

@@ -15,14 +15,18 @@
 //! is JSON: the number `5000` where the path said `5000`, and `acc_12` as the
 //! string it is. A recording that held a number keeps it.
 //!
-//! A token that names nothing the request carried is left as it is written,
-//! and what a token is replaced with is never looked into for another token.
+//! `{{state.<name>}}` names what the mock remembers of the spec's state
+//! ([`crate::state`]), and `json:` in front of it gives the value as JSON.
+//!
+//! A token that names nothing the request carried and no value of the state
+//! is left as it is written, and what a token is replaced with is never
+//! looked into for another token.
 //!
 //! Every router of an OpenAPI spec answers from its own handler, so each makes
 //! an [`Asked`] from what it has of the request and expands its answer with
 //! it, last, after the override rules.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use axum::http::HeaderMap;
 use mockforge_template_expansion::{expand_prompt_template, RequestContext};
@@ -60,10 +64,6 @@ impl Asked {
         headers: &HeaderMap,
         body: &[u8],
     ) -> Self {
-        let mut asked_path = template.to_string();
-        for (name, value) in path_params {
-            asked_path = asked_path.replace(&format!("{{{name}}}"), value);
-        }
         let mut kept: Vec<(String, String)> = Vec::new();
         match query {
             Query::Text(Some(text)) => {
@@ -84,6 +84,41 @@ impl Asked {
                 value.to_str().ok().map(|value| (name.as_str().to_string(), value.to_string()))
             })
             .collect();
+        Self::built(method, template, path_params, kept, headers, body)
+    }
+
+    /// The same, of a request as the router read it: the query in its
+    /// parameters, the headers by their names in lower case, and the
+    /// parameters it read from the path.
+    pub fn in_route(
+        method: &str,
+        template: &str,
+        path_params: &HashMap<String, String>,
+        query: &[(String, String)],
+        headers: &BTreeMap<String, String>,
+        body: &[u8],
+    ) -> Self {
+        let mut kept: Vec<(String, String)> = Vec::new();
+        for (name, value) in query {
+            keep_first(&mut kept, name.clone(), value.clone());
+        }
+        let headers = headers.iter().map(|(name, value)| (name.clone(), value.clone())).collect();
+        Self::built(method, template, path_params, kept, headers, body)
+    }
+
+    fn built(
+        method: &str,
+        template: &str,
+        path_params: &HashMap<String, String>,
+        query: Vec<(String, String)>,
+        headers: Vec<(String, String)>,
+        body: &[u8],
+    ) -> Self {
+        // The path as it was asked for, its parameters in place.
+        let mut asked_path = template.to_string();
+        for (name, value) in path_params {
+            asked_path = asked_path.replace(&format!("{{{name}}}"), value);
+        }
         let body = if body.is_empty() {
             None
         } else {
@@ -93,7 +128,7 @@ impl Asked {
             method: method.to_string(),
             path: asked_path,
             path_params: path_params.clone(),
-            query: kept,
+            query,
             headers,
             body,
         }
@@ -142,11 +177,19 @@ fn whole_token(text: &str) -> Option<&str> {
     }
 }
 
-/// What a key names, when the request carried it. A header is found without
-/// regard to the case of its name, and `request.header.X` names it as well as
-/// `request.headers.X`.
-fn resolved(key: &str, context: &RequestContext) -> Option<String> {
+/// What a key names, when the request carried it or the state holds it. A
+/// header is found without regard to the case of its name, and
+/// `request.header.X` names it as well as `request.headers.X`. `state.X`
+/// names a value of the state, as text.
+fn resolved(
+    key: &str,
+    context: &RequestContext,
+    state: &BTreeMap<String, Value>,
+) -> Option<String> {
     let key = key.strip_prefix("json:").unwrap_or(key);
+    if let Some(name) = key.strip_prefix("state.") {
+        return state.get(name).map(crate::answers::as_text);
+    }
     let key = key.strip_prefix("request.").unwrap_or(key);
     if let Some(name) = key.strip_prefix("headers.").or_else(|| key.strip_prefix("header.")) {
         return context.headers.iter().find(|(held, _)| held.eq_ignore_ascii_case(name)).map(
@@ -180,7 +223,7 @@ fn close_of(after: &str) -> Option<usize> {
 
 /// A text with each token of the request replaced by what it names, read once
 /// from left to right: what is put in place of a token is not read again.
-fn expand_text(text: &str, context: &RequestContext) -> String {
+fn expand_text(text: &str, context: &RequestContext, state: &BTreeMap<String, Value>) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
     while let Some(start) = rest.find("{{") {
@@ -189,7 +232,7 @@ fn expand_text(text: &str, context: &RequestContext) -> String {
         match close_of(after) {
             Some(end) => {
                 let token = &rest[start..start + 2 + end + 2];
-                match resolved(after[..end].trim(), context) {
+                match resolved(after[..end].trim(), context, state) {
                     Some(value) => out.push_str(&value),
                     None => out.push_str(token),
                 }
@@ -206,38 +249,123 @@ fn expand_text(text: &str, context: &RequestContext) -> String {
     out
 }
 
-fn expand_string(text: &str, context: &RequestContext) -> Value {
+fn expand_string(text: &str, context: &RequestContext, state: &BTreeMap<String, Value>) -> Value {
     if let Some(value) = whole_token(text.trim())
         .and_then(|key| key.strip_prefix("json:"))
-        .and_then(|key| resolved(key, context))
+        .and_then(|key| resolved(key, context, state))
     {
         return serde_json::from_str(&value).unwrap_or(Value::String(value));
     }
-    Value::String(expand_text(text, context))
+    Value::String(expand_text(text, context, state))
 }
 
-fn expand_in(value: Value, context: &RequestContext) -> Value {
+fn expand_in(value: Value, context: &RequestContext, state: &BTreeMap<String, Value>) -> Value {
     match value {
-        Value::String(text) => expand_string(&text, context),
+        Value::String(text) => expand_string(&text, context, state),
         Value::Array(items) => {
-            Value::Array(items.into_iter().map(|item| expand_in(item, context)).collect())
+            Value::Array(items.into_iter().map(|item| expand_in(item, context, state)).collect())
         }
         Value::Object(map) => Value::Object(
-            map.into_iter().map(|(name, item)| (name, expand_in(item, context))).collect(),
+            map.into_iter()
+                .map(|(name, item)| (name, expand_in(item, context, state)))
+                .collect(),
         ),
         other => other,
     }
 }
 
+/// A state that holds nothing, for a response expanded for the request alone.
+const NO_STATE: BTreeMap<String, Value> = BTreeMap::new();
+
 /// Replace the tokens of the request in a response.
 pub fn expand(value: Value, asked: &Asked) -> Value {
-    expand_in(value, &asked.context())
+    expand_in(value, &asked.context(), &NO_STATE)
+}
+
+/// Replace the tokens of the request and of the state in a response:
+/// `{{state.<name>}}` says the value as text, and `json:{{state.<name>}}`
+/// as JSON. A name the state does not hold is left as it is written.
+pub fn expand_with(value: Value, asked: &Asked, state: &BTreeMap<String, Value>) -> Value {
+    expand_in(value, &asked.context(), state)
+}
+
+/// What an answer is to remember, with the tokens of the request and of the
+/// state expanded. A name whose value names something the request did not
+/// carry and the state does not hold is left out, so that it keeps what it
+/// held: a request that sets one setting leaves the others as they were.
+pub fn remembered(
+    to_remember: &BTreeMap<String, Value>,
+    asked: &Asked,
+    state: &BTreeMap<String, Value>,
+) -> BTreeMap<String, Value> {
+    let context = asked.context();
+    to_remember
+        .iter()
+        .filter_map(|(name, value)| {
+            expand_remembering(value.clone(), &context, state).map(|value| (name.clone(), value))
+        })
+        .collect()
+}
+
+/// The value as it is to be remembered, or `None` where a token of it names
+/// nothing: an object or an array with one such token inside is not
+/// remembered whole.
+fn expand_remembering(
+    value: Value,
+    context: &RequestContext,
+    state: &BTreeMap<String, Value>,
+) -> Option<Value> {
+    match value {
+        Value::String(text) => {
+            if names_nothing(&text, context, state) {
+                None
+            } else {
+                Some(expand_string(&text, context, state))
+            }
+        }
+        Value::Array(items) => {
+            let mut kept = Vec::with_capacity(items.len());
+            for item in items {
+                kept.push(expand_remembering(item, context, state)?);
+            }
+            Some(Value::Array(kept))
+        }
+        Value::Object(map) => {
+            let mut kept = serde_json::Map::with_capacity(map.len());
+            for (name, item) in map {
+                kept.insert(name, expand_remembering(item, context, state)?);
+            }
+            Some(Value::Object(kept))
+        }
+        other => Some(other),
+    }
+}
+
+/// Whether a text has a token that names nothing the request carried and
+/// nothing the state holds. What closes a token is read as [`expand_text`]
+/// reads it.
+fn names_nothing(text: &str, context: &RequestContext, state: &BTreeMap<String, Value>) -> bool {
+    let mut rest = text;
+    while let Some(start) = rest.find("{{") {
+        let after = &rest[start + 2..];
+        match close_of(after) {
+            Some(end) => {
+                if resolved(after[..end].trim(), context, state).is_none() {
+                    return true;
+                }
+                rest = &rest[start + 2 + end + 2..];
+            }
+            None => rest = after,
+        }
+    }
+    false
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use axum::http::HeaderValue;
+    use serde_json::json;
 
     fn header(name: &'static str, value: &'static str) -> HeaderMap {
         let mut headers = HeaderMap::new();
@@ -394,5 +522,125 @@ mod tests {
         assert_eq!(expanded["note"], "{{request.body.note}}");
         assert_eq!(expanded["day"], "{{request.query.day}}");
         assert_eq!(expanded["one"], "{{request.body.note}} came to nothing");
+    }
+
+    #[test]
+    fn a_token_names_what_the_state_holds() {
+        let asked = asked(&[("id", "5000")], Query::Text(None), &HeaderMap::new(), b"");
+        let state: BTreeMap<String, Value> = serde_json::from_value(json!({
+            "open": false,
+            "visits": 3,
+            "last": "5000",
+            "who": {"name": "Ada"}
+        }))
+        .unwrap();
+        assert_eq!(
+            expand_with(
+                json!({
+                    "open": "{{json:state.open}}",
+                    "visits": "{{state.visits}}",
+                    "last": "the order {{state.last}}",
+                    "who": "{{json:state.who}}",
+                    "none": "{{state.none}}",
+                    "mixed": "{{request.path.id}} by {{state.last}}"
+                }),
+                &asked,
+                &state
+            ),
+            json!({
+                "open": false,
+                "visits": "3",
+                "last": "the order 5000",
+                "who": {"name": "Ada"},
+                "none": "{{state.none}}",
+                "mixed": "5000 by 5000"
+            })
+        );
+        // What a token gives is not read again for a token.
+        let tricky: BTreeMap<String, Value> =
+            serde_json::from_value(json!({"note": "{{request.path.id}}"})).unwrap();
+        assert_eq!(
+            expand_with(json!({ "note": "{{state.note}}" }), &asked, &tricky)["note"],
+            "{{request.path.id}}"
+        );
+        // Expanded for the request alone, the state is not named.
+        assert_eq!(
+            expand(json!({ "open": "{{json:state.open}}", "id": "{{request.path.id}}" }), &asked),
+            json!({ "open": "{{json:state.open}}", "id": "5000" })
+        );
+    }
+
+    #[test]
+    fn a_name_whose_value_names_nothing_is_not_remembered() {
+        let asked = asked(
+            &[("id", "5000")],
+            Query::Text(None),
+            &HeaderMap::new(),
+            br#"{"n":7,"note":"first"}"#,
+        );
+        let state: BTreeMap<String, Value> = serde_json::from_value(json!({ "last": "" })).unwrap();
+        let to_remember: BTreeMap<String, Value> = serde_json::from_value(json!({
+            "last": "{{request.path.id}} of {{request.body.note}}",
+            "n": "{{json:request.body.n}}",
+            "kept": { "as": "written" },
+            "still": "{{state.last}}",
+            "none": "{{request.body.nothing}}",
+            "never": "{{state.never}}",
+            "part": { "id": "{{request.path.id}}", "when": "{{request.body.when}}" }
+        }))
+        .unwrap();
+        assert_eq!(
+            serde_json::to_value(remembered(&to_remember, &asked, &state)).unwrap(),
+            json!({
+                "last": "5000 of first",
+                "n": 7,
+                "kept": { "as": "written" },
+                // Held, as empty as it is.
+                "still": ""
+            })
+        );
+    }
+
+    #[test]
+    fn a_request_as_the_router_read_it_names_what_one_that_came_does() {
+        let headers = BTreeMap::from([("x-tenant".to_string(), "acme".to_string())]);
+        let params = HashMap::from([("id".to_string(), "5000".to_string())]);
+        let pairs = [("day".to_string(), "monday".to_string())];
+        let in_route = Asked::in_route(
+            "POST",
+            "/orders/{id}",
+            &params,
+            &pairs,
+            &headers,
+            br#"{"note":"first"}"#,
+        );
+        let mut map = HeaderMap::new();
+        map.insert("x-tenant", HeaderValue::from_static("acme"));
+        let of = Asked::of(
+            "POST",
+            "/orders/{id}",
+            &params,
+            Query::Pairs(&pairs),
+            &map,
+            br#"{"note":"first"}"#,
+        );
+        let answer = json!({
+            "path": "{{request.path}}",
+            "id": "{{json:request.path.id}}",
+            "day": "{{request.query.day}}",
+            "tenant": "{{request.headers.X-Tenant}}",
+            "note": "{{request.body.note}}"
+        });
+        assert_eq!(expand(answer.clone(), &in_route), expand(answer.clone(), &of));
+        assert_eq!(
+            expand(answer, &in_route),
+            json!({
+                "path": "/orders/5000",
+                "id": 5000,
+                "day": "monday",
+                "tenant": "acme",
+                "note": "first"
+            })
+        );
     }
 }

@@ -4426,3 +4426,44 @@ fn a_receiver_that_checks_refuses_a_forged_event_once_its_setting_says_so() {
         );
     }
 }
+
+/// The settings page answers from what the mock remembers of the spec's
+/// state, and not from the spec's example: it says `false` as the spec
+/// declares it, `true` once the setting is changed through the
+/// application's own API, as a boolean or as the text a pack's task sends,
+/// and `false` again after a reset.
+#[test]
+fn the_settings_page_shows_the_switch_as_the_application_set_it() {
+    // The workspace is kept: it holds the spec the mock serves.
+    let (_workspace, api) = webhooks();
+    let server = Mockserve::start(&["--spec", &shown(&api)]).unwrap();
+    let signed_in: &[(&str, &str)] = &[("Authorization", "Bearer demo-operator-a")];
+    let page = || {
+        let (status, body) = request(server.port, "GET", "/webhooks/settings", signed_in, "");
+        assert_eq!(status, 200, "{body}");
+        serde_json::from_str::<Value>(&body).unwrap()
+    };
+    let set = |body: &str| {
+        let (status, answered) =
+            request(server.port, "POST", "/webhooks/settings", signed_in, body);
+        assert_eq!(status, 200, "{answered}");
+    };
+    // As the spec declares it, with the rest of the page as it was.
+    let shown = page();
+    assert_eq!(shown["verify_signatures"], Value::Bool(false));
+    assert_eq!(shown["tolerance_seconds"], serde_json::json!(300));
+    assert_eq!(shown["secrets"]["stripe"], "whsec_5f8e2c91d7a4");
+    // Changed through the application's own API: as a boolean, and as a
+    // pack's task sends it, as text.
+    set(r#"{"verify_signatures":true}"#);
+    assert_eq!(page()["verify_signatures"], Value::Bool(true));
+    set(r#"{"verify_signatures":"false"}"#);
+    assert_eq!(page()["verify_signatures"], Value::Bool(false));
+    set(r#"{"verify_signatures":"true"}"#);
+    assert_eq!(page()["verify_signatures"], Value::Bool(true));
+    // And after a reset.
+    let (status, answered) =
+        request(server.port, "POST", "/webhooks/settings/reset", signed_in, "");
+    assert_eq!(status, 200, "{answered}");
+    assert_eq!(page()["verify_signatures"], Value::Bool(false));
+}
