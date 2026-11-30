@@ -49,7 +49,11 @@ TARGETS = {
 # reached the pool; one of this repository no longer waits for it. On
 # 2026-11-30 Deploy Documentation left it too: it had waited in that queue
 # for over an hour, behind image builds, to publish a book that builds in
-# seconds and compiles no Rust.
+# seconds and compiles no Rust. And the image smoke: four cold builds in one
+# job on the pool never finished in 90 minutes, so no smoke completed on
+# 2026-11-30 while each held a runner for the whole limit; one image a job on
+# a GitHub-hosted runner, nothing waits on it and it takes nothing from the
+# pool. scripts/tests/test_ashburn_images.py says what it builds.
 HOSTED = {
     'ci.yml': ['changes', 'security-audit', 'test-complete',
                'typos', 'changelog-validation'],
@@ -59,6 +63,7 @@ HOSTED = {
     'issue-reference.yml': ['offline'],
     'migration-guard.yml': ['check'],
     'deploy-docs.yml': ['deploy', 'indexnow'],
+    'ashburn-image-smoke.yml': ['build'],
 }
 
 

@@ -3,8 +3,9 @@
 MockForge image writes run only in protected `main` or protected `v*` release
 jobs (`ashburn-images.yml` for the registry and tunnel relay, `docker-build.yml`
 for the root `mockforge` image). They build on the self-hosted Hetzner runners
-(`[self-hosted, linux, x64, rust]`), the same pool the no-write PR smoke build
-uses.
+(`[self-hosted, linux, x64, rust]`). The no-write PR smoke build
+(`ashburn-image-smoke.yml`) does not: since 2026-11-30 it runs on GitHub-hosted
+runners, one image a job.
 
 ## What each publishing job does
 
@@ -22,8 +23,10 @@ uses.
 6. In an `if: always()` step, removes the builder, logs out, and deletes the
    private config directory.
 
-Matrix builds are serial, and all image builds share the
-`mockforge-image-builds` concurrency group with the PR smoke build.
+Matrix builds are serial, and the image builds of the two publishing workflows
+share the `mockforge-image-builds` concurrency group. The PR smoke has a group
+of its own, one per pull request: in the shared group a smoke held every
+publisher back for its whole limit.
 
 ## Threat model
 
@@ -33,9 +36,12 @@ removed on request: the Fly publisher's SSH handoff timed out repeatedly, and
 Fly is no longer part of the CI estate.
 
 The accepted residual risk is that a job running as the same runner user on the
-same host (for example a PR build) could, while a publish is in progress, read
-the job's `GITHUB_TOKEN` or interfere with its BuildKit container through the
-shared Docker daemon. Mitigations: the token is ephemeral and scoped to the
+same host (for example the integration tests of a pull request) could, while a
+publish is in progress, read the job's `GITHUB_TOKEN` or interfere with its
+BuildKit container through the shared Docker daemon. One way in was closed on
+2026-11-30: the image smoke, which builds a pull request's Dockerfiles with
+rootful Docker, moved to GitHub-hosted runners. Mitigations: the token is
+ephemeral and scoped to the
 job, the builder and credential exist only for the job's lifetime, the build
 cache is written only by publishing jobs, and the deploy pins the recorded
 digest rather than a mutable tag. If this risk stops being acceptable, run the
