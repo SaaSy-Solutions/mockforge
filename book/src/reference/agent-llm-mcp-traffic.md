@@ -198,9 +198,12 @@ Response:
 
 On this revision the mock does what the specification asks of a server:
 
-- It checks `Mcp-Method` and `MCP-Protocol-Version` against the body, and
-  `Mcp-Name` for `tools/call`, `resources/read` and `prompts/get`. A mismatch
-  or a missing header is HTTP `400` with `HeaderMismatch` (`-32020`).
+- It checks `Mcp-Method` and `MCP-Protocol-Version` against the body,
+  `Mcp-Name` for `tools/call`, `resources/read` and `prompts/get`, and, for
+  a tool whose definition mirrors a parameter into a header
+  (`x-mcp-header`), that `Mcp-Param-{name}` against the argument. A value
+  sent in the encoded form is decoded first. A mismatch or a missing header
+  is HTTP `400` with `HeaderMismatch` (`-32020`).
 - A revision it does not speak is HTTP `400` with `UnsupportedProtocolVersion`
   (`-32022`) and the revisions it does.
 - A request that sends the modern headers without the required `_meta` fields

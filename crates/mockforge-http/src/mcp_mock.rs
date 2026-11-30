@@ -46,6 +46,7 @@ use serde_json::{json, Map, Value};
 mod arguments;
 mod call_log;
 mod catalog;
+mod mirrored;
 pub use call_log::McpCallLog;
 pub use catalog::{McpCatalogError, CATALOG_KIND, CATALOG_SCHEMA_VERSION};
 
@@ -751,7 +752,9 @@ async fn modern(
             json!({ "supported": [MODERN_PROTOCOL], "requested": version }),
         ));
     }
-    if let Some(detail) = header_mismatch(headers, method, params, version) {
+    if let Some(detail) = header_mismatch(headers, method, params, version)
+        .or_else(|| parameters_mismatch(config, headers, method, params))
+    {
         return bad_request(error_response(
             id,
             HEADER_MISMATCH,
@@ -838,9 +841,10 @@ fn header_mismatch(
         .or_else(|| params.get("uri"))
         .and_then(Value::as_str)
         .unwrap_or_default();
-    // A value that is not plain ASCII travels encoded, behind a marker.
+    // A value that is not plain ASCII travels encoded, behind a marker,
+    // and is taken for what it decodes to.
     match header("mcp-name") {
-        Some(seen) if seen == name || seen.starts_with("=?base64?") => {}
+        Some(seen) if mirrored::names(seen, name) => {}
         Some(seen) => {
             return Some(format!(
                 "Mcp-Name header value '{seen}' does not match body value '{name}'"
@@ -849,6 +853,29 @@ fn header_mismatch(
         None => return Some("Mcp-Name header is missing".to_string()),
     }
     None
+}
+
+/// Why the headers a `tools/call` carries for the parameters its tool
+/// mirrors do not say what its arguments say, or `None` when they do and
+/// for every other method.
+fn parameters_mismatch(
+    config: &McpMockConfig,
+    headers: &HeaderMap,
+    method: &str,
+    params: &Value,
+) -> Option<String> {
+    if method != "tools/call" {
+        return None;
+    }
+    let name = params.get("name").and_then(Value::as_str).unwrap_or_default();
+    let tool = config.tools.iter().find(|tool| tool.name() == name)?;
+    let listed = config.lists.load(std::sync::atomic::Ordering::SeqCst) as u64;
+    let (shown, _) = tool.served(listed);
+    mirrored::mismatch(
+        shown.get("inputSchema").unwrap_or(&Value::Null),
+        headers,
+        params.get("arguments"),
+    )
 }
 
 /// `resources/read` and `prompts/get`, whose failures are errors rather than
@@ -2169,6 +2196,118 @@ mod tests {
         assert!(tool("get_order")["inputSchema"]["properties"]["order_id"]
             .get("x-mcp-header")
             .is_none());
+    }
+
+    #[tokio::test]
+    async fn a_call_is_refused_whose_mirrored_headers_do_not_say_what_its_arguments_say() {
+        use base64::Engine as _;
+
+        // The tool mirrors `region` into `Mcp-Param-Region`, as revision
+        // 2026-07-28 lets a definition do, and the server checks what a
+        // client sends for it against the body.
+        fn encoded(text: &str) -> String {
+            format!("=?base64?{}?=", base64::engine::general_purpose::STANDARD.encode(text))
+        }
+
+        /// The headers of a call to the tool besides the three every request
+        /// carries.
+        fn named(extra: &[(&'static str, String)]) -> Vec<(&'static str, String)> {
+            let mut headers = vec![("mcp-name", "execute_sql".to_string())];
+            headers.extend_from_slice(extra);
+            headers
+        }
+
+        async fn call(
+            config: &McpMockConfig,
+            region: &str,
+            headers: &[(&'static str, String)],
+        ) -> (u16, Value) {
+            let mut all = proper("tools/call");
+            all.extend_from_slice(headers);
+            modern_on(
+                config,
+                "tools/call",
+                on(
+                    MODERN_PROTOCOL,
+                    json!({ "name": "execute_sql", "arguments": { "region": region, "query": "SELECT 1" } }),
+                ),
+                &all,
+            )
+            .await
+        }
+
+        fn answered(status: u16, reply: &Value) {
+            assert_eq!(
+                (status, reply["result"]["content"][0]["text"].as_str()),
+                (200, Some("done")),
+                "{reply}"
+            );
+        }
+
+        fn refused(status: u16, reply: &Value, message: &str) {
+            assert_eq!(
+                (status, reply["error"]["code"].as_i64()),
+                (400, Some(HEADER_MISMATCH)),
+                "{reply}"
+            );
+            assert_eq!(reply["error"]["message"].as_str(), Some(message), "{reply}");
+        }
+
+        let mut config = McpMockConfig::default();
+        config.tools = vec![McpTool::new(
+            "execute_sql",
+            "Run a query in a region.",
+            json!({
+                "type": "object",
+                "required": ["region", "query"],
+                "properties": {
+                    "region": { "type": "string", "x-mcp-header": "Region" },
+                    "query": { "type": "string" }
+                }
+            }),
+            McpToolResult::text("done"),
+        )];
+        let region = || ("mcp-param-region", "us-west1".to_string());
+
+        // The header says what the argument says, under a name read without
+        // regard to case; a value that cannot travel as it is travels encoded,
+        // and is decoded.
+        let (status, reply) =
+            call(&config, "us-west1", &named(&[("Mcp-Param-Region", "us-west1".to_string())]))
+                .await;
+        answered(status, &reply);
+        let greeting = "Hello, 世界";
+        let (status, reply) =
+            call(&config, greeting, &named(&[("mcp-param-region", encoded(greeting))])).await;
+        answered(status, &reply);
+
+        // The header is missing where the argument is given, or says
+        // something else.
+        let (status, reply) = call(&config, "us-west1", &named(&[])).await;
+        refused(status, &reply, "Header mismatch: Mcp-Param-Region header is missing");
+        let (status, reply) =
+            call(&config, "us-west1", &named(&[("mcp-param-region", "eu-west1".to_string())]))
+                .await;
+        refused(
+            status,
+            &reply,
+            "Header mismatch: Mcp-Param-Region header value 'eu-west1' does not match body value 'us-west1'",
+        );
+
+        // An encoded name is decoded before it is compared.
+        let (status, reply) =
+            call(&config, "us-west1", &[("mcp-name", encoded("execute_sql")), region()]).await;
+        answered(status, &reply);
+        let (status, reply) =
+            call(&config, "us-west1", &[("mcp-name", encoded("other_tool")), region()]).await;
+        refused(
+            status,
+            &reply,
+            &format!(
+                "Header mismatch: Mcp-Name header value '{}' does not match body value 'execute_sql'",
+                encoded("other_tool")
+            ),
+        );
     }
 
     async fn asked(config: &McpMockConfig, host: Option<&str>, origin: Option<&str>) -> Response {
