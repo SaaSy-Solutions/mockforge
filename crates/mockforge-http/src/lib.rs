@@ -294,6 +294,8 @@ pub mod token_response;
 pub mod ui_builder;
 /// Verification API for request verification
 pub mod verification;
+/// The mock as the application that receives a provider's webhooks, checking them where its setting says so
+pub mod webhook_receiver;
 /// The mock as a webhook provider: events sent signed, again until taken, and written down
 pub mod webhooks;
 
@@ -1870,12 +1872,27 @@ pub async fn build_router_with_chains_and_multi_tenant(
                     tracing::info!("Stored {} routes in global route store", captured_routes.len());
                 }
 
+                // The operations that receive a provider's webhooks check
+                // them where the application's setting says so, before any
+                // answer of theirs. Read from the spec before the registry
+                // is built into the router.
+                let receivers = match webhook_receiver::Receivers::from_spec(registry.spec()) {
+                    Ok(receivers) => receivers,
+                    Err(reason) => {
+                        warn!("Webhook events are not checked: {reason}");
+                        None
+                    }
+                };
                 // Use MockAI if available, otherwise use standard router
                 let spec_router = if let Some(ref mockai_instance) = mockai {
                     tracing::debug!("Building router with MockAI support");
                     registry.build_router_with_mockai(Some(mockai_instance.clone()))
                 } else {
                     registry.build_router()
+                };
+                let spec_router = match receivers {
+                    Some(receivers) => spec_router.layer(receivers.layer()),
+                    None => spec_router,
                 };
                 // Issue #79 — explicitly stamp the body-size limit on the
                 // openapi sub-router BEFORE merging. The limit is also

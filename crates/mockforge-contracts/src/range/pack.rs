@@ -11,6 +11,7 @@ use sha2::{Digest, Sha256};
 use super::error::{invalid_pack, Result};
 use super::paths;
 use crate::class;
+use crate::webhooks::receiver::{Verify, EXTENSION as RECEIVER};
 use mockforge_openapi::answers::{Answer, Holds, RequestOwned, EXTENSION};
 
 /// The `kind` of a pack document, so a reader can tell what it holds.
@@ -559,6 +560,9 @@ impl Pack {
         if let Some(reason) = self.check_answers() {
             return Some(reason);
         }
+        if let Some(reason) = self.check_receivers() {
+            return Some(reason);
+        }
         for injection in &self.injections {
             for (what, operation) in [
                 ("plants it at", &injection.planted),
@@ -746,6 +750,68 @@ impl Pack {
                 "the spec's `{at}` gives an answer to a request with {}, and no flaw proves it: add a flaw whose proving request is one of those, and whose `serves` names what the answer holds",
                 answer.when.label()
             ));
+        }
+        None
+    }
+
+    /// Whether the receivers the spec names (`x-mockforge-verify-webhook`,
+    /// [`crate::webhooks::receiver`]) can be served, and whether what is
+    /// proved of them can be found. A receiver checks its events from the
+    /// start where its `verify` is `true`, and refuses a request that is not
+    /// the provider's before any answer: a flaw proved by such a request could
+    /// never be found.
+    fn check_receivers(&self) -> Option<String> {
+        let spec_paths = self.spec_paths()?;
+        let mut from_the_start: Vec<(String, &str)> = Vec::new();
+        for (path, item) in spec_paths {
+            let Some(operations) = item.as_object() else {
+                continue;
+            };
+            for (method, operation) in operations {
+                if !METHODS.contains(&method.as_str()) {
+                    continue;
+                }
+                let method = method.to_ascii_uppercase();
+                let at = format!("{method} {path}");
+                let verify = match Verify::read(operation.get(RECEIVER)) {
+                    Ok(None) => continue,
+                    Ok(Some(verify)) => verify,
+                    Err(reason) => {
+                        return Some(format!(
+                            "the spec's `{at}` names a receiver that cannot be read: {reason}"
+                        ))
+                    }
+                };
+                if let Some(reason) = verify.problem() {
+                    return Some(format!("the spec's `{at}` names a receiver that {reason}"));
+                }
+                for switch in &verify.switches {
+                    if self.resolve(&switch.method, &switch.path).is_none() {
+                        return Some(format!(
+                            "the spec's `{at}` names a receiver whose switch names `{} {}`, which the spec does not declare",
+                            switch.method.to_ascii_uppercase(),
+                            switch.path
+                        ));
+                    }
+                }
+                if verify.verify {
+                    from_the_start.push((method, path.as_str()));
+                }
+            }
+        }
+        for flaw in &self.flaws {
+            let method = flaw.prove.claim.method.to_ascii_uppercase();
+            let Some((path, _)) = self.resolve(&method, &flaw.prove.claim.path) else {
+                continue;
+            };
+            if from_the_start.iter().any(|(declared, at)| declared == &method && *at == path) {
+                return Some(format!(
+                    "flaw `{}` proves a request to `{method} {path}`, a receiver that checks its events from the start: \
+                     the mock refuses it before any answer. Set the receiver's `verify` to `false`, and let a switch \
+                     turn the checking on",
+                    flaw.id
+                ));
+            }
         }
         None
     }
@@ -1828,5 +1894,105 @@ mod tests {
             another,
             "pack.json: flaw `coupon-code-in-error`: its proving request is given the answer to a request with `code` holding `FREE`, and that answer answers 200, not 500"
         );
+    }
+
+    /// The shop pack with an operation that receives Stripe's events, given
+    /// `verify` as its receiver, and in the scope.
+    fn with_receiver(verify: Value) -> String {
+        edited("shop", |document| {
+            document["spec"]["paths"]["/webhooks/stripe"] = json!({
+                "post": {
+                    "summary": "An event from Stripe",
+                    "responses": { "200": { "description": "ok" } },
+                    "x-mockforge-verify-webhook": verify
+                }
+            });
+            document["scope"]["paths"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!("/webhooks/stripe"));
+        })
+    }
+
+    #[test]
+    fn a_receiver_that_cannot_be_served_is_refused() {
+        for (verify, expected) in [
+            (
+                json!({ "provider": "nobody", "secret": "s" }),
+                "`provider` is `nobody`, and no provider of the table is",
+            ),
+            (
+                json!({ "provider": "stripe" }),
+                "exactly one of `secret` and `public_key` is to be given",
+            ),
+            (json!({ "provider": "discord", "secret": "s" }), "signed with a key of its own"),
+            (
+                json!({ "provider": "stripe", "secret": "s", "unchecked": true }),
+                "`x-mockforge-verify-webhook` cannot be read",
+            ),
+            (
+                json!({ "provider": "stripe", "secret": "s", "switches": [
+                    { "method": "POST", "path": "/settings", "to": true }
+                ] }),
+                "whose switch names `POST /settings`, which the spec does not declare",
+            ),
+        ] {
+            let refused =
+                Pack::from_json(&with_receiver(verify), "pack.json").unwrap_err().to_string();
+            assert!(
+                refused
+                    .starts_with("pack.json: the spec's `POST /webhooks/stripe` names a receiver"),
+                "{refused}"
+            );
+            assert!(refused.contains(expected), "{refused}");
+        }
+        // Well made, with its switch naming an operation of the spec.
+        let pack = Pack::from_json(
+            &with_receiver(json!({
+                "provider": "stripe", "secret": "s",
+                "switches": [{ "method": "POST", "path": "/coupons/redeem", "to": true }]
+            })),
+            "pack.json",
+        )
+        .unwrap();
+        assert_eq!(pack.problem(), None);
+    }
+
+    #[test]
+    fn a_flaw_proved_against_a_receiver_that_checks_from_the_start_is_refused() {
+        let text = edited("shop", |document| {
+            document["spec"]["paths"]["/webhooks/stripe"] = json!({
+                "post": {
+                    "responses": { "200": { "description": "ok" } },
+                    "x-mockforge-verify-webhook": {
+                        "provider": "stripe", "secret": "s", "verify": true
+                    }
+                }
+            });
+            document["scope"]["paths"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!("/webhooks/stripe"));
+            document["flaws"].as_array_mut().unwrap().push(json!({
+                "id": "stripe-event-taken-with-no-signature",
+                "title": "An event from Stripe is taken with no signature",
+                "severity": "critical",
+                "prove": {
+                    "method": "POST", "path": "/webhooks/stripe", "without": ["stripe-signature"],
+                    "serves": { "status": 200 }
+                }
+            }));
+        });
+        let refused = Pack::from_json(&text, "pack.json").unwrap_err().to_string();
+        assert_eq!(
+            refused,
+            "pack.json: flaw `stripe-event-taken-with-no-signature` proves a request to `POST /webhooks/stripe`, a receiver that checks its events from the start: the mock refuses it before any answer. Set the receiver's `verify` to `false`, and let a switch turn the checking on"
+        );
+        // The same flaw is found where the receiver checks only once a switch
+        // says so.
+        let mut document: Value = serde_json::from_str(&text).unwrap();
+        document["spec"]["paths"]["/webhooks/stripe"]["post"]["x-mockforge-verify-webhook"]
+            ["verify"] = json!(false);
+        assert_eq!(Pack::from_json(&document.to_string(), "pack.json").unwrap().problem(), None);
     }
 }

@@ -1047,6 +1047,19 @@ pub fn received(
     Ok(Verdict::TheProviders)
 }
 
+/// Whether `held` is what `provider`'s events are checked with: of the kind
+/// the provider signs with, and one that can be read. `None` when it is, and
+/// else what [`received`] returns for it: this is the check `received` makes
+/// of the key before any request is read, for a receiver that is to say of
+/// its key before the first event comes.
+pub fn key_problem(provider: Provider, held: Key<'_>) -> Option<Unsigned> {
+    match held {
+        Key::Shared(_) if !provider.scheme().with_shared_secret() => Some(Unsigned::KeyPair),
+        Key::Shared(secret) => key(provider, secret).map(|_| ()).err(),
+        Key::Public(written) => public_key_read(provider, written).map(|_| ()).err(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1931,5 +1944,39 @@ mod tests {
             received(Provider::Twilio, Key::Shared(SECRET), &event, AT),
             Ok(Verdict::NotTheProviders(Refusal::Forged))
         );
+    }
+
+    #[test]
+    fn a_key_is_judged_before_any_event_is_read() {
+        for provider in Provider::ALL {
+            assert_eq!(key_problem(provider, the_key(provider)), None, "{provider:?}");
+            // The other kind of key, for the same provider.
+            let other = if provider.scheme().with_shared_secret() {
+                Key::Public(PUBLIC)
+            } else {
+                Key::Shared(SECRET)
+            };
+            assert_eq!(
+                key_problem(provider, other),
+                Some(if provider.scheme().with_shared_secret() {
+                    Unsigned::SharedSecret
+                } else {
+                    Unsigned::KeyPair
+                }),
+                "{provider:?}"
+            );
+        }
+        // A secret that is not as the provider gives one, and a public key that is not one.
+        assert_eq!(
+            key_problem(Provider::Svix, Key::Shared("whsec_not base64!")),
+            Some(Unsigned::SecretNotBase64)
+        );
+        for provider in [Provider::Discord, Provider::Sendgrid] {
+            assert_eq!(
+                key_problem(provider, Key::Public("not a key")),
+                Some(Unsigned::SecretNotAKey),
+                "{provider:?}"
+            );
+        }
     }
 }

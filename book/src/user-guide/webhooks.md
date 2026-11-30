@@ -359,6 +359,36 @@ mockforge webhooks judge --webhooks stripe.webhooks.json --deliveries deliveries
 mockforge webhooks judge --webhooks stripe.webhooks.json --deliveries deliveries.jsonl --exchanges run.jsonl --format sarif
 ```
 
+## The other side: a mock that receives and checks
+
+The mock can play the application too. An operation that receives a provider's events says so with `x-mockforge-verify-webhook`, and where the application's setting is that events are checked, the mock refuses a request that is not the provider's before any answer the operation gives:
+
+```json
+"/webhooks/stripe": { "post": {
+  "responses": { "200": { "description": "ok",
+    "content": { "application/json": { "example": { "received": true } } } } },
+  "x-mockforge-verify-webhook": {
+    "provider": "stripe",
+    "secret": "whsec_5f8e2c91d7a4",
+    "verify": false,
+    "switches": [
+      { "method": "POST", "path": "/webhooks/settings", "at": "/verify_signatures" },
+      { "method": "POST", "path": "/webhooks/settings/reset", "to": false }
+    ]
+  }
+} }
+```
+
+- **`provider`** names a row of [the table](../reference/webhook-signatures.md): `stripe`, `lemon-squeezy`. **`secret`** is what the application shares with the provider. Discord and SendGrid sign with a key of their own, so their receiver gives **`public_key`** instead, as the provider gives it to the application. Twilio signs the URL the event is sent to, so its receiver gives **`url`**.
+- **`verify`** says whether events are checked before any switch came. **`switches`** name the requests of the application's own API that turn the checking on and off: `at` a JSON pointer into the body of the request, where `true` turns it on and `false` off; or `to`, what the request sets it to whatever its body. A receiver's switches switch every receiver the spec names with it.
+- **A refused request** is answered with `401` and a body that says why: `unsigned`, `forged` or `stale`, as [`received`](../reference/webhook-signatures.md#receiving-an-event) judges it. `refuse` gives another status and body, where the application has its own.
+- **The refusal is in the exchange log**, with its status. `range judge` and `range check` read what the mock refused: a flaw planted as an event taken with no signature is found while the checking is off, and is no longer found once a switch has turned it on.
+- **A receiver that cannot be served is said** when the mock starts, `Webhook events are not checked: …`, and nothing is checked: a provider the table does not name, a key of the wrong kind, a switch naming an operation the spec does not declare. A pack is refused for the same before it is run, and for a flaw proved against a receiver that checks from the start, which could never be found.
+
+Two things to know:
+
+- **Answers have no state.** A settings page of the spec answers from its example, whatever a switch has set. The change is seen in what the receiver does.
+- **The router `mockforge serve` builds** is the one that reads the extension. One built by hand from `mockforge_http`'s other builders checks nothing, unless `webhook_receiver::Receivers::from_spec` and its `layer` are given to it.
 ## What is not here yet
 
 - **The starter's bodies are the providers' documented examples, trimmed

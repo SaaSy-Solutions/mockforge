@@ -980,8 +980,10 @@ mod tests {
         );
         let provider = Provider::start(webhooks, None).await.unwrap();
 
-        let mut config = crate::mcp_mock::McpMockConfig::default();
-        config.tools = mcp_tools();
+        let mut config = crate::mcp_mock::McpMockConfig {
+            tools: mcp_tools(),
+            ..Default::default()
+        };
         let bare = crate::mcp_mock::router(config.clone());
         config.inbox = Some(provider.clone());
         let server = crate::mcp_mock::router(config);
