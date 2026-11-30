@@ -183,13 +183,28 @@ impl CustomConformanceConfig {
                 e
             ))
         })?;
-        serde_yaml::from_str(&content).map_err(|e| {
+        let mut config: Self = serde_yaml::from_str(&content).map_err(|e| {
             BenchError::Other(format!(
                 "Failed to parse custom conformance YAML '{}': {}",
                 path.display(),
                 e
             ))
-        })
+        })?;
+        config.resolve_upload_paths(path.parent().unwrap_or_else(|| Path::new(".")));
+        Ok(config)
+    }
+
+    /// Resolve every relative `upload`/`uploads` path against `base_dir`, the
+    /// directory of the YAML file, so the result does not depend on the
+    /// working directory (and the k6 script's `open()` finds the same file).
+    pub fn resolve_upload_paths(&mut self, base_dir: &Path) {
+        for check in &mut self.custom_checks {
+            for spec in check.upload.iter_mut().chain(check.uploads.iter_mut()) {
+                let joined = base_dir.join(&spec.path);
+                let abs = std::path::absolute(&joined).unwrap_or(joined);
+                spec.path = abs.to_string_lossy().into_owned();
+            }
+        }
     }
 
     /// Generate a k6 `group('Custom', ...)` block for all custom checks.
