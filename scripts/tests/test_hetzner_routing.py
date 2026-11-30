@@ -28,6 +28,16 @@ POOLED = ("${{ github.event_name == 'pull_request' && "
           "contains(github.event.pull_request.labels.*.name, 'ci:pool') }}")
 TRUSTED = ("${{ github.event_name != 'pull_request' || "
            "github.event.pull_request.head.repo.full_name == github.repository }}")
+# The integration tests left the pool on the same day and on the same terms,
+# as the last job of a pull request that still waited for it: over five pull
+# requests the job waited from 10 to 42 minutes and then ran from 21 to 36;
+# hosted, its first run started within seconds and took 33.
+# Its workflow has no scope job to say the runner for it, so the job says it
+# itself.
+POOLED_ROUTE = ("${{ (github.event_name == 'pull_request' && "
+                "github.event.pull_request.head.repo.full_name == github.repository && "
+                "contains(github.event.pull_request.labels.*.name, 'ci:pool')) && "
+                "fromJSON('[\"self-hosted\",\"linux\",\"x64\",\"rust\"]') || 'ubuntu-latest' }}")
 RELEASE_HETZNER = "[self-hosted, linux, x64, \"${{ vars.MOCKFORGE_RELEASE_RUNNER_LABEL || 'rust' }}\"]"
 PLUGIN_MATRIX_ROUTE = '${{ matrix.os == \'ubuntu-latest\' && fromJSON(\'["self-hosted","linux","x64","rust"]\') || matrix.os }}'
 # Jobs on the trusted route: the shared Hetzner pool for trusted events,
@@ -90,6 +100,22 @@ def select_runner(expression, event_name, head_repository, repository):
         raise ValueError('unrecognized routing expression')
     trusted = event_name != match['event'] or head_repository == repository
     return json.loads(match['labels']) if trusted else match['fallback']
+
+
+def pooled_runner(expression, event_name, head_repository, repository, labelled=()):
+    # The pool only for a pull request of this repository that carries the
+    # label; hosted for everything else. The grammar is audited as narrowly
+    # as the one above, and the label comes from the event alone.
+    pattern = (r"\$\{\{ \(github.event_name == '(?P<event>[^']+)' && "
+               r"github.event.pull_request.head.repo.full_name == github.repository && "
+               r"contains\(github.event.pull_request.labels.\*.name, '(?P<label>[^']+)'\)\) "
+               r"&& fromJSON\('(?P<labels>[^']+)'\) \|\| '(?P<fallback>[^']+)' \}\}")
+    match = re.fullmatch(pattern, expression)
+    if not match:
+        raise ValueError('unrecognized routing expression')
+    pooled = (event_name == match['event'] and head_repository == repository
+              and match['label'] in labelled)
+    return json.loads(match['labels']) if pooled else match['fallback']
 
 
 def scope_runners(event_name, head_repository, repository, pooled=False):
@@ -213,6 +239,60 @@ class HetznerRoutingTest(unittest.TestCase):
                          'ubuntu-latest')
         self.assertEqual(scope_runners('push', None, repository, pooled=True), 'ubuntu-latest')
         self.assertEqual(scope_runners('workflow_dispatch', None, repository, pooled=True), 'ubuntu-latest')
+
+    def test_the_integration_tests_run_hosted_unless_a_pull_request_is_labelled_for_the_pool(self):
+        # The same terms as the Rust jobs. The label is read from the event
+        # alone, and only for a pull request of this repository: a fork's is
+        # hosted with it or without it, and a push never reads one.
+        repository = 'SaaSy-Solutions/mockforge'
+        self.assertEqual(route(jobs('integration-tests.yml')['integration-tests']), POOLED_ROUTE)
+        cases = [('pull_request', repository, [POOL_LABEL], LABELS),
+                 ('pull_request', repository, [], 'ubuntu-latest'),
+                 ('pull_request', 'someone/mockforge', [POOL_LABEL], 'ubuntu-latest'),
+                 ('pull_request', None, [POOL_LABEL], 'ubuntu-latest'),
+                 ('push', None, [POOL_LABEL], 'ubuntu-latest'),
+                 ('workflow_dispatch', None, [POOL_LABEL], 'ubuntu-latest')]
+        for event, head, labelled, expected in cases:
+            with self.subTest(event=event, head=head, labelled=labelled):
+                self.assertEqual(pooled_runner(POOLED_ROUTE, event, head, repository, labelled), expected)
+
+    def test_integration_tests_touch_only_what_their_runner_has(self):
+        # What the pool keeps between jobs, only the pool's job handles: its
+        # per-runner cargo home, its warm build directory and the disk under
+        # them. What a hosted runner lacks, only the hosted job installs or
+        # removes; and nothing else in the job reaches for sudo.
+        block = jobs('integration-tests.yml')['integration-tests']
+        steps = re.split(r'(?=^\s+- (?:name|uses):)', block, flags=re.M)
+        named = {re.search(r'- name: (.+)\n', step).group(1): step for step in steps if '- name: ' in step}
+        pool_only = ('Set per-runner CARGO_HOME', 'Ensure rustup default = stable',
+                     'Verify native build dependencies on Hetzner', 'Use runner-persistent cargo target',
+                     'Check disk headroom before cache restore', 'Check warm Rust target and disk headroom',
+                     'Check disk headroom before E2E execution')
+        for name in pool_only:
+            self.assertIn("runner.environment == 'self-hosted'", named[name], name)
+        hosted_only = ('Free runner disk space', 'Install native build dependencies',
+                       "Keep the build in the job's own directory")
+        for name in hosted_only:
+            self.assertIn("if: runner.environment == 'github-hosted'", named[name], name)
+        self.assertIn('CARGO_TARGET_DIR=$GITHUB_WORKSPACE/target',
+                      named["Keep the build in the job's own directory"])
+        # The pool's preflight checks and stops. It names the command the host
+        # needs in what it says, and runs none of it.
+        preflight = named['Verify native build dependencies on Hetzner']
+        command, message = preflight.split('echo "::error::', 1)
+        self.assertIn("run: 'dpkg -s ", command)
+        self.assertIn('exit 1', preflight)
+        self.assertNotIn('sudo', command)
+        self.assertNotIn('apt-get', command)
+        for step in steps:
+            if re.search(r'^\s*(?:run: )?(?:sudo (?:apt-get|rm)|rustup default)', step, flags=re.M):
+                self.assertRegex(step, r"(?m)^        if: .*runner.environment == '(?:github|self)-hosted'", step)
+        # The build directory is named before the build, on both routes, and
+        # the job stays bounded wherever it runs.
+        build = list(named).index('Build MockForge binary (needed for integration tests)')
+        self.assertLess(list(named).index('Use runner-persistent cargo target'), build)
+        self.assertLess(list(named).index("Keep the build in the job's own directory"), build)
+        self.assertRegex(block, r'(?m)^    timeout-minutes: [1-9][0-9]*$')
 
     def test_no_pull_request_target_or_other_new_event(self):
         expected = {
@@ -383,6 +463,7 @@ class HetznerRoutingTest(unittest.TestCase):
     def test_every_job_selects_hetzner_or_an_audited_exception(self):
         allowed = {HETZNER, ROUTE, FROM_SCOPE}
         exceptions = {('runner-health.yml', 'check'): 'ubuntu-latest',
+                      ('integration-tests.yml', 'integration-tests'): POOLED_ROUTE,
                       ('setup-action-smoke.yml', 'smoke'): 'ubuntu-latest',
                       ('advisory-watch.yml', 'audit'): 'ubuntu-latest',
                       ('docs-check.yml', 'docs'): 'ubuntu-latest',
