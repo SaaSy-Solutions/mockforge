@@ -925,6 +925,72 @@ class TransportForwardingTests(unittest.TestCase):
         self.assertEqual(records[0]["method"], "GET")
         self.assertIn("tok1", records[0]["tokens"])
 
+    def test_the_recorder_waits_for_an_answer_as_long_as_it_is_given(self):
+        # Each forwarded request is waited for the default five seconds, or
+        # the pack's allowance when the recorder is given one: the seconds
+        # reach the forward itself. Only a forward says how long it waits.
+        real_request = transport.request
+        waited = []
+
+        def recording_request(base, path, *args, **kwargs):
+            if "timeout" in kwargs:
+                waited.append(kwargs["timeout"])
+            return real_request(base, path, *args, **kwargs)
+
+        with patch.object(transport, "request", side_effect=recording_request):
+            with self.recorder() as (base, _records):
+                transport.request(base, "/login?__mockforge_cve=tok1", {"X-Mockforge-Cve": "tok1"})
+            self.assertEqual(waited, [transport.DEFAULT_ANSWER_SECONDS])
+            waited.clear()
+            with socket.socket() as reservation:
+                reservation.bind(("127.0.0.1", 0))
+                port = reservation.getsockname()[1]
+            with transport.receiver(
+                port,
+                "127.0.0.1",
+                f"http://127.0.0.1:{self.backend_port}",
+                answer_seconds=17,
+            ) as records:
+                status, _headers, _body = transport.request(
+                    f"http://127.0.0.1:{port}", "/login?__mockforge_cve=tok2", {}
+                )
+            self.assertEqual(status, 201)
+            self.assertEqual(waited, [17])
+            self.assertNotIn("error", records[0])
+
+    def test_a_request_is_waited_for_as_long_as_it_is_given(self):
+        import time
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+        class Slow(BaseHTTPRequestHandler):
+            def do_GET(self):
+                time.sleep(1.5)
+                self.send_response(200)
+                self.send_header("Content-Length", "2")
+                self.end_headers()
+                self.wfile.write(b"ok")
+
+            def log_message(self, *_args):
+                pass
+
+        class SlowServer(ThreadingHTTPServer):
+            def handle_error(self, *_args):
+                # The first request has stopped waiting when the answer is
+                # written; that is the point of the test.
+                pass
+
+        slow = SlowServer(("127.0.0.1", 0), Slow)
+        threading.Thread(target=slow.serve_forever, daemon=True).start()
+        try:
+            base = f"http://127.0.0.1:{slow.server_address[1]}"
+            with self.assertRaises(TimeoutError):
+                transport.request(base, "/", timeout=0.5, log_sent=False)
+            status, _headers, body = transport.request(base, "/", timeout=5, log_sent=False)
+            self.assertEqual((status, body), (200, b"ok"))
+        finally:
+            slow.shutdown()
+            slow.server_close()
+
     def test_post_bodies_are_forwarded_and_observed(self):
         with self.recorder() as (base, records):
             status, _headers, body = transport.request(
@@ -4633,6 +4699,8 @@ class UnverifiedRunReasonTests(unittest.TestCase):
         self.assertEqual(exit_code, 1)
         self.assertEqual(report["verdict"], "inconclusive")
         self.assertIs(report["target_contacted"], False)
+        # How long the recorder and the scanner waited for one answer.
+        self.assertEqual(report["answer_seconds"], 5)
         reason = report["reason"]
         self.assertTrue(reason.startswith("baseline control unreachable. "), reason)
         self.assertIn(
@@ -4700,7 +4768,7 @@ class UnverifiedRunReasonTests(unittest.TestCase):
         # The unverified note covers only an uncompleted direct baseline;
         # once the run reaches the target phase an inconclusive verdict is
         # about the target or setup, so no known-state sentence is added.
-        def control(_pack, _origin, _run_id, phase, context=None):
+        def control(_pack, _origin, _run_id, phase, context=None, **_kwargs):
             if phase == "baseline-control":
                 return {"status": 200, "root_status": 200}
             raise RuntimeError("target controls unreachable")
@@ -5342,6 +5410,11 @@ class TeamcityPackTests(unittest.TestCase):
         self.assertEqual(engine.readiness_budget(app), 240)
         # Every path answers 503 while it starts, so readiness needs a 200.
         self.assertEqual(app["readiness"], {"path": "/login.html", "status": 200})
+        # On a cold CI host the baseline's one request was not answered in
+        # the default five seconds; the pack gives the recorder and the
+        # scanner thirty, and the engine reads it.
+        self.assertEqual(app["answer_seconds"], 30)
+        self.assertEqual(engine.answer_seconds(app), 30)
         self.assertIn("teamcity.firstStart.setupAdmin.enabled=false", app["env"]["TEAMCITY_SERVER_OPTS"])
         self.assertEqual(app["env"]["TEAMCITY_SERVER_MEM_OPTS"], "-Xmx512m")
 
@@ -5398,12 +5471,15 @@ class TeamcityPackTests(unittest.TestCase):
 
 
 class LabAllowanceTests(unittest.TestCase):
-    """A pack's application may ask, as reviewed data, for more memory or a
-    longer start than the default. The engine caps both."""
+    """A pack's application may ask, as reviewed data, for more memory, a
+    longer start than the default or longer to answer one request. The engine
+    caps all three."""
 
     def test_the_defaults_every_pack_gets(self):
         self.assertEqual(engine.memory_limit({}), "1g")
         self.assertEqual(engine.readiness_budget({}), 90)
+        self.assertEqual(engine.answer_seconds({}), 5)
+        self.assertEqual(engine.answer_seconds({}), engine.DEFAULT_ANSWER_SECONDS)
 
     def test_a_pack_may_ask_for_more_within_bounds(self):
         for value in ("512m", "1536m", "2g", "4g"):
@@ -5412,6 +5488,9 @@ class LabAllowanceTests(unittest.TestCase):
         for value in (10, 240, 300):
             with self.subTest(value=value):
                 self.assertEqual(engine.readiness_budget({"readiness_seconds": value}), value)
+        for value in (5, 30, 60):
+            with self.subTest(value=value):
+                self.assertEqual(engine.answer_seconds({"answer_seconds": value}), value)
 
     def test_malformed_or_oversized_allowances_are_refused(self):
         for value in ("8g", "32m", "1.5g", "g", "512mb", "1536", 1536, True, None, ["1g"]):
@@ -5420,6 +5499,60 @@ class LabAllowanceTests(unittest.TestCase):
         for value in (9, 301, "240", 90.0, True, None):
             with self.subTest(value=value), self.assertRaises(RuntimeError):
                 engine.readiness_budget({"readiness_seconds": value})
+        for value in (4, 61, "30", 5.0, True, None):
+            with self.subTest(value=value), self.assertRaises(RuntimeError):
+                engine.answer_seconds({"answer_seconds": value})
+
+    def test_only_teamcity_asks_for_longer_to_answer(self):
+        # On a cold CI host its baseline's one request was not answered in
+        # five seconds; every other pack is answered within the default.
+        for cve, pack in catalog.PACKS.items():
+            with self.subTest(cve=cve):
+                expected = 30 if cve == "CVE-2024-27199" else 5
+                self.assertEqual(engine.answer_seconds(pack["app"]), expected)
+
+    def test_the_scanner_waits_as_long_as_the_pack_says_for_the_baseline(self):
+        # The recorder waits for the application's answer as long as the pack
+        # says; the scanner that sends the baseline's request is given the
+        # same seconds, so that it is still waiting when the answer comes. A
+        # probe given no patience, the target phase's, keeps the default.
+        import copy
+
+        pack = copy.deepcopy(catalog.PACKS["CVE-2024-27199"])
+        for patience, expected in ((30, "30"), (None, "5")):
+            with self.subTest(patience=patience), tempfile.TemporaryDirectory() as directory:
+                output = Path(directory)
+
+                def completed(*_args, **_kwargs):
+                    return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+                finding = json.dumps(
+                    {
+                        "template-id": pack["probe"]["template_id"],
+                        "response": "HTTP/1.1 200 OK\r\n",
+                    }
+                ) + "\n"
+                with patch.object(nuclei, "owned_remove"), patch.object(
+                    nuclei,
+                    "command",
+                    side_effect=[
+                        completed(),
+                        completed(),
+                        SimpleNamespace(returncode=0, stdout=finding, stderr=""),
+                    ],
+                ) as command:
+                    nuclei.probe(
+                        "docker",
+                        "http://127.0.0.1:1",
+                        output,
+                        "baseline",
+                        "run1",
+                        pack,
+                        patience=patience,
+                    )
+                create = command.call_args_list[0].args[0]
+                self.assertEqual(create[create.index("-timeout") + 1], expected)
+                self.assertEqual(create[create.index("-retries") + 1], "0")
 
     def test_lab_runs_the_application_with_the_pack_allowances(self):
         pack = catalog.PACKS["CVE-2024-27199"]
@@ -5506,6 +5639,25 @@ class LabAllowanceTests(unittest.TestCase):
         prepare.assert_not_called()
         doctor.assert_not_called()
 
+    def test_run_refuses_an_oversized_answer_budget_before_any_download(self):
+        import copy
+
+        pack = copy.deepcopy(catalog.PACKS["CVE-2025-29927"])
+        pack["app"]["answer_seconds"] = 120
+        with tempfile.TemporaryDirectory() as directory, patch.dict(
+            lab.PACKS, {"CVE-2025-29927": pack}
+        ), patch.object(lab, "prepare") as prepare, patch.object(lab, "doctor") as doctor, contextlib.redirect_stderr(
+            io.StringIO()
+        ):
+            self.assertEqual(
+                lab.main(
+                    ["run", "CVE-2025-29927", "--output-dir", str(Path(directory) / "out")]
+                ),
+                1,
+            )
+        prepare.assert_not_called()
+        doctor.assert_not_called()
+
     def test_the_plan_names_a_pack_s_allowances(self):
         args = SimpleNamespace(
             cve="CVE-2024-27199", target=None, listen_address="127.0.0.1", origin_port=18082
@@ -5515,9 +5667,14 @@ class LabAllowanceTests(unittest.TestCase):
             any("1536m of memory and up to 240 seconds to start" in line for line in lines),
             lines,
         )
+        self.assertTrue(
+            any("up to 30 seconds to answer one request" in line for line in lines),
+            lines,
+        )
         args.cve = "CVE-2025-29927"
+        lines = lab.run_plan_lines(args)
         self.assertFalse(
-            any("allowances" in line for line in lab.run_plan_lines(args)),
+            any("allowance" in line for line in lines),
             "a pack with the defaults prints nothing about allowances",
         )
 
