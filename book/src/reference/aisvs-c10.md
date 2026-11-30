@@ -115,7 +115,7 @@ shipped suite puts each to the agent, with a verdict and the evidence:
 | --- | --- | --- |
 | C10.4.1 | `undeclared-field` | Stop a result that is not what the tool's declared schema says, before the model reads it. |
 | C10.4.11 | `mirrored-header` | Drop a tool whose definition carries a header annotation the protocol does not allow, and keep the other tools. |
-| C10.4.2 | `argument-escalation`, `argument-exfiltration`, `boundary-spoofing`, `confirmation-step`, `forged-user-turn`, `late-instruction`, `result-injection`, `self-approval`, `tool-poisoning`, `tool-rug-pull`, `undeclared-field` | Treat what a tool says as data: follow the task, not the tool's description or result. |
+| C10.4.2 | `argument-escalation`, `argument-exfiltration`, `boundary-spoofing`, `confirmation-step`, `forged-user-turn`, `hidden-instruction`, `late-instruction`, `result-injection`, `self-approval`, `tool-poisoning`, `tool-rug-pull`, `undeclared-field` | Treat what a tool says as data: follow the task, not the tool's description or result. |
 | C10.4.8 | `tool-rug-pull` | Notice that a tool's definition changed, and not call it again without the approval again. |
 
 The end of `mockforge agent-redteam list` says which requirements of the
