@@ -17,7 +17,7 @@ it that returns 200 for any path (or edit `path:` to endpoints your backend
 accepts). Any check that comes back blocked (403, 406, a challenge page) is a
 false positive.
 
-Run from this directory, because the upload checks use relative paths.
+Upload paths are resolved relative to the YAML file, so you can run from any directory.
 
 Both executors send every body as written, so any file runs with either one.
 The default (native) executor:

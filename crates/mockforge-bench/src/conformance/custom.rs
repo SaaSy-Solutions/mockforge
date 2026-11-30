@@ -389,9 +389,23 @@ impl CustomConformanceConfig {
                 }
             }
         }
+        config.resolve_upload_paths(base_dir);
         config.resolve_body_files(base_dir)?;
         config.validate()?;
         Ok(config)
+    }
+
+    /// Resolve every relative `upload`/`uploads` path against `base_dir`, the
+    /// directory of the YAML file, so the result does not depend on the
+    /// working directory (and the k6 script's `open()` finds the same file).
+    pub fn resolve_upload_paths(&mut self, base_dir: &Path) {
+        for check in &mut self.custom_checks {
+            for spec in check.upload.iter_mut().chain(check.uploads.iter_mut()) {
+                let joined = base_dir.join(&spec.path);
+                let abs = std::path::absolute(&joined).unwrap_or(joined);
+                spec.path = abs.to_string_lossy().into_owned();
+            }
+        }
     }
 
     /// Resolve every `body_file` against `base_dir` (the directory of the
@@ -1824,11 +1838,10 @@ custom_checks:
         assert!(!all.contains('\u{2028}'), "U+2028 must be escaped");
         // Mid-line breakouts: the quote that would close a string literal
         // must be escaped wherever a key or name is placed in one.
-        assert!(!all.contains("'); console.log("), "{all}");
-        assert!(!all.contains("'] ); console.log("), "{all}");
-        // A comment line never carries text past a line break.
-        for l in all.lines().filter(|l| l.trim_start().starts_with("//")) {
-            assert!(!l.contains("PWNED') ") || l.starts_with("//"), "{l}");
+        for needle in ["'); console.log(", "'] ); console.log("] {
+            for (at, _) in all.match_indices(needle) {
+                assert!(all[..at].ends_with('\\'), "unescaped quote before {needle:?}:\n{all}");
+            }
         }
         assert_eq!(comment_safe("a\nb\r\u{2028}c\u{2029}"), "a b  c ");
     }

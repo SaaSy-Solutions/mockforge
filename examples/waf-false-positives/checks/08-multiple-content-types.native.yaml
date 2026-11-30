@@ -33,7 +33,7 @@ custom_checks:
       X-WAF-FP-Case: 'two-content-type-lines-multipart'
       Content-Type: 'application/json'
     uploads:
-      - path: 'bodies/nested.json'
+      - path: '../bodies/nested.json'
         content_type: 'application/json'
         field_name: 'doc'
   # one header, a comma-separated list of two types; JSON payload

@@ -717,7 +717,7 @@ impl NativeConformanceExecutor {
             None => return Ok(self),
         };
         let custom_config = CustomConformanceConfig::from_file(&path)?;
-        self.append_custom_checks(&custom_config)
+        self.append_custom_checks(&custom_config, true)
     }
 
     /// Load custom checks from an already-parsed `CustomConformanceConfig`.
@@ -731,14 +731,34 @@ impl NativeConformanceExecutor {
         self,
         custom_config: CustomConformanceConfig,
     ) -> Result<Self> {
-        self.append_custom_checks(&custom_config)
+        self.append_custom_checks(&custom_config, false)
     }
 
     /// Shared implementation: filter + add a parsed
     /// `CustomConformanceConfig`'s entries onto the check list.
     /// Pulled out of `with_custom_checks` so the inline-config and
     /// file-based paths can't drift.
-    fn append_custom_checks(mut self, custom_config: &CustomConformanceConfig) -> Result<Self> {
+    fn append_custom_checks(
+        mut self,
+        custom_config: &CustomConformanceConfig,
+        from_file: bool,
+    ) -> Result<Self> {
+        // An inline config (the cloud runner's `custom_checks_yaml`) comes from
+        // a tenant. `upload` reads a path off the runner's disk, so it is
+        // refused unless the config was loaded from a file, where its paths
+        // were resolved against that file's directory.
+        if !from_file {
+            if let Some(check) = custom_config
+                .custom_checks
+                .iter()
+                .find(|c| c.upload.is_some() || !c.uploads.is_empty())
+            {
+                return Err(BenchError::Other(format!(
+                    "custom check '{}': `upload`/`uploads` are only supported in a custom-checks file, not an inline config",
+                    check.name
+                )));
+            }
+        }
         let filter_re = match &self.config.custom_filter {
             Some(pattern) => Some(regex::Regex::new(pattern).map_err(|e| {
                 BenchError::Other(format!("Invalid --conformance-custom-filter regex: {}", e))
@@ -2282,6 +2302,69 @@ mod tests {
         // 7 params + 3 bodies + 6 schema + 3 composition + 7 formats + 5 constraints
         // + 5 response codes + 7 methods + 1 content + 3 security = 47
         assert_eq!(executor.check_count(), 47);
+    }
+
+    const UPLOAD_YAML: &str = r#"
+custom_checks:
+  - name: "custom:up"
+    path: /up
+    method: POST
+    expected_status: 200
+    upload:
+      path: PATH
+"#;
+
+    fn upload_executor() -> NativeConformanceExecutor {
+        NativeConformanceExecutor::new(ConformanceConfig {
+            target_url: "http://localhost:3000".to_string(),
+            categories: Some(vec![]),
+            ..Default::default()
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn inline_config_refuses_uploads() {
+        // The cloud runner builds checks from a tenant's inline YAML.
+        for yaml in [
+            UPLOAD_YAML.replace("PATH", "/etc/passwd"),
+            UPLOAD_YAML.replace("PATH", "relative.bin"),
+            "custom_checks:\n  - {name: 'custom:m', path: /m, method: POST, expected_status: 200, uploads: [{path: /etc/hostname}]}\n"
+                .to_string(),
+        ] {
+            let parsed: CustomConformanceConfig = serde_yaml::from_str(&yaml).unwrap();
+            let err = upload_executor()
+                .with_custom_checks_from_config(parsed)
+                .err()
+                .expect("inline uploads must be refused")
+                .to_string();
+            assert!(err.contains("only supported in a custom-checks file"), "{err}");
+        }
+    }
+
+    #[test]
+    fn file_config_resolves_upload_paths_against_the_yaml() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("data.bin"), b"abc").unwrap();
+        let yaml = dir.path().join("checks.yaml");
+        std::fs::write(&yaml, UPLOAD_YAML.replace("PATH", "data.bin")).unwrap();
+        let cfg = CustomConformanceConfig::from_file(&yaml).unwrap();
+        let spec = cfg.custom_checks[0].upload.as_ref().unwrap();
+        assert!(std::path::Path::new(&spec.path).is_absolute(), "{}", spec.path);
+        assert!(spec.path.ends_with("data.bin"));
+        let exec = NativeConformanceExecutor::new(ConformanceConfig {
+            target_url: "http://localhost:3000".to_string(),
+            categories: Some(vec![]),
+            custom_checks_file: Some(yaml),
+            ..Default::default()
+        })
+        .unwrap()
+        .with_custom_checks()
+        .unwrap();
+        match &exec.checks[0].body {
+            Some(CheckBody::Multipart { parts }) => assert_eq!(parts[0].bytes, b"abc"),
+            other => panic!("expected the file's bytes as a multipart part, got {other:?}"),
+        }
     }
 
     #[test]
