@@ -160,6 +160,14 @@ pub struct K6OperationData {
     pub body_is_dynamic: bool,
     pub has_body: bool,
     pub is_get_or_head: bool,
+    /// Upper-case method for `http.request(method, ...)`.
+    pub method_upper: String,
+    /// Body goes through `http.request(...)` because k6's `http.get` and
+    /// `http.head` take `(url, params)` and have no body slot (#1766).
+    pub body_via_request: bool,
+    /// The body is a raw (non-JSON) string to send as written, not a JSON
+    /// value to `JSON.stringify` (verbatim mode, #1766).
+    pub body_is_string: bool,
 }
 
 /// Configuration for k6 script generation
@@ -295,6 +303,10 @@ pub struct K6ScriptGenerator {
     /// Round 65 (#79) — emit per-op Trend/Rate metrics. Defaults to true;
     /// callers apply [`resolve_per_op_metrics`] before setting this.
     per_op_metrics: bool,
+    /// #1766 - send a string body as written instead of as a JSON string
+    /// literal. Set for `--wafbench-verbatim`, where a non-JSON body is kept
+    /// as a `Value::String` and must reach the wire unquoted.
+    raw_string_bodies: bool,
 }
 
 impl K6ScriptGenerator {
@@ -313,7 +325,15 @@ impl K6ScriptGenerator {
             // Default on; callers that know op count / duration should set
             // via with_per_op_metrics(resolve_per_op_metrics(...).0).
             per_op_metrics: true,
+            raw_string_bodies: false,
         }
+    }
+
+    /// #1766 - send string bodies as written (verbatim mode).
+    #[must_use]
+    pub fn with_raw_string_bodies(mut self, raw_string_bodies: bool) -> Self {
+        self.raw_string_bodies = raw_string_bodies;
+        self
     }
 
     /// Round 63 (#79) — opt the generated script into the HTTP/1.1 comment
@@ -564,6 +584,8 @@ impl K6ScriptGenerator {
                 serde_json::to_string(&full_path).unwrap_or_else(|_| "\"/\"".to_string())
             };
 
+            let k6_method_name = k6_method.clone();
+            let k6_method_upper = template.operation.method.to_uppercase();
             operations.push(K6OperationData {
                 index: idx,
                 name: sanitized_name,
@@ -577,6 +599,11 @@ impl K6ScriptGenerator {
                 body_is_dynamic,
                 has_body: template.body.is_some(),
                 is_get_or_head,
+                method_upper: k6_method_upper,
+                body_via_request: template.body.is_some()
+                    && matches!(k6_method_name.as_str(), "get" | "head"),
+                body_is_string: self.raw_string_bodies
+                    && matches!(template.body, Some(Value::String(_))),
             });
         }
 
@@ -3070,5 +3097,61 @@ export default function() {{}}
             !off_script.contains("get_users_latency") && !off_script.contains("get_users_errors"),
             "per_op_metrics=false must not declare per-op Trend/Rate vars"
         );
+    }
+
+    /// #1766: a verbatim-mode string body is sent as written, and a body on
+    /// GET/HEAD goes through `http.request` (k6's `http.get`/`http.head` take
+    /// `(url, params)`, so the body argument would land in the params slot).
+    #[test]
+    fn verbatim_string_bodies_are_unquoted_and_head_bodies_use_http_request() {
+        use crate::spec_parser::ApiOperation;
+        fn tmpl(method: &str, body: serde_json::Value) -> RequestTemplate {
+            RequestTemplate {
+                operation: ApiOperation {
+                    method: method.to_string(),
+                    path: "/x".to_string(),
+                    operation: Default::default(),
+                    operation_id: Some(format!("{method} case")),
+                },
+                path_params: HashMap::new(),
+                query_params: HashMap::new(),
+                headers: HashMap::new(),
+                body: Some(body),
+            }
+        }
+        let config = || K6Config {
+            target_url: "http://t.test".to_string(),
+            base_path: None,
+            scenario: LoadScenario::Constant,
+            duration_secs: 5,
+            max_vus: 1,
+            threshold_percentile: "p(95)".to_string(),
+            threshold_ms: 500,
+            max_error_rate: 0.05,
+            auth_header: None,
+            custom_headers: HashMap::new(),
+            skip_tls_verify: false,
+            security_testing_enabled: false,
+            chunked_request_bodies: false,
+            target_rps: None,
+            no_keep_alive: false,
+            geo_source_ips: Vec::new(),
+            geo_source_headers: Vec::new(),
+        };
+        let xml = serde_json::Value::String("<a id=\"1\"/>".to_string());
+        let templates = vec![tmpl("post", xml.clone()), tmpl("head", xml.clone())];
+        let verbatim = K6ScriptGenerator::new(config(), templates.clone())
+            .with_raw_string_bodies(true)
+            .generate()
+            .unwrap();
+        assert!(verbatim.contains("http.post(BASE_URL + \"/x\", payload,"), "{verbatim}");
+        assert!(
+            verbatim.contains("http.request('HEAD', BASE_URL + \"/x\", payload,"),
+            "{verbatim}"
+        );
+        assert!(!verbatim.contains("http.head("), "{verbatim}");
+        // Default (non-verbatim) behaviour is unchanged for string values.
+        let normal = K6ScriptGenerator::new(config(), templates).generate().unwrap();
+        assert!(normal.contains("http.post(BASE_URL + \"/x\", JSON.stringify(payload),"));
     }
 }

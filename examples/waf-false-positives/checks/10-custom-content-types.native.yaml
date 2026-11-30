@@ -249,7 +249,7 @@ custom_checks:
         }
       }
   # multipart/form-data whose parts are typed foo/test.abc.xyz
-  # (for a multipart body under a custom top-level type, see workarounds.sh)
+  # (for a multipart body under a custom top-level type, see 11-custom-content-types.k6.yaml)
   - name: 'custom:custom-ct-multipart-part-foo_test.abc.xyz'
     method: POST
     path: '/waf-fp/custom-ct/foo_test.abc.xyz/multipart'
@@ -505,7 +505,7 @@ custom_checks:
         }
       }
   # multipart/form-data whose parts are typed abc.xyz/xyz.abc
-  # (for a multipart body under a custom top-level type, see workarounds.sh)
+  # (for a multipart body under a custom top-level type, see 11-custom-content-types.k6.yaml)
   - name: 'custom:custom-ct-multipart-part-abc.xyz_xyz.abc'
     method: POST
     path: '/waf-fp/custom-ct/abc.xyz_xyz.abc/multipart'

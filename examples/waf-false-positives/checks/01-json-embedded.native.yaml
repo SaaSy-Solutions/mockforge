@@ -6,8 +6,7 @@
 # expected_status 200 means "the backend accepted it". A WAF block (403, 406,
 # a challenge page...) on any of these is a false positive.
 #
-# Note: the native executor re-serializes JSON (compact, keys sorted). The
-# content is identical; only whitespace and key order change.
+# Bodies go out exactly as written (no re-serialization) on both executors.
 
 custom_checks:
   # (i) a real 10-level nested object, every level carrying keyword-heavy prose

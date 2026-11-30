@@ -432,7 +432,7 @@ fn validate_parameters(
     method: &str,
     path: &str,
     check_path_no_query: &str,
-    check_headers: &HashMap<String, String>,
+    check_headers: &super::custom::HeaderSpec,
     operation: &openapiv3::Operation,
     path_item: &openapiv3::PathItem,
     spec: &OpenAPI,
@@ -485,7 +485,7 @@ fn validate_parameters(
         };
 
         if param_data.required {
-            let has_header = check_headers.keys().any(|k| k.eq_ignore_ascii_case(&param_data.name));
+            let has_header = check_headers.contains_name(&param_data.name);
             if !has_header {
                 violations.push(RequestViolation {
                     check_name: check_name.to_string(),

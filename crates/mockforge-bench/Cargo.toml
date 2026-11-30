@@ -72,6 +72,13 @@ urlencoding = "2.1"
 # URL parsing for base path extraction from OpenAPI servers
 url = "2.5"
 
+# Raw HTTP/1.1 client for custom checks that need exact wire bytes (ordered or
+# repeated headers, non-UTF-8 request-target bytes), which reqwest/hyper cannot
+# produce. The ring provider matches what reqwest's `rustls-tls` already uses.
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
+webpki-roots = "1"
+
 # Socket-level control for the QoS/DSCP traffic-class generator (#933):
 # set IP_TOS / TCP_MAXSEG on the TCP socket before connect. `all` pulls in
 # the platform setsockopt wrappers (set_tos / tos / set_mss).

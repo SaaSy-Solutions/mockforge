@@ -7,25 +7,24 @@
 # a challenge page...) on any of these is a false positive.
 
 custom_checks:
-  # Two separate Content-Type header lines (application/json and application/xml),
-  # JSON payload. This works because the two keys differ only in case and the
-  # native executor sends both. Undocumented, and the order of the two lines is
-  # not fixed; #1767 asks for proper repeated-header support.
+  # Two separate Content-Type header lines (application/json then application/xml),
+  # JSON payload. `headers` as an ordered list keeps both lines, in this order.
   - name: 'custom:two-content-type-lines-json'
     method: POST
     path: '/waf-fp/multi-ct/two-lines-json'
     expected_status: 200
     headers:
-      X-WAF-FP-Case: 'two-content-type-lines-json'
-      Content-Type: 'application/json'
-      content-type: 'application/xml'
+      - ['X-WAF-FP-Case', 'two-content-type-lines-json']
+      - ['Content-Type', 'application/json']
+      - ['Content-Type', 'application/xml']
     body: |-
       {
         "note": "select a type, then alert the team"
       }
   # An upload plus an explicit Content-Type header: the wire carries
   # Content-Type: application/json AND Content-Type: multipart/form-data; boundary=...
-  # The body is multipart, matching the second one.
+  # The body is multipart, matching the second one. (For a non-JSON body under two
+  # Content-Type lines, see 18-duplicate-content-type-lines.native.yaml.)
   - name: 'custom:two-content-type-lines-multipart'
     method: PUT
     path: '/waf-fp/multi-ct/two-lines-multipart'

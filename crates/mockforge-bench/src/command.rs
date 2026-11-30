@@ -1023,6 +1023,7 @@ impl BenchCommand {
         let generator = K6ScriptGenerator::new(k6_config, templates)
             .with_abort_valve(self.abort_on_error, self.abort_on_error_rate)
             .with_force_http1(force_http1)
+            .with_raw_string_bodies(self.wafbench_verbatim)
             .with_per_op_metrics(per_op_metrics);
         let mut script = generator.generate()?;
         TerminalReporter::print_success("k6 script generated");
@@ -2492,6 +2493,7 @@ impl BenchCommand {
         let generator = K6ScriptGenerator::new(k6_config, templates)
             .with_abort_valve(self.abort_on_error, self.abort_on_error_rate)
             .with_force_http1(force_http1)
+            .with_raw_string_bodies(self.wafbench_verbatim)
             .with_per_op_metrics(per_op_metrics);
         let mut script = generator.generate()?;
 

@@ -117,6 +117,10 @@ impl ConformanceConfig {
             }
         }
 
+        // #1767: refuse what k6 cannot send (repeated header lines, raw
+        // non-ASCII request-target bytes) instead of mangling it.
+        config.validate_for_k6()?;
+
         Ok(Some(config.emit_k6_with_options(
             "BASE_URL",
             &self.custom_headers,

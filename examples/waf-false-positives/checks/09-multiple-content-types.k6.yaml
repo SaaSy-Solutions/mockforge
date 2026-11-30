@@ -1,14 +1,13 @@
-# Comma-separated Content-Type lists with non-JSON payloads (one header line;
-# the k6 path cannot repeat a header). For two separate lines with a non-JSON
-# body, see workarounds.sh.
+# Comma-separated Content-Type lists with non-JSON payloads (one header line).
+# For two separate lines with a non-JSON body, see
+# 18-duplicate-content-type-lines.native.yaml.
 #
-# Run with the k6 executor (--use-k6). The native executor currently
-# drops non-JSON bodies (#1766), so these raw XML / form / YAML / GraphQL bodies
-# need the k6 path:
-#   mockforge bench --conformance --use-k6 --conformance-custom checks/09-multiple-content-types.k6.yaml \
+# Raw XML / form / YAML / GraphQL bodies, sent as written by both executors. Run
+# with the default (native) executor, or with k6 by adding --use-k6:
+#   mockforge bench --conformance --conformance-custom checks/09-multiple-content-types.k6.yaml \
 #     --target https://your-waf.example.com --export-requests --output results/09-multiple-content-types
-# expected_status 200 means "the backend accepted it". A WAF block on any of
-# these is a false positive.
+# expected_status 200 means "the backend accepted it". A WAF block (403, 406,
+# a challenge page...) on any of these is a false positive.
 
 custom_checks:
   # XML payload, XML listed first
