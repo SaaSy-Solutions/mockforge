@@ -57,6 +57,7 @@
 //! and was deleted under #600.
 
 pub mod agent_redteam;
+pub mod aisvs;
 pub mod class;
 pub mod consumer_contracts;
 pub mod contract_drift;
@@ -65,6 +66,7 @@ pub mod diff_types;
 pub mod error;
 pub mod fidelity;
 pub mod http_route_match;
+pub mod junit;
 pub mod keys;
 pub mod mcp_contract;
 pub mod protocol;

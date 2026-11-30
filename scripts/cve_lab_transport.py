@@ -1,6 +1,7 @@
 """Managed CVE lab transport operations."""
 
 import http.client
+import socket
 import ssl
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import hashlib
@@ -12,6 +13,13 @@ import uuid
 
 import cve_lab_http2 as http2
 import cve_lab_sent as sent
+
+# How long one request to the application is waited for, unless the pack, as
+# reviewed data, gives it longer: a page an application builds on its first
+# request can take longer than this on a cold host. The scanner is given the
+# same seconds (``app.answer_seconds``, read by ``cve_lab_engine``), so that
+# it is still waiting when the answer comes.
+DEFAULT_ANSWER_SECONDS = 5
 
 
 def target_url(value):
@@ -45,9 +53,18 @@ def unverified_context():
     return context
 
 
-def request(base, path, headers=None, method="GET", body=None, context=None, log_sent=True):
+def request(
+    base,
+    path,
+    headers=None,
+    method="GET",
+    body=None,
+    context=None,
+    log_sent=True,
+    timeout=DEFAULT_ANSWER_SECONDS,
+):
     url = target_url(base)
-    options = {"timeout": 5}
+    options = {"timeout": timeout}
     if url.scheme == "https":
         cls = http.client.HTTPSConnection
         # HTTPSConnection only; HTTPConnection has no context parameter.
@@ -89,9 +106,61 @@ def request(base, path, headers=None, method="GET", body=None, context=None, log
 
 MAX_FORWARDED_BODY = 2 * 1024 * 1024
 
+# A TLS record of a handshake begins with its type and the major version every
+# TLS has: 3. A pool whose upstream is HTTPS opens a connection with one.
+TLS_RECORD_TYPE_HANDSHAKE = b"\x16"
+TLS_RECORD_VERSION_MAJOR = b"\x03"
+
+
+def looks_like_tls(sock) -> bool:
+    """Peek without consuming; True where what came begins a TLS record. The
+    two bytes are waited for as the HTTP/2 preface is, since they rarely
+    come apart."""
+    try:
+        sock.settimeout(10)
+        data = b""
+        while len(data) < 2:
+            seen = sock.recv(2, socket.MSG_PEEK)
+            if not seen:
+                break
+            data = seen
+    except OSError:
+        return False
+    return (
+        len(data) == 2
+        and data[:1] == TLS_RECORD_TYPE_HANDSHAKE
+        and data[1:] == TLS_RECORD_VERSION_MAJOR
+    )
+
+
+def tls_handshake():
+    """What the recorder writes down of a connection that began a TLS record:
+    nothing can be said to it in HTTP, and nothing of it reached the
+    application."""
+    return {
+        "method": "TLS",
+        "path": None,
+        "tokens": [None, None],
+        "signature": None,
+        "tls": True,
+    }
+
 
 @contextmanager
-def receiver(port, address, backend, signature_header=None, max_body=None):
+def receiver(
+    port,
+    address,
+    backend,
+    signature_header=None,
+    max_body=None,
+    answer_seconds=DEFAULT_ANSWER_SECONDS,
+):
+    """The recorder: what the scanner sends is written down and forwarded.
+
+    ``answer_seconds`` is how long each forwarded request waits for the
+    application's answer before the recorder answers 502 in its place; a pack
+    gives more when its application is slow to answer a first request.
+    """
     limit = MAX_FORWARDED_BODY if max_body is None else max_body
     records = []
     lock = threading.Lock()
@@ -105,7 +174,10 @@ def receiver(port, address, backend, signature_header=None, max_body=None):
             name: value for name, value in header_items
             if name.lower() not in ("host", "connection", "accept-encoding", "transfer-encoding", "content-length", "keep-alive")
         }
-        status, response_headers, payload = request(backend, path, headers, method=method, body=body or None, log_sent=False)
+        status, response_headers, payload = request(
+            backend, path, headers, method=method, body=body or None, log_sent=False,
+            timeout=answer_seconds,
+        )
         return status, [(name, value) for name, value in response_headers
                         if name.lower() not in ("transfer-encoding", "connection", "content-length")], payload
 
@@ -145,6 +217,7 @@ def receiver(port, address, backend, signature_header=None, max_body=None):
                     method=self.command,
                     body=body,
                     log_sent=False,
+                    timeout=answer_seconds,
                 )
                 observation["status"] = status
                 self.send_response(status)
@@ -190,6 +263,22 @@ def receiver(port, address, backend, signature_header=None, max_body=None):
                 http2.serve_connection(
                     request_socket, h2_forward, h2_record, limit, signature_header)
                 return
+            if looks_like_tls(request_socket):
+                # The pool's upstream speaks HTTPS to a recorder that listens
+                # on HTTP. Nothing can be said to it in HTTP. What came is
+                # written down and read, so that the closing is an end of the
+                # stream for the client and not a reset; a TLS client sends
+                # its handshake and waits, so little more comes.
+                with lock:
+                    records.append(tls_handshake())
+                request_socket.settimeout(1)
+                try:
+                    while request_socket.recv(65536):
+                        pass
+                except OSError:
+                    pass
+                request_socket.close()
+                return
             request_socket.settimeout(5)
             self.process_request_thread(request_socket, client_address)
 
@@ -204,7 +293,7 @@ def receiver(port, address, backend, signature_header=None, max_body=None):
         thread.join(timeout=6)
 
 
-def control(pack, base, run_id, phase, context=None):
+def control(pack, base, run_id, phase, context=None, timeout=DEFAULT_ANSWER_SECONDS):
     """Send a pack's control requests to one origin and return what is known.
 
     The benign control exercises the pack's vulnerable endpoint without the
@@ -218,6 +307,10 @@ def control(pack, base, run_id, phase, context=None):
     requests, each with its own expected status - which are sent after the
     two built-in controls and never abort the phase: a failed extra case is
     returned as evidence for the classifier, not raised.
+
+    ``timeout`` is how long each request waits for its answer; the lab gives
+    the pack's allowance to the baseline's controls, since those reach the
+    application through the recorder.
     """
     controls = pack["controls"]
     token = f"{run_id}-{phase}-{uuid.uuid4().hex}"
@@ -229,6 +322,7 @@ def control(pack, base, run_id, phase, context=None):
             controls["benign_path"].replace("{token}", token),
             {"X-Mockforge-Cve": token},
             context=context,
+            timeout=timeout,
         )
         outcome["status"] = status
         outcome["body_sha256"] = hashlib.sha256(body).hexdigest()
@@ -240,6 +334,7 @@ def control(pack, base, run_id, phase, context=None):
             controls["ordinary_path"].replace("{token}", root_token),
             {"X-Mockforge-Cve": root_token},
             context=context,
+            timeout=timeout,
         )[0]
     except (OSError, ValueError, http.client.HTTPException) as exc:
         outcome["error"] = str(exc)
@@ -260,6 +355,7 @@ def control(pack, base, run_id, phase, context=None):
                 headers,
                 method=case.get("method", "GET"),
                 context=context,
+                timeout=timeout,
             )[0]
         except (OSError, ValueError, http.client.HTTPException) as exc:
             case_outcome["error"] = str(exc)

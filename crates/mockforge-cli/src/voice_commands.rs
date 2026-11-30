@@ -207,19 +207,17 @@ async fn handle_create(
         println!("🛑 Press Ctrl+C to stop the server");
         println!();
 
-        // Save spec to temp file
-        let temp_spec =
-            std::env::temp_dir().join(format!("voice-spec-{}.json", uuid::Uuid::new_v4()));
+        // The spec goes to a file of this run, which lives as long as the server
         let spec_json = serde_json::to_value(&spec.spec)?;
         let content = serde_json::to_string_pretty(&spec_json)?;
-        tokio::fs::write(&temp_spec, content).await?;
+        let file = crate::scratch::File::write_async("voice-spec.json", content).await?;
 
         // Start server using the existing serve infrastructure
         use crate::serve;
         serve::handle_serve(serve::ServeArgs {
             http_port: Some(port),
             admin: true,
-            spec: vec![temp_spec],
+            spec: vec![file.path().to_path_buf()],
             ..serve::ServeArgs::default()
         })
         .await?;
@@ -377,19 +375,17 @@ async fn handle_interactive(
             println!("🛑 Press Ctrl+C to stop the server");
             println!();
 
-            // Save spec to temp file
-            let temp_spec =
-                std::env::temp_dir().join(format!("voice-spec-{}.json", uuid::Uuid::new_v4()));
+            // The spec goes to a file of this run, which lives as long as the server
             let spec_json = serde_json::to_value(&spec.spec)?;
             let content = serde_json::to_string_pretty(&spec_json)?;
-            tokio::fs::write(&temp_spec, content).await?;
+            let file = crate::scratch::File::write_async("voice-spec.json", content).await?;
 
             // Start server using the existing serve infrastructure
             use crate::serve;
             serve::handle_serve(serve::ServeArgs {
                 http_port: Some(port),
                 admin: true,
-                spec: vec![temp_spec],
+                spec: vec![file.path().to_path_buf()],
                 ..serve::ServeArgs::default()
             })
             .await?;

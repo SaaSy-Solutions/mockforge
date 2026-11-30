@@ -1,0 +1,46 @@
+{
+  "level": 1,
+  "note": "select a type, then alert the team",
+  "child": {
+    "level": 2,
+    "note": "meet at Union Station, then select a seat",
+    "child": {
+      "level": 3,
+      "note": "drop off the package at the front desk",
+      "child": {
+        "level": 4,
+        "note": "update: the script for the school play is ready",
+        "child": {
+          "level": 5,
+          "note": "insert tab A into slot B",
+          "child": {
+            "level": 6,
+            "note": "delete old photos or archive them",
+            "child": {
+              "level": 7,
+              "note": "1 or 2 items per order",
+              "child": {
+                "level": 8,
+                "note": "O'Brien's order -- ship by Friday",
+                "child": {
+                  "level": 9,
+                  "note": "type=alert shows a yellow banner",
+                  "child": {
+                    "level": 10,
+                    "note": "exec summary is in the shared folder",
+                    "value": "or else we ship on Monday",
+                    "tags": [
+                      "select",
+                      "union",
+                      "script"
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

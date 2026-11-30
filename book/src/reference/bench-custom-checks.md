@@ -64,7 +64,7 @@ custom_checks:
 
 Notes:
 
-- `body:` (the JSON-string body knob) wins over `upload` / `uploads` when
+- `body:` wins over `upload` / `uploads` when
   both are set. The bench warns on stderr so the mistake is visible.
 - A missing file is logged to stderr but does NOT abort the run; the
   remaining parts still go out.
@@ -72,6 +72,127 @@ Notes:
   a brief summary like `<2 file(s): photo.jpg (image/jpeg, 1234 bytes),
   report.docx (..., 56 bytes)>` instead of dumping bytes into the JSON
   capture.
+
+## Request bodies, headers and request targets
+
+These fields control exactly what goes on the wire. They matter most when
+the point of a check is the bytes themselves (WAF and parser testing,
+[#79](https://github.com/SaaSy-Solutions/mockforge/issues/79)).
+
+### Inline `body`
+
+`body` is sent as written, with the check's `Content-Type` (`application/json`
+when the check names none). It is not parsed, re-serialized or reordered: an
+XML, form, YAML or GraphQL body goes out verbatim, and so does JSON, with its
+whitespace and key order. This holds on every method, including GET, DELETE,
+HEAD and OPTIONS, on both executors.
+
+```yaml
+custom_checks:
+  - name: "custom:xml-delete"
+    method: DELETE
+    path: /api/items/1
+    expected_status: 200
+    headers:
+      Content-Type: application/xml
+    body: '<note id="1"><![CDATA[<script>x</script>]]></note>'
+```
+
+Chain substitution (`${var:NAME}` and friends) is a plain text replacement
+in `body`; a captured value that contains `"` or `\` is not JSON-escaped.
+
+### `body_file`: exact bytes from disk
+
+`body_file` sends the file's bytes unchanged: CRLF line endings, bytes that
+are not UTF-8, very large bodies. A relative path is resolved against the
+directory of the YAML file, not the working directory. It is mutually
+exclusive with `body`, and the `Content-Type` defaults to
+`application/octet-stream` when the check sets none.
+
+```yaml
+  - name: "custom:multipart-under-custom-type"
+    method: POST
+    path: /api/ingest
+    expected_status: 200
+    headers:
+      Content-Type: 'foo/test.abc.xyz; boundary=fp-boundary-79'
+    body_file: bodies/raw-multipart-body.txt   # CRLF line endings, sent as is
+```
+
+A missing file fails at load time, before any request. `body_file` is only
+available in a custom-checks file, not in an inline config (for example the
+cloud runner's `custom_checks_yaml`). Chain substitution does not touch it.
+
+### Ordered and repeated `headers`
+
+`headers` is either the original `name: value` map or an ordered list of
+`[name, value]` pairs:
+
+```yaml
+    headers:
+      - ['Content-Type', 'application/json']
+      - ['X-Probe', 'one']
+      - ['content-type', 'application/xml']   # a second Content-Type line
+      - ['x-probe', 'two']
+```
+
+The list is sent in the order written, with repeats preserved and names in the
+case written. A map has no order of its own; it is sent in name-sorted order.
+
+A check with a header list (or a `raw_path`) is sent by the bench's own
+HTTP/1.1 client rather than reqwest, because reqwest lowercases names and
+groups repeats. That client sends exactly the headers you list, plus `Host`
+and `Content-Length` when you do not list them (no `Accept`, no
+`User-Agent`). It does not follow redirects, does not use proxy settings,
+and opens one connection per request. It honours `--skip-tls-verify`. It
+cannot send `upload`/`uploads` (use `body_file` with a multipart body and a
+`Content-Type: multipart/form-data; boundary=...` header instead), and the
+bench refuses the combination at load time.
+
+### `raw_path`: raw bytes in the request target
+
+YAML is UTF-8, so a plain `path` cannot hold a lone byte such as 0xE9.
+`raw_path` is the request target (path and query), sent byte for byte with no
+percent-encoding or normalization. Inside it, `\xHH` is one byte and `\\` is a
+backslash. Use single-quoted YAML so the backslashes reach the bench:
+
+```yaml
+  - name: "custom:raw-latin1"
+    method: GET
+    path: /encoding                  # label for reports and --conformance-custom-filter
+    raw_path: '/encoding?city=Montr\xE9al&sep=\xC0\xAF&q={"a":1}'
+    expected_status: 200
+```
+
+Space and control bytes are refused (they would end the request line).
+Chain tokens (`${var:NAME}`) are found in the text as written, before escapes
+are decoded, so `\x24{var:t}` is the literal text `${var:t}`. A captured value
+is inserted as literal bytes and never read again as an escape or a token; the
+finished target is checked again for space and control bytes.
+Percent-encoded input (`%C0%AF`, `%E9`) needs no `raw_path`; a plain `path`
+passes it through unchanged. A plain `path` is parsed as a URL, so a literal
+space in it is sent as `%20` and a `"` as `%22`; use `raw_path` to send a raw
+`"`.
+
+### Per-executor behaviour
+
+| Feature | native (default) | `--use-k6` |
+|---|---|---|
+| `body` on POST, PUT, PATCH | as written | as written |
+| `body` on GET, DELETE, HEAD, OPTIONS | as written | as written (`http.request`) |
+| `body_file` | exact bytes | exact bytes (`open(..., 'b')`) |
+| `headers` as a list, in order | yes | sent, but k6 chooses the wire order |
+| repeated header names | repeated lines | refused at load time: k6 joins repeats into one comma-separated header |
+| `raw_path` with non-ASCII bytes | sent raw | refused at load time: k6 URLs are UTF-8 strings |
+| `raw_path`, printable ASCII | sent raw | query part as written; in the path part only unreserved characters, `%XX` and `!$&'()*+,;=:@[]/` (any other byte is refused at load time, because Go would re-encode it) |
+| literal space or `"` in `path` | `%20` and `%22` | `%20` and `%22` (same) |
+| a pipe character in the path part of `path` | sent raw | refused at load time (Go would send `%7C`); write `%7C` |
+| `upload`/`uploads` with `method: PUT` etc. | honoured | honoured |
+| redirects | followed (map headers); not followed (header list or `raw_path`) | followed (k6 default) |
+
+The k6 executor writes JavaScript, so the file is checked first: a check it
+cannot send exactly as written stops the run with an error naming the check,
+instead of sending something different.
 
 ## Cookie + CSRF capture and reuse
 
@@ -191,9 +312,8 @@ do 16 parallel writes, do 8 sequential writes, log out, repeat 50 times.
 
 - `path:` template (e.g. `/users/${var:user_id}`).
 - Every header value.
-- Raw / JSON / form-urlencoded bodies. JSON bodies are walked and only
-  string leaves are touched, so numbers / booleans / arrays are passed
-  through unchanged.
+- Inline `body` text (a plain text replacement; see "Request bodies"
+  above). Bodies built by the built-in reference checks are JSON-walked.
 - Multipart bodies are NOT substituted (binary uploads should stay
   byte-identical across iterations).
 

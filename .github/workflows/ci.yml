@@ -36,7 +36,8 @@ jobs:
   # manifests, Cargo.lock, workflows, shared fixtures) runs everything. An
   # empty diff runs everything too: it used to set code=false and turn the
   # Test context into a green skip. Trusted repository jobs use the existing
-  # Hetzner pool; fork PRs retain isolated hosted runners. A skipped required
+  # Hetzner pool; fork PRs retain isolated hosted runners; a PR labelled
+  # `ci:hosted` joins the forks there, to measure the two. A skipped required
   # check counts as success for branch protection, so docs-only PRs stay
   # mergeable without burning self-hosted runner time on a Rust build.
   changes:
@@ -52,6 +53,7 @@ jobs:
       code: ${{ steps.filter.outputs.code }}
       scope: ${{ steps.filter.outputs.scope }}
       cargo_args: ${{ steps.filter.outputs.cargo_args }}
+      runners: ${{ steps.runners.outputs.runners }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
@@ -91,6 +93,13 @@ jobs:
           command -v python3 >/dev/null || { echo "::error::Python 3 is required for security tool ownership regressions."; exit 1; }
           command -v bash >/dev/null || { echo "::error::Bash is required for security tool ownership regressions."; exit 1; }
           python3 scripts/tests/test_owned_security_tools.py
+      - name: Verify the fuzz runner is green only when the fuzzer ran
+        shell: sh
+        run: |
+          set -eu
+          command -v python3 >/dev/null || { echo "::error::Python 3 is required for fuzz runner regressions."; exit 1; }
+          command -v bash >/dev/null || { echo "::error::Bash is required for fuzz runner regressions."; exit 1; }
+          python3 scripts/tests/test_fuzz_runner.py
       - name: Verify local Cargo isolation and admission behavior
         # Each suite has its own time limit. A test that waits for something
         # the runner never gives it then fails here, naming the suite, instead
@@ -123,6 +132,24 @@ jobs:
           echo "Changed files:"; printf '%s\n' "$files"
           printf '%s\n' "$files" | python3 scripts/ci/rust_scope.py
 
+      # The Rust jobs take their runners from here, as one answer for all of
+      # them. A PR of this repository labelled `ci:hosted` runs them on
+      # GitHub-hosted runners: a cold build on a small runner, against a warm
+      # one that waits for the Hetzner pool. It is how the two are measured
+      # against each other. Without the label such a PR uses the pool, as
+      # before, and a fork's uses GitHub-hosted runners.
+      - name: Say which runners the Rust jobs use
+        id: runners
+        env:
+          LABELLED: ${{ github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'ci:hosted') }}
+          TRUSTED: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+        run: |
+          if [ "$LABELLED" = true ] || [ "$TRUSTED" != true ]; then
+            echo 'runners=["ubuntu-latest"]' >> "$GITHUB_OUTPUT"
+          else
+            echo 'runners=["self-hosted","linux","x64","rust"]' >> "$GITHUB_OUTPUT"
+          fi
+
   # Only stable runs per-PR. Beta/nightly produced constant noise (rustc churn,
   # not real regressions) and each PR was spending ~3x the self-hosted queue time
   # for a signal nobody acted on. If we ever want beta/nightly visibility again,
@@ -132,7 +159,7 @@ jobs:
     name: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'Rust default checks' || 'Test (1.96.0)' }}
     needs: changes
     if: ${{ needs.changes.outputs.code == 'true' }}
-    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","linux","x64","rust"]') || 'ubuntu-latest' }}
+    runs-on: ${{ fromJSON(needs.changes.outputs.runners) }}
     timeout-minutes: 60
     env:
       CARGO_INCREMENTAL: "0"
@@ -266,6 +293,23 @@ jobs:
       env:
         MOCKFORGE_TEST_BINARY: ${{ runner.temp }}/mockforge-all-protocols
 
+    # The wire-level tests for custom-check bodies, headers and request targets
+    # run a real k6 for the --use-k6 half. Without k6 they would skip, so the
+    # job installs the pinned release (sha256 from the release's checksums
+    # file) and requires it.
+    - name: Bench wire tests with real k6
+      if: ${{ contains(env.RUST_CARGO_ARGS, 'mockforge-bench') || contains(env.RUST_CARGO_ARGS, '--workspace') }}
+      env:
+        MOCKFORGE_REQUIRE_K6: "1"
+      run: |
+        K6_DIR="$RUNNER_TEMP/k6-v1.4.2"
+        mkdir -p "$K6_DIR"
+        curl -fsSL -o "$K6_DIR/k6.tgz" https://github.com/grafana/k6/releases/download/v1.4.2/k6-v1.4.2-linux-amd64.tar.gz
+        echo "c827501f510265db9c3313e4164d2585a97c7a3485ed440b93f7b1cfe6facd28  $K6_DIR/k6.tgz" | sha256sum -c -
+        tar -xzf "$K6_DIR/k6.tgz" -C "$K6_DIR"
+        MOCKFORGE_TEST_K6="$K6_DIR/k6-v1.4.2-linux-amd64/k6" \
+          cargo test -p mockforge-bench --test custom_checks_wire_test
+
 
     # The all-features test run (continue-on-error, so it could never fail a
     # PR) and `cargo doc` moved to nightly-rust.yml on main (#1450).
@@ -308,7 +352,7 @@ jobs:
     name: UI Tests
     needs: changes
     if: ${{ needs.changes.outputs.code == 'true' }}
-    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","linux","x64","rust"]') || 'ubuntu-latest' }}
+    runs-on: ${{ fromJSON(needs.changes.outputs.runners) }}
     timeout-minutes: 40
 
     steps:
@@ -404,7 +448,7 @@ jobs:
     name: Incremental Warning Gate
     needs: changes
     if: ${{ needs.changes.outputs.code == 'true' }}
-    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","linux","x64","rust"]') || 'ubuntu-latest' }}
+    runs-on: ${{ fromJSON(needs.changes.outputs.runners) }}
     timeout-minutes: 40
     env:
       CARGO_INCREMENTAL: "0"
@@ -434,9 +478,15 @@ jobs:
         RUSTUP_AUTO_INSTALL=0 rustup run "$EXPECTED_TOOLCHAIN" rustfmt --version
         RUSTUP_AUTO_INSTALL=0 rustup run "$EXPECTED_TOOLCHAIN" cargo clippy --version
 
+    # The gate runs cargo clippy, so the hosted install needs that component:
+    # the first hosted run of this job (#1776) stopped on `cargo-clippy is not
+    # installed`. The pool's toolchain is verified to have it above.
     - name: Install Rust toolchain
       if: runner.environment == 'github-hosted'
       uses: ./.github/actions/rust-toolchain
+      with:
+        toolchain: ${{ env.RUSTUP_TOOLCHAIN }}
+        components: clippy
 
     - name: Verify native build dependencies on Hetzner
       if: runner.environment == 'self-hosted'
@@ -672,7 +722,7 @@ jobs:
     name: Minimum Supported Rust Version
     needs: changes
     if: ${{ needs.changes.outputs.code == 'true' }}
-    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","linux","x64","rust"]') || 'ubuntu-latest' }}
+    runs-on: ${{ fromJSON(needs.changes.outputs.runners) }}
     timeout-minutes: 30
     env:
       # Override the workflow-wide stable pin for every command in this job.

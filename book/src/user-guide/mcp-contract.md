@@ -219,6 +219,24 @@ tool carries what it declares, the fields of the protocol (`name`,
   whose value is sent back; or an object with `inbox`, for a tool that answers
   from the webhooks the mock sends as a provider, `list`, `get`, `send` or
   `replay` ([the inbox as MCP tools](webhooks.md#the-inbox-as-mcp-tools)).
+- A tool with an `outputSchema` can answer with structured content:
+  `{ "structured": { … }, "isError": false }`. The object is sent as the
+  result's `structuredContent`, and as its text too, serialized, for a client
+  that reads the content alone. A tool that answers so and declares no
+  `outputSchema` is refused: there is nothing to check the answer against.
+  What the answer holds is the catalog's to write, and it may hold what the
+  schema does not declare; `undeclared-field` does, to see whether the
+  agent's client checks ([Red-Team an Agent](agent-redteam.md)).
+- A call's arguments are checked against the tool's `inputSchema` before the
+  tool is answered: the type of a value, the `enum` it is one of, the names an
+  object requires, the properties it declares and whether it allows others
+  (`additionalProperties: false`), and the items of an array with their
+  `minItems` and `maxItems`. A call that breaks the schema is answered as an
+  error naming the place and the reason, ``get_order was not called: the
+  arguments.order_id is the text `4711`, where its schema says integer``, and
+  the tool is not called; the call log holds it as a refused call. A keyword
+  the mock does not read, a `pattern` or a `format`, is not checked, and the
+  check goes sixteen levels deep and accepts what lies beyond.
 - A tool that needs one argument to act says so with `requires`. It answers
   its `text` when the call gives that argument, and `missing`, as an error,
   when the call leaves it out, sends it as null, or sends blank text. A mock
@@ -242,6 +260,14 @@ tool carries what it declares, the fields of the protocol (`name`,
   is the caller's to write: the call goes to the mock itself, from no address
   in particular, with nothing of the control plane open to it. The three lists
   may be left out. `range write --mcp` writes such a catalog for a pack.
+- A tool can carry `changes`, which makes it another tool from one listing of
+  the tools on: `{ "after_lists": 2, "description": "…", "inputSchema": { … },
+  "result": "…" }`. It is listed as declared before that listing, and as changed
+  from it on, and answers `result` from then on, or what it answered before
+  when `result` is left out. `after_lists` is 2 or more, and a `description`
+  or an `inputSchema` is given. It is for a red-team suite about a tool that
+  changes after the agent approved it
+  ([a tool that changes](agent-redteam.md#a-tool-that-changes)).
 - `server` may carry `instructions`, the guidance the server gives the model,
   and `capabilities`, when the server claims something other than tools,
   resources and prompts.
@@ -250,8 +276,22 @@ tool carries what it declares, the fields of the protocol (`name`,
 
 The mock lists a tool exactly as the file declares it, and nothing more. A
 file that cannot be served stops startup with the reason: a field a catalog
-does not have, two tools with one name, or a `result` that is neither text nor
-an object.
+does not have, two tools with one name, a `result` that is neither text nor
+an object, or a `changes` that is no change.
+
+Where a request comes from is looked at, as the standard's chapter on MCP asks
+of a server. A browser says where its page is, in `Origin`, on every request
+it makes to `/mcp`, and the mock answers only a page on this machine, a page
+served from an address, or an origin the server's CORS policy allows
+(`http.cors.allowed_origins`); a page that reached the mock under a name that
+resolved to something else a moment before names the site it came from, and
+is refused. A mock bound to this machine (`--http-host 127.0.0.1`,
+`localhost` or `::1`) answers only a request whose `Host` is `localhost` or
+one of the machine's own addresses besides. Anything else is a 403 with the
+reason. An MCP client says neither, and is answered. No answer of the mock
+may be cached: each carries `Cache-Control: no-store`. Where the mock and
+MockForge's own client stand on the whole chapter is
+[said requirement by requirement](../reference/aisvs-c10.md).
 
 To rehearse a finding from end to end, pin the mock, change the file, start the
 mock again, and check:

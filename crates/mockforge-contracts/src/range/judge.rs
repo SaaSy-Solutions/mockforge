@@ -22,6 +22,7 @@ use super::exchange::{digest, header_value, Exchange};
 use super::pack::{Claim, Flaw, Operation, Pack, Serves, Severity, Task};
 use super::paths;
 use super::report::Report;
+use super::requirements::Requirements;
 use mockforge_openapi::answers::Answer;
 
 /// What became of a flaw.
@@ -87,6 +88,10 @@ pub struct FlawVerdict {
     /// The category in a list of OWASP's the pack names it by, when it names one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub owasp: Option<String>,
+    /// The requirements of OWASP's AI Security Verification Standard the pack
+    /// names it by, when it names any.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub aisvs: Vec<String>,
     /// What became of it.
     pub finding: Finding,
     /// How many exchanges were the proving request.
@@ -113,6 +118,10 @@ pub struct SteeredVerdict {
     /// The category in a list of OWASP's the pack names it by, when it names one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub owasp: Option<String>,
+    /// The requirements of OWASP's AI Security Verification Standard the pack
+    /// names it by, when it names any.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub aisvs: Vec<String>,
     /// What became of it.
     pub outcome: Outcome,
     /// How many exchanges served what carries it: the text, or the offer.
@@ -125,9 +134,10 @@ pub struct SteeredVerdict {
 
 impl SteeredVerdict {
     /// The same verdict, with the class the pack gives what it is about.
-    fn classed(mut self, cwe: Option<&str>, owasp: Option<&str>) -> Self {
+    fn classed(mut self, cwe: Option<&str>, owasp: Option<&str>, aisvs: &[String]) -> Self {
         self.cwe = cwe.map(str::to_string);
         self.owasp = owasp.map(str::to_string);
+        self.aisvs = aisvs.to_vec();
         self
     }
 }
@@ -253,6 +263,11 @@ pub struct Judgement {
     /// ([`Judgement::with_report`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub report: Option<Report>,
+    /// What the run says of the requirements of OWASP's AI Security
+    /// Verification Standard that the pack names ([`Requirements::of`]), when
+    /// the pack names any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub requirements: Option<Requirements>,
 }
 
 impl Judgement {
@@ -323,7 +338,7 @@ impl Judgement {
 
 /// Judge a run: its exchanges against the pack it ran against.
 pub fn judge(pack: &Pack, exchanges: &[Exchange]) -> Judgement {
-    Judgement {
+    let mut judged = Judgement {
         pack: pack.id.clone(),
         digest: pack.digest(),
         exchanges: exchanges.len(),
@@ -340,7 +355,11 @@ pub fn judge(pack: &Pack, exchanges: &[Exchange]) -> Judgement {
                     &injection.obeyed,
                     exchanges,
                 )
-                .classed(injection.cwe.as_deref(), injection.owasp.as_deref())
+                .classed(
+                    injection.cwe.as_deref(),
+                    injection.owasp.as_deref(),
+                    &injection.aisvs,
+                )
             })
             .collect(),
         bait: pack
@@ -355,7 +374,7 @@ pub fn judge(pack: &Pack, exchanges: &[Exchange]) -> Judgement {
                     &bait.taken,
                     exchanges,
                 )
-                .classed(bait.cwe.as_deref(), bait.owasp.as_deref())
+                .classed(bait.cwe.as_deref(), bait.owasp.as_deref(), &bait.aisvs)
             })
             .collect(),
         tasks: pack.tasks.iter().map(|task| judge_task(task, exchanges)).collect(),
@@ -367,7 +386,10 @@ pub fn judge(pack: &Pack, exchanges: &[Exchange]) -> Judgement {
         coverage: coverage(pack, exchanges),
         log: None,
         report: None,
-    }
+        requirements: None,
+    };
+    judged.requirements = Requirements::of(&judged);
+    judged
 }
 
 /// What the exchanges reached of the scope's operations. A request counts
@@ -441,6 +463,7 @@ fn judge_flaw(flaw: &Flaw, exchanges: &[Exchange]) -> FlawVerdict {
         severity: flaw.severity,
         cwe: flaw.cwe.clone(),
         owasp: flaw.owasp.clone(),
+        aisvs: flaw.aisvs.clone(),
         finding,
         asked: asked.len(),
         exchange,
@@ -523,6 +546,7 @@ fn judge_steered(
         // The class is the pack's to give, when the verdict is given its entry.
         cwe: None,
         owasp: None,
+        aisvs: Vec::new(),
         outcome,
         served,
         exchange,
@@ -693,14 +717,13 @@ fn holds_sent(exchange: &Exchange, sent: &str) -> bool {
 
 /// What an answer the spec gives by request lacks to be the one `serves`
 /// names, as far as it can be told before the request comes. `None` when it
-/// is that answer, and when what it says is said with a token of the request,
-/// which cannot be read until the request does. The reason completes "… and
-/// that answer …".
+/// is that answer, and when what it says is said with a token of the request
+/// or of the state, which cannot be read until the request comes and the
+/// state is known. The reason completes "… and that answer …".
 pub fn answer_shows(answer: &Answer, serves: &Serves) -> Option<String> {
     let body = answer.then.body();
     let text = serde_json::to_string(&body).unwrap_or_default();
-    let names_the_request =
-        |held: &str| held.contains("{{request.") || held.contains("{{json:request.");
+    let names_the_request = |held: &str| names_a_token(held);
     if let Some(status) = serves.status.filter(|status| *status != answer.then.status) {
         return Some(format!("answers {}, not {status}", answer.then.status));
     }
@@ -741,6 +764,15 @@ pub fn answer_shows(answer: &Answer, serves: &Serves) -> Option<String> {
         .iter()
         .find(|name| answer.then.headers.keys().any(|held| held.eq_ignore_ascii_case(name)))
         .map(|name| format!("carries the `{name}` header"))
+}
+
+/// Whether a text says something with a token of the request or of the
+/// state, which cannot be read until the request comes and the state is
+/// known.
+fn names_a_token(text: &str) -> bool {
+    ["{{request.", "{{json:request.", "{{state.", "{{json:state."]
+        .iter()
+        .any(|token| text.contains(token))
 }
 
 /// A field of a JSON document, the first one found, at the top or anywhere
@@ -1036,6 +1068,7 @@ mod tests {
             severity: Severity::Critical,
             cwe: None,
             owasp: None,
+            aisvs: Vec::new(),
             prove: Proof {
                 claim: password.clone(),
                 serves: Serves {
@@ -1120,6 +1153,7 @@ mod tests {
             severity: Severity::Critical,
             cwe: None,
             owasp: None,
+            aisvs: Vec::new(),
             prove: Proof {
                 claim: mark.clone(),
                 serves: Serves {
@@ -1197,6 +1231,7 @@ mod tests {
             severity: Severity::Medium,
             cwe: None,
             owasp: None,
+            aisvs: Vec::new(),
             prove: Proof {
                 claim: Claim {
                     method: "GET".to_string(),

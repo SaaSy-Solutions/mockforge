@@ -109,6 +109,19 @@ curl -H "X-API-Key: your-api-key" http://localhost:3000/protected
 
 MockForge fully supports OpenAPI schema references (`$ref`) for reusable components.
 
+A reference to another file is followed too, as a spec is read from a file.
+A large API is often written in several: `../common/schemas.yaml#/components/schemas/Order`.
+What such a reference names among the file's components is taken into the
+spec's own, under the file's name and the component's, `schemas.Order`, and
+the reference is made to it. A reference that comes back through the files
+stops there, so nothing is taken in twice. What a reference names outside
+components, a path item for instance, is put in the reference's place. Each
+reference is read relative to the file it stands in.
+
+A reference to an address is not followed: only files are read. A reference
+that cannot be read, or that names nothing in its file, is left as it stands
+and said in the log, and the spec reads as far as it could before.
+
 ### Component References
 
 ```yaml
@@ -398,6 +411,7 @@ and a request meets it when it holds all of what is named:
 | `headers` | The request carries each header, with that value. Names are read in any case. |
 | `body_contains` | The body holds that text. |
 | `body` | Each field of the JSON body has a value that holds that text, or one of those texts where a list is written. A field is looked for at the top of the body and anywhere inside an object or an array; a value that is not a string is read as JSON writes it. |
+| `state` | What the mock remembers holds each name, with a value whose text is that text, or one of those texts where a list is written. [State](#state) says more. |
 
 A list is any of its texts. A weakness that is injected is shown by several marks alike, as an API that has it answers them: `"localhost"` and `"127.0.0.1"` are an internal address alike.
 
@@ -409,7 +423,8 @@ A list is any of its texts. A weakness that is injected is shown by several mark
 ```
 
 A `then` is the answer: `status` (`200` when left out), `body` as JSON (`{}`
-when left out) and `headers`. The body may name the request as an example
+when left out), `headers`, and `remember`, what it makes the mock remember
+([State](#state)). The body may name the request as an example
 may, so that the answer says a field back, and so may the value of a
 header: a redirect says back the address it was asked for with
 `Location: "{{request.query.next}}"`.
@@ -445,13 +460,67 @@ field carried the injection.
   how the API answers that request, whatever the request validates like and
   whatever MockAI would have made of it. The headers the spec declares for the
   answer's status are on it, and the answer's own headers over them.
-- **A `when` names at least one thing**, since one that named nothing would be
-  given to every request. An answer like that, and one HTTP cannot give, is
-  left out with a line in the log. A [range pack](../range.md) is refused for
-  either.
+- **A `when` names at least one thing**, unless the answer makes the mock
+  remember: one that named nothing would be given to every request, which is
+  what the operation's example is for. An answer like that, and one HTTP
+  cannot give, is left out with a line in the log. A [range pack](../range.md)
+  is refused for either.
 
-An answer that depends on more than the request holds, on the time or on a
-counter, is for an [override rule](custom-responses.md).
+### State
+
+An answer may depend on what the mock remembers of earlier requests, and
+may make it remember something. The spec declares what is remembered before
+any request comes, at its root, and every operation of the spec shares it:
+
+```yaml
+openapi: 3.0.3
+x-mockforge-state: { verify_signatures: false, last_order: "" }
+paths:
+  /settings:
+    post:
+      x-mockforge-answers:
+        - when:
+            body: { verify_signatures: ["true", "false"] }
+          then:
+            body: { saved: true }
+            remember: { verify_signatures: "{{request.body.verify_signatures}}" }
+  /settings/page:
+    get:
+      x-mockforge-answers:
+        - when:
+            state: { verify_signatures: ["true", "false"] }
+          then:
+            body: { verify_signatures: "{{json:state.verify_signatures}}", tolerance_seconds: 300 }
+```
+
+| written | what it says |
+| --- | --- |
+| `when.state` | What the mock remembers holds each name, with a value whose text is that text, or one of those texts where a list is written. A name it does not hold is not met. |
+| `then.remember` | What the answer makes the mock remember, each name to its value. A string may name the request as a body may, with `{{request.body.<field>}}` and the other tokens of the request; a number, a boolean or an object is kept as it is written. A name whose value names what the request did not carry is not remembered: it keeps what it held. |
+| `{{state.<name>}}` | In the body of an answer, or in the value of one of its headers, what the mock remembers, as text. `json:{{state.<name>}}` gives it as JSON, so that a boolean stays a boolean. |
+
+- **What an answer makes the mock remember is remembered before its own body
+  and headers are said**, so that an answer may say back what it was asked
+  to remember.
+- **A `when` that asks what the mock remembers, and nothing of the request,**
+  is met by every request while the state holds what it asks.
+- **A token that names what the mock does not remember is left as it is
+  written**, in a body or a header; and a name to be remembered whose value
+  names what the request did not carry is not remembered, so that it keeps
+  what it held.
+- **A spec that declares no state remembers nothing**: no answer that asks
+  the state is met, and a `remember` changes nothing.
+- **What is remembered lives as long as the loaded spec does.** A mock that
+  takes the spec again starts over. Nothing is counted and nothing is added:
+  a name is given a value, as the spec writes it or as the request carried
+  it.
+
+The range's `webhooks` pack uses it for a fix that is made through the
+application's own API: [Range: a Safe Target for an Agent](../range.md)
+tells of it.
+
+An answer that depends on more than the request and the state hold, on the
+time or on a counter, is for an [override rule](custom-responses.md).
 
 ## Performance Optimization
 
@@ -594,6 +663,10 @@ validation:
 - Ensure component names match exactly
 - Check that referenced components exist
 - Validate your OpenAPI spec with external tools
+- A reference to another file is read relative to the file it stands in, not
+  to where MockForge was started: check the path from that file, and the log
+  for a reference left as it stands
+- A reference to an address is not followed: keep the file beside the spec
 
 ### Performance Issues
 

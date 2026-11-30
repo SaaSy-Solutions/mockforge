@@ -51,6 +51,7 @@ connection.close()
 
 - **Exchange Types**: Direct, Fanout, Topic, Headers
 - **Queue Management**: Durable queues, TTL, dead letter exchanges
+- **Acknowledgements**: `basic.ack`, and `basic.nack` and `basic.reject` with or without requeue. A message given back with requeue set is delivered again at once to an available consumer, the one that gave it back included, with `redelivered` set; one given back without it goes to the queue's dead-letter exchange when it has one. `basic.recover` with requeue set gives every unacked message of the channel back the same way.
 - **Message Properties**: Content type, delivery mode, priority, headers
 - **Topic Routing**: Wildcard patterns (* and #)
 - **Fixture System**: YAML-based mock data and auto-publishing

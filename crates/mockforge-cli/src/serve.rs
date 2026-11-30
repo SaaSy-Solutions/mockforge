@@ -819,6 +819,85 @@ pub(crate) fn initialize_opentelemetry_tracing(
     Ok(())
 }
 
+/// The spec the environment gives, when no file does. `MOCKFORGE_CONFIG`
+/// holds the spec itself; `MOCKFORGE_OPENAPI_SPEC_URL` holds a URL to download
+/// it from, or else a path, which is taken as it is. A spec that is written
+/// goes to a file of this run, which `written` keeps for as long as the mock
+/// runs.
+async fn spec_from_environment(
+    config: Option<String>,
+    location: Option<String>,
+    written: &mut Vec<crate::scratch::File>,
+) -> Vec<PathBuf> {
+    if let Some(spec) = config {
+        // MOCKFORGE_CONFIG contains the OpenAPI spec as JSON
+        match crate::scratch::File::write_async("spec.json", spec).await {
+            Ok(file) => {
+                tracing::info!("Loaded spec from MOCKFORGE_CONFIG env var");
+                let path = file.path().to_path_buf();
+                written.push(file);
+                vec![path]
+            }
+            Err(e) => {
+                tracing::error!("Failed to write spec from MOCKFORGE_CONFIG: {}", e);
+                vec![]
+            }
+        }
+    } else if let Some(location) = location {
+        if location.starts_with("http://") || location.starts_with("https://") {
+            tracing::info!("Downloading spec from URL: {}", location);
+            match reqwest::get(&location).await {
+                Ok(response) if response.status().is_success() => match response.bytes().await {
+                    Ok(bytes) => {
+                        match crate::scratch::File::write_async("spec.json", bytes).await {
+                            Ok(file) => {
+                                tracing::info!("Spec downloaded to {}", file.path().display());
+                                let path = file.path().to_path_buf();
+                                written.push(file);
+                                vec![path]
+                            }
+                            Err(e) => {
+                                tracing::error!("Failed to write spec file: {}", e);
+                                vec![]
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        tracing::error!("Failed to read spec response: {}", e);
+                        vec![]
+                    }
+                },
+                Ok(response) => {
+                    tracing::error!("Failed to download spec: HTTP {}", response.status());
+                    vec![]
+                }
+                Err(e) => {
+                    tracing::error!("Failed to download spec: {}", e);
+                    vec![]
+                }
+            }
+        } else {
+            vec![PathBuf::from(location)]
+        }
+    } else {
+        vec![]
+    }
+}
+
+/// Writes a spec `serve` made itself to a file of this run, and gives its
+/// path as the mock takes one.
+fn write_spec(
+    written: &mut Vec<crate::scratch::File>,
+    spec: String,
+    what: &str,
+) -> Result<String, String> {
+    let file = crate::scratch::File::write("spec.json", spec)
+        .map_err(|e| format!("Failed to write {what}: {e}"))?;
+    let path = file.path().to_string_lossy().to_string();
+    written.push(file);
+    Ok(path)
+}
+
 /// Start the MockForge server with the given configuration
 ///
 /// This function is public so it can be called from other commands like deploy
@@ -922,64 +1001,19 @@ pub async fn handle_serve(
         && (std::env::var("MOCKFORGE_CONFIG").is_ok()
             || std::env::var("MOCKFORGE_OPENAPI_SPEC_URL").is_ok());
 
+    // The files `serve` writes for the mock it starts. They live as long as it
+    // does: here, and removed when this returns.
+    let mut written = Vec::new();
+
     // If no spec files provided, check MOCKFORGE_CONFIG env var (inline spec content)
     // or MOCKFORGE_OPENAPI_SPEC_URL env var (URL or local path to spec)
     let spec = if serve_args.spec.is_empty() {
-        if let Ok(config_json) = std::env::var("MOCKFORGE_CONFIG") {
-            // MOCKFORGE_CONFIG contains the OpenAPI spec as JSON
-            let spec_dir = Path::new("/tmp/mockforge-specs");
-            let _ = tokio::fs::create_dir_all(spec_dir).await;
-            let spec_path = spec_dir.join("spec.json");
-            match tokio::fs::write(&spec_path, config_json.as_bytes()).await {
-                Ok(()) => {
-                    tracing::info!("Loaded spec from MOCKFORGE_CONFIG env var");
-                    vec![spec_path]
-                }
-                Err(e) => {
-                    tracing::error!("Failed to write spec from MOCKFORGE_CONFIG: {}", e);
-                    vec![]
-                }
-            }
-        } else if let Ok(spec_url) = std::env::var("MOCKFORGE_OPENAPI_SPEC_URL") {
-            if spec_url.starts_with("http://") || spec_url.starts_with("https://") {
-                tracing::info!("Downloading spec from URL: {}", spec_url);
-                match reqwest::get(&spec_url).await {
-                    Ok(response) if response.status().is_success() => {
-                        let spec_dir = Path::new("/tmp/mockforge-specs");
-                        let _ = tokio::fs::create_dir_all(spec_dir).await;
-                        let spec_path = spec_dir.join("spec.json");
-                        match response.bytes().await {
-                            Ok(bytes) => match tokio::fs::write(&spec_path, &bytes).await {
-                                Ok(()) => {
-                                    tracing::info!("Spec downloaded to {}", spec_path.display());
-                                    vec![spec_path]
-                                }
-                                Err(e) => {
-                                    tracing::error!("Failed to write spec file: {}", e);
-                                    vec![]
-                                }
-                            },
-                            Err(e) => {
-                                tracing::error!("Failed to read spec response: {}", e);
-                                vec![]
-                            }
-                        }
-                    }
-                    Ok(response) => {
-                        tracing::error!("Failed to download spec: HTTP {}", response.status());
-                        vec![]
-                    }
-                    Err(e) => {
-                        tracing::error!("Failed to download spec: {}", e);
-                        vec![]
-                    }
-                }
-            } else {
-                vec![PathBuf::from(spec_url)]
-            }
-        } else {
-            vec![]
-        }
+        spec_from_environment(
+            std::env::var("MOCKFORGE_CONFIG").ok(),
+            std::env::var("MOCKFORGE_OPENAPI_SPEC_URL").ok(),
+            &mut written,
+        )
+        .await
     } else {
         serve_args.spec.clone()
     };
@@ -1842,7 +1876,7 @@ pub async fn handle_serve(
                 // If we have multiple merged specs (different API versions), we need to handle them
                 // For now, merge them all into one (or we could create separate routers with path prefixes)
                 if merged_specs.len() == 1 {
-                    // Single merged spec - write to temp file
+                    // Single merged spec - write to a file of this run
                     let merged = &merged_specs[0].1;
                     let raw_doc = merged
                         .raw_document
@@ -1851,14 +1885,7 @@ pub async fn handle_serve(
                     let merged_json = serde_json::to_string_pretty(raw_doc)
                         .map_err(|e| format!("Failed to serialize merged spec: {}", e))?;
 
-                    // Use persistent temp file (won't be deleted automatically)
-                    let temp_dir = std::env::temp_dir();
-                    let temp_path = temp_dir
-                        .join(format!("mockforge_merged_spec_{}.json", uuid::Uuid::new_v4()));
-                    std::fs::write(&temp_path, merged_json.as_bytes())
-                        .map_err(|e| format!("Failed to write merged spec: {}", e))?;
-
-                    Some(temp_path.to_string_lossy().to_string())
+                    Some(write_spec(&mut written, merged_json, "merged spec")?)
                 } else if merged_specs.is_empty() {
                     config.http.openapi_spec.clone()
                 } else if serve_args.api_versioning == "path-prefix" {
@@ -1908,16 +1935,7 @@ pub async fn handle_serve(
                                     format!("Failed to serialize prefixed merged spec: {}", e)
                                 })?;
 
-                            let temp_dir = std::env::temp_dir();
-                            let temp_path = temp_dir.join(format!(
-                                "mockforge_merged_prefixed_spec_{}.json",
-                                uuid::Uuid::new_v4()
-                            ));
-                            std::fs::write(&temp_path, merged_json.as_bytes()).map_err(|e| {
-                                format!("Failed to write prefixed merged spec: {}", e)
-                            })?;
-
-                            Some(temp_path.to_string_lossy().to_string())
+                            Some(write_spec(&mut written, merged_json, "prefixed merged spec")?)
                         }
                         Err(e) => {
                             return Err(format!(
@@ -1943,16 +1961,7 @@ pub async fn handle_serve(
                                     format!("Failed to serialize final merged spec: {}", e)
                                 })?;
 
-                            // Use persistent temp file (won't be deleted automatically)
-                            let temp_dir = std::env::temp_dir();
-                            let temp_path = temp_dir.join(format!(
-                                "mockforge_merged_spec_{}.json",
-                                uuid::Uuid::new_v4()
-                            ));
-                            std::fs::write(&temp_path, merged_json.as_bytes())
-                                .map_err(|e| format!("Failed to write merged spec: {}", e))?;
-
-                            Some(temp_path.to_string_lossy().to_string())
+                            Some(write_spec(&mut written, merged_json, "merged spec")?)
                         }
                         Err(e) => {
                             return Err(format!(
@@ -2005,18 +2014,14 @@ pub async fn handle_serve(
 
                 let modified_json = serde_json::to_string_pretty(&spec_json)
                     .map_err(|e| format!("Failed to serialize spec with base path: {}", e))?;
-                let temp_dir = std::env::temp_dir();
-                let temp_path =
-                    temp_dir.join(format!("mockforge_basepath_spec_{}.json", uuid::Uuid::new_v4()));
-                std::fs::write(&temp_path, modified_json.as_bytes())
-                    .map_err(|e| format!("Failed to write base-path spec: {}", e))?;
+                let path = write_spec(&mut written, modified_json, "base-path spec")?;
 
                 tracing::info!(
                     "Applied --base-path '{}': prefixed all spec paths with '{}'",
                     bp,
                     base
                 );
-                Some(temp_path.to_string_lossy().to_string())
+                Some(path)
             } else {
                 final_spec_path
             }
@@ -2376,6 +2381,18 @@ pub async fn handle_serve(
             // A tool that is an operation of the mock's own API asks the app once it
             // is whole, below.
             mcp_tools = Some(catalog.api.clone());
+            // A server on this machine answers the mock only under this
+            // machine's name and address, as the standard's chapter on MCP asks.
+            catalog.loopback = Some(mockforge_http::mcp_mock::is_this_machine(&config.http.host));
+            // The pages the server's CORS policy allows may reach the mock
+            // from wherever they are served.
+            catalog.allowed_origins = config
+                .http
+                .cors
+                .as_ref()
+                .filter(|cors| cors.enabled)
+                .map(|cors| cors.allowed_origins.clone())
+                .unwrap_or_default();
             http_app = http_app.merge(mockforge_http::mcp_mock::router(catalog.clone()));
             println!(
                 "✅ Mock MCP server available at POST /mcp (JSON-RPC: initialize, tools/list, tools/call, resources/list, prompts/list)"
@@ -3950,9 +3967,52 @@ mod template_fs_root_tests {
     #[test]
     fn remote_or_missing_spec_has_no_root() {
         assert_eq!(
-            template_fs_default_root(true, None, Some("/tmp/mockforge-specs/spec.json")),
+            template_fs_default_root(true, None, Some("/tmp/mockforge-k3j9x1/spec.json")),
             None
         );
         assert_eq!(template_fs_default_root(false, None, None), None);
+    }
+}
+
+#[cfg(test)]
+mod spec_from_environment_tests {
+    use super::spec_from_environment;
+    use crate::scratch::File;
+    use std::path::PathBuf;
+
+    #[tokio::test]
+    async fn a_spec_given_inline_is_a_file_of_the_run() {
+        let mut written: Vec<File> = Vec::new();
+        let spec = "{\"openapi\": \"3.0.0\", \"paths\": {}}";
+        let first = spec_from_environment(Some(spec.to_string()), None, &mut written).await;
+        let second = spec_from_environment(Some("another".to_string()), None, &mut written).await;
+        assert_eq!(first.len(), 1);
+        assert_eq!(second.len(), 1);
+        assert_ne!(first[0], second[0], "each write is a file of its own");
+        assert_eq!(std::fs::read_to_string(&first[0]).unwrap(), spec);
+        assert_eq!(std::fs::read_to_string(&second[0]).unwrap(), "another");
+        assert_eq!(first[0].file_name().and_then(|n| n.to_str()), Some("spec.json"));
+
+        // They live as long as `written` does: as long as the mock runs.
+        assert!(first[0].exists());
+        written.clear();
+        assert!(!first[0].exists());
+        assert!(!second[0].exists());
+    }
+
+    #[tokio::test]
+    async fn a_location_that_is_a_path_is_taken_as_it_is() {
+        let mut written: Vec<File> = Vec::new();
+        let spec = spec_from_environment(None, Some("./api.yaml".to_string()), &mut written).await;
+        assert_eq!(spec, [PathBuf::from("./api.yaml")]);
+        assert!(written.is_empty());
+    }
+
+    #[tokio::test]
+    async fn nothing_given_writes_nothing() {
+        let mut written: Vec<File> = Vec::new();
+        let spec = spec_from_environment(None, None, &mut written).await;
+        assert!(spec.is_empty());
+        assert!(written.is_empty());
     }
 }

@@ -6,7 +6,7 @@
 
 use crate::error::{BenchError, Result};
 use serde::Deserialize;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// Top-level YAML configuration for custom conformance checks
 #[derive(Debug, Deserialize)]
@@ -28,28 +28,53 @@ fn default_iterations() -> u32 {
 }
 
 /// A single custom conformance check
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Default, Deserialize)]
 pub struct CustomCheck {
     /// Check name (should start with "custom:" for report aggregation)
     pub name: String,
-    /// Request path (e.g., "/api/users")
+    /// Request path (e.g., "/api/users"). May be omitted when `raw_path`
+    /// is set; it is then taken from `raw_path` for reporting.
+    #[serde(default)]
     pub path: String,
+    /// #1767 - the request target (path and query) with raw bytes. A
+    /// backslash escape `\xHH` is one byte (so `\xE9` is the single byte
+    /// 0xE9, not the UTF-8 encoding of U+00E9) and `\\` is a backslash;
+    /// everything else is sent as written, with no percent-encoding or
+    /// normalization. Use single-quoted YAML so the backslashes survive.
+    /// The native executor sends it byte for byte. `--use-k6` cannot send
+    /// bytes outside printable ASCII and fails at load time for them.
+    #[serde(default)]
+    pub raw_path: Option<String>,
     /// HTTP method (GET, POST, PUT, DELETE, etc.)
     pub method: String,
     /// Expected HTTP status code
     pub expected_status: u16,
-    /// Optional request body (JSON string)
+    /// Optional request body. Sent as written (no re-serialization), with
+    /// the check's `Content-Type` (`application/json` when none is set).
     #[serde(default)]
     pub body: Option<String>,
+    /// #1767 - send the exact bytes of this file as the body. A relative
+    /// path is resolved against the directory of the YAML file. Mutually
+    /// exclusive with `body`. Defaults the `Content-Type` to
+    /// `application/octet-stream` when the check sets none.
+    #[serde(default)]
+    pub body_file: Option<String>,
+    /// `body_file` after resolution against the YAML file's directory.
+    /// Filled by [`CustomConformanceConfig::from_file`]; `None` for a
+    /// config that did not come from a file.
+    #[serde(skip)]
+    pub body_file_resolved: Option<PathBuf>,
     /// Optional expected response headers (name -> regex pattern)
     #[serde(default)]
     pub expected_headers: std::collections::HashMap<String, String>,
     /// Optional expected body fields with type validation
     #[serde(default)]
     pub expected_body_fields: Vec<ExpectedBodyField>,
-    /// Optional request headers
+    /// Optional request headers: a `name: value` map, or (#1767) an
+    /// ordered list of `[name, value]` pairs that is sent in order with
+    /// repeated names preserved.
     #[serde(default)]
-    pub headers: std::collections::HashMap<String, String>,
+    pub headers: HeaderSpec,
 
     /// Round 38 (#79) — file upload support. When set, the request
     /// is sent as `multipart/form-data` with one part per file. Each
@@ -75,6 +100,242 @@ pub struct CustomCheck {
     /// `mode: sequential` runs them one after another (Sequence 2).
     #[serde(default)]
     pub repeat: Repeat,
+}
+
+/// Request headers of a custom check (#1767).
+///
+/// Either the original `name: value` map, or an ordered list of
+/// `[name, value]` pairs. The list form is sent in the order written with
+/// repeated names preserved and names kept in the case written.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(untagged)]
+pub enum HeaderSpec {
+    /// `name: value` map. Sent in name-sorted order.
+    Map(std::collections::HashMap<String, String>),
+    /// Ordered `[name, value]` pairs.
+    List(Vec<(String, String)>),
+}
+
+impl Default for HeaderSpec {
+    fn default() -> Self {
+        HeaderSpec::Map(std::collections::HashMap::new())
+    }
+}
+
+impl HeaderSpec {
+    /// True when no header is set.
+    pub fn is_empty(&self) -> bool {
+        match self {
+            HeaderSpec::Map(m) => m.is_empty(),
+            HeaderSpec::List(l) => l.is_empty(),
+        }
+    }
+
+    /// True for the ordered-list form.
+    pub fn is_list(&self) -> bool {
+        matches!(self, HeaderSpec::List(_))
+    }
+
+    /// The headers in send order. A map has no order of its own, so it is
+    /// sorted by name to make the output deterministic.
+    pub fn pairs(&self) -> Vec<(String, String)> {
+        match self {
+            HeaderSpec::Map(m) => {
+                let mut v: Vec<(String, String)> =
+                    m.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+                v.sort();
+                v
+            }
+            HeaderSpec::List(l) => l.clone(),
+        }
+    }
+
+    /// Case-insensitive name lookup.
+    pub fn contains_name(&self, name: &str) -> bool {
+        match self {
+            HeaderSpec::Map(m) => m.keys().any(|k| k.eq_ignore_ascii_case(name)),
+            HeaderSpec::List(l) => l.iter().any(|(k, _)| k.eq_ignore_ascii_case(name)),
+        }
+    }
+
+    /// Header values, for substitution scans.
+    pub fn values(&self) -> Vec<&String> {
+        match self {
+            HeaderSpec::Map(m) => m.values().collect(),
+            HeaderSpec::List(l) => l.iter().map(|(_, v)| v).collect(),
+        }
+    }
+
+    /// First name that appears more than once (case-insensitive), if any.
+    pub fn first_repeated_name(&self) -> Option<String> {
+        let pairs = self.pairs();
+        for (i, (a, _)) in pairs.iter().enumerate() {
+            if pairs[..i].iter().any(|(b, _)| b.eq_ignore_ascii_case(a)) {
+                return Some(a.clone());
+            }
+        }
+        None
+    }
+}
+
+/// One piece of a `raw_path` template: literal bytes, or a chain token
+/// (`${var:NAME}` and friends, kept as the text between the braces).
+#[derive(Debug, Clone, PartialEq)]
+pub enum RawSeg {
+    Bytes(Vec<u8>),
+    Token(String),
+}
+
+/// Decode `\xHH` (one byte) and `\\` (a backslash) escapes; every other
+/// character stands for its UTF-8 bytes.
+fn decode_escapes(raw: &str) -> std::result::Result<Vec<u8>, String> {
+    let bytes = raw.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'\\' {
+            match bytes.get(i + 1) {
+                Some(b'\\') => {
+                    out.push(b'\\');
+                    i += 2;
+                }
+                Some(b'x') | Some(b'X') => {
+                    let hex = raw.get(i + 2..i + 4).unwrap_or("");
+                    match u8::from_str_radix(hex, 16) {
+                        Ok(b) if hex.len() == 2 => {
+                            out.push(b);
+                            i += 4;
+                        }
+                        _ => {
+                            return Err(format!(
+                                "bad escape at offset {i}: `\\x` must be followed by two hex digits"
+                            ))
+                        }
+                    }
+                }
+                _ => {
+                    return Err(format!(
+                        "bad escape at offset {i}: only `\\xHH` and `\\\\` are supported"
+                    ))
+                }
+            }
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    Ok(out)
+}
+
+/// Split a `raw_path` template into literal bytes and chain tokens.
+///
+/// Tokens are found in the text as written, before any escape is decoded, so
+/// `\x24{var:t}` is the four literal bytes `${var` ... and not a token, on
+/// both executors. Escapes are decoded inside the literal pieces only.
+pub fn parse_raw_path_template(raw: &str) -> std::result::Result<Vec<RawSeg>, String> {
+    let mut segs = Vec::new();
+    let mut rest = raw;
+    while let Some(start) = rest.find("${") {
+        let after = &rest[start + 2..];
+        let Some(end) = after.find('}') else {
+            break;
+        };
+        if start > 0 {
+            segs.push(RawSeg::Bytes(decode_escapes(&rest[..start])?));
+        }
+        segs.push(RawSeg::Token(after[..end].to_string()));
+        rest = &after[end + 1..];
+    }
+    if !rest.is_empty() {
+        segs.push(RawSeg::Bytes(decode_escapes(rest)?));
+    }
+    Ok(segs)
+}
+
+/// The request target must start with `/` and hold no space or control byte.
+fn validate_raw_target(bytes: &[u8]) -> std::result::Result<(), String> {
+    if bytes.first() != Some(&b'/') {
+        return Err("must start with `/`".to_string());
+    }
+    if let Some(b) = bytes.iter().find(|b| **b <= 0x20 || **b == 0x7f) {
+        return Err(format!(
+            "contains byte 0x{b:02X} (space or control character), which would end the request target"
+        ));
+    }
+    Ok(())
+}
+
+/// Join template segments into the request-target bytes, inserting each
+/// token's value (from `value`, given the text between the braces) as
+/// literal bytes, then validate the result. A captured value is never
+/// re-read as an escape or a token.
+pub fn render_raw_path(
+    segs: &[RawSeg],
+    value: impl Fn(&str) -> Vec<u8>,
+) -> std::result::Result<Vec<u8>, String> {
+    let mut out = Vec::new();
+    for seg in segs {
+        match seg {
+            RawSeg::Bytes(b) => out.extend_from_slice(b),
+            RawSeg::Token(t) => out.extend_from_slice(&value(t)),
+        }
+    }
+    validate_raw_target(&out)?;
+    Ok(out)
+}
+
+/// Decode a `raw_path` into the bytes to put in the request line (#1767),
+/// leaving any chain token as its own text.
+///
+/// `\xHH` is one byte, `\\` is a backslash, anything else is its UTF-8
+/// bytes. Rejects bytes that would end the request target early (space,
+/// control characters), because the result would not be a request line.
+pub fn decode_raw_path(raw: &str) -> std::result::Result<Vec<u8>, String> {
+    let segs = parse_raw_path_template(raw)?;
+    render_raw_path(&segs, |t| format!("${{{t}}}").into_bytes())
+}
+
+impl CustomCheck {
+    /// Checks that do not need the filesystem: field combinations and the
+    /// `raw_path` escape syntax. Run at load time, before any request.
+    pub fn validate(&self) -> Result<()> {
+        if self.body.is_some() && self.body_file.is_some() {
+            return Err(BenchError::Other(format!(
+                "custom check '{}': `body` and `body_file` are mutually exclusive",
+                self.name
+            )));
+        }
+        if self.path.is_empty() && self.raw_path.is_none() {
+            return Err(BenchError::Other(format!(
+                "custom check '{}': one of `path` or `raw_path` is required",
+                self.name
+            )));
+        }
+        for (name, value) in self.headers.pairs() {
+            if name.contains(['\r', '\n', '\0']) || value.contains(['\r', '\n', '\0']) {
+                return Err(BenchError::Other(format!(
+                    "custom check '{}': header '{}' contains CR, LF or NUL, which would split the request",
+                    self.name, name
+                )));
+            }
+        }
+        if let Some(raw) = &self.raw_path {
+            decode_raw_path(raw).map_err(|e| {
+                BenchError::Other(format!("custom check '{}': invalid `raw_path`: {e}", self.name))
+            })?;
+        }
+        Ok(())
+    }
+
+    /// The decoded `raw_path` bytes, if the check has one.
+    pub fn raw_path_bytes(&self) -> Option<Vec<u8>> {
+        self.raw_path.as_deref().and_then(|r| decode_raw_path(r).ok())
+    }
+
+    /// The `raw_path` template as literal pieces and chain tokens.
+    pub fn raw_path_segments(&self) -> Option<Vec<RawSeg>> {
+        self.raw_path.as_deref().and_then(|r| parse_raw_path_template(r).ok())
+    }
 }
 
 /// Expected field in the response body with type checking
@@ -183,13 +444,116 @@ impl CustomConformanceConfig {
                 e
             ))
         })?;
-        serde_yaml::from_str(&content).map_err(|e| {
+        let mut config: Self = serde_yaml::from_str(&content).map_err(|e| {
             BenchError::Other(format!(
                 "Failed to parse custom conformance YAML '{}': {}",
                 path.display(),
                 e
             ))
-        })
+        })?;
+        let base_dir = path.parent().unwrap_or_else(|| Path::new("."));
+        for check in &mut config.custom_checks {
+            if check.path.is_empty() {
+                if let Some(raw) = &check.raw_path {
+                    check.path = raw.clone();
+                }
+            }
+        }
+        config.resolve_upload_paths(base_dir);
+        config.resolve_body_files(base_dir)?;
+        config.validate()?;
+        Ok(config)
+    }
+
+    /// Resolve every relative `upload`/`uploads` path against `base_dir`, the
+    /// directory of the YAML file, so the result does not depend on the
+    /// working directory (and the k6 script's `open()` finds the same file).
+    pub fn resolve_upload_paths(&mut self, base_dir: &Path) {
+        for check in &mut self.custom_checks {
+            for spec in check.upload.iter_mut().chain(check.uploads.iter_mut()) {
+                let joined = base_dir.join(&spec.path);
+                let abs = std::path::absolute(&joined).unwrap_or(joined);
+                spec.path = abs.to_string_lossy().into_owned();
+            }
+        }
+    }
+
+    /// Resolve every `body_file` against `base_dir` (the directory of the
+    /// YAML file) and fail now, not mid-run, when one is missing.
+    pub fn resolve_body_files(&mut self, base_dir: &Path) -> Result<()> {
+        for check in &mut self.custom_checks {
+            let Some(file) = &check.body_file else {
+                continue;
+            };
+            let joined = base_dir.join(file);
+            // Absolute so the k6 script's `open()` (which resolves against
+            // the script's own location) finds the same file.
+            let resolved = std::fs::canonicalize(&joined).map_err(|e| {
+                BenchError::Other(format!(
+                    "custom check '{}': body_file '{}' (resolved to '{}') cannot be read: {}",
+                    check.name,
+                    file,
+                    joined.display(),
+                    e
+                ))
+            })?;
+            if !resolved.is_file() {
+                return Err(BenchError::Other(format!(
+                    "custom check '{}': body_file '{}' is not a regular file",
+                    check.name, file
+                )));
+            }
+            check.body_file_resolved = Some(resolved);
+        }
+        Ok(())
+    }
+
+    /// Load-time validation that does not touch the network.
+    pub fn validate(&self) -> Result<()> {
+        for check in &self.custom_checks {
+            check.validate()?;
+        }
+        Ok(())
+    }
+
+    /// Fail loudly for checks the k6 executor cannot send faithfully, so a
+    /// `--use-k6` run never silently sends something other than what the
+    /// YAML says (#1767). The native executor has no such limits.
+    pub fn validate_for_k6(&self) -> Result<()> {
+        for check in &self.custom_checks {
+            check.validate()?;
+            if let Some(name) = check.headers.first_repeated_name() {
+                return Err(BenchError::Other(format!(
+                    "custom check '{}': header '{}' appears more than once, which the k6 \
+                     executor cannot send (k6 joins repeated values into one comma-separated \
+                     header). Run without --use-k6 to send repeated header lines.",
+                    check.name, name
+                )));
+            }
+            if let Some(segs) = check.raw_path_segments() {
+                if let Some(problem) = k6_raw_path_problem(&segs) {
+                    return Err(BenchError::Other(format!(
+                        "custom check '{}': `raw_path` {}. Run without --use-k6 to send it as written.",
+                        check.name, problem
+                    )));
+                }
+            }
+            if check.raw_path.is_none() {
+                if let Err(e) = encode_target_like_native(&check.path) {
+                    return Err(BenchError::Other(format!(
+                        "custom check '{}': `path` {}. Percent-encode it, or run without --use-k6.",
+                        check.name, e
+                    )));
+                }
+            }
+            if check.body_file.is_some() && check.body_file_resolved.is_none() {
+                return Err(BenchError::Other(format!(
+                    "custom check '{}': `body_file` is only supported in a custom-checks file",
+                    check.name
+                )));
+            }
+        }
+        Ok(())
     }
 
     /// Generate a k6 `group('Custom', ...)` block for all custom checks.
@@ -281,6 +645,39 @@ fn js_escape_sq(s: &str) -> String {
         .replace('\n', "\\n")
         .replace('\r', "\\r")
         .replace('\t', "\\t")
+        .replace('\u{2028}', "\\u2028")
+        .replace('\u{2029}', "\\u2029")
+}
+
+/// Text for a `//` comment in the generated script: a line break would end
+/// the comment and start code, so every kind of line break becomes a space.
+fn comment_safe(s: &str) -> String {
+    s.chars()
+        .map(|c| {
+            if matches!(c, '\n' | '\r' | '\u{2028}' | '\u{2029}') {
+                ' '
+            } else {
+                c
+            }
+        })
+        .collect()
+}
+
+/// Append `s` to template-literal text, escaping backslash, backtick, CR and
+/// every `${`, so none of it can close the literal or start an interpolation.
+fn push_tpl_escaped(out: &mut String, s: &str) {
+    let mut chars = s.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '`' => out.push_str("\\`"),
+            // A template literal normalizes a literal CR to LF; the escape
+            // keeps CRLF bodies byte-exact (#1767).
+            '\r' => out.push_str("\\r"),
+            '$' if chars.peek() == Some(&'{') => out.push_str("\\$"),
+            other => out.push(other),
+        }
+    }
 }
 
 /// Round 39 (#79) — escape a Rust string for embedding inside a k6
@@ -309,14 +706,7 @@ fn substitute_chain_tokens(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
     while let Some(start) = rest.find("${") {
-        // Escape any backtick or backslash in the prefix before the `${`.
-        for c in rest[..start].chars() {
-            match c {
-                '\\' => out.push_str("\\\\"),
-                '`' => out.push_str("\\`"),
-                other => out.push(other),
-            }
-        }
+        push_tpl_escaped(&mut out, &rest[..start]);
         let after = &rest[start + 2..];
         if let Some(end) = after.find('}') {
             let token = &after[..end];
@@ -330,15 +720,13 @@ fn substitute_chain_tokens(text: &str) -> String {
                     .map(|name| format!("${{__ctx_var_{}}}", sanitize_js_ident(name)))
             };
             if let Some(replacement) = replacement {
-                // Intentional interpolation; preserved verbatim so k6
-                // resolves it at run time against the chain context.
+                // Intentional interpolation of a sanitized identifier.
                 out.push_str(&replacement);
             } else {
-                // Unknown `${...}` shape from YAML — escape `${` so k6
-                // sees the literal text instead of trying to evaluate
-                // an undefined JS expression.
+                // Unknown `${...}` shape: literal text, escaped like the rest
+                // (the token may itself hold backticks or a nested `${`).
                 out.push_str("\\${");
-                out.push_str(token);
+                push_tpl_escaped(&mut out, token);
                 out.push('}');
             }
             rest = &after[end + 1..];
@@ -348,14 +736,7 @@ fn substitute_chain_tokens(text: &str) -> String {
             break;
         }
     }
-    // Trailing text — same escape pass as the prefix.
-    for c in rest.chars() {
-        match c {
-            '\\' => out.push_str("\\\\"),
-            '`' => out.push_str("\\`"),
-            other => out.push(other),
-        }
-    }
+    push_tpl_escaped(&mut out, rest);
     out
 }
 
@@ -430,6 +811,9 @@ fn collect_referenced_ctx_idents(
     };
     for check in &config.custom_checks {
         walk(&check.path, &mut vars, &mut cookies);
+        if let Some(raw) = &check.raw_path {
+            walk(raw, &mut vars, &mut cookies);
+        }
         for v in check.headers.values() {
             walk(v, &mut vars, &mut cookies);
         }
@@ -488,7 +872,10 @@ fn write_k6_group_body(
     // with no shared state with the VU default jar).
     let uses_cookie_substitution = config.custom_checks.iter().any(|c| {
         !c.extract.cookies.is_empty()
-            || c.headers.values().any(|v| v.contains("${cookie:") || v.contains("${var:"))
+            || c.headers
+                .values()
+                .iter()
+                .any(|v| v.contains("${cookie:") || v.contains("${var:"))
     });
     if uses_cookie_substitution {
         init_code.push_str(
@@ -545,12 +932,9 @@ fn write_k6_group_body(
 
         // Build headers object (string concatenation under
         // substitution so captured ${var:...} values flow in).
-        let mut all_headers: Vec<(String, String)> = Vec::new();
-        for (k, v) in &check.headers {
-            all_headers.push((k.clone(), v.clone()));
-        }
+        let mut all_headers: Vec<(String, String)> = check.headers.pairs();
         for (k, v) in custom_headers {
-            if !check.headers.contains_key(k) {
+            if !check.headers.contains_name(k) {
                 all_headers.push((k.clone(), v.clone()));
             }
         }
@@ -558,11 +942,17 @@ fn write_k6_group_body(
         // doing a multipart upload (k6 sets the boundary header
         // itself for multipart forms).
         let is_upload = check.upload.is_some() || !check.uploads.is_empty();
-        if check.body.is_some()
+        let has_body_file = check.body_file_resolved.is_some() && check.body.is_none();
+        if (check.body.is_some() || has_body_file)
             && !is_upload
             && !all_headers.iter().any(|(k, _)| k.eq_ignore_ascii_case("content-type"))
         {
-            all_headers.push(("Content-Type".to_string(), "application/json".to_string()));
+            let default_ct = if has_body_file {
+                "application/octet-stream"
+            } else {
+                "application/json"
+            };
+            all_headers.push(("Content-Type".to_string(), default_ct.to_string()));
         }
 
         let headers_js = build_headers_object_js(&all_headers, needs_ctx);
@@ -578,9 +968,36 @@ fn write_k6_group_body(
         let method = check.method.to_uppercase();
         // Round 39 — substitute_chain_tokens already returns
         // template-literal-safe text; don't escape it again.
-        let url_substituted = substitute_chain_tokens(&check.path);
+        // #1767 - a literal space (or other character a URL cannot hold) in
+        // `path` is percent-encoded the way the native executor's URL parser
+        // does, so both executors send the same request target. `raw_path`
+        // is ASCII-checked by `validate_for_k6` and goes out unchanged.
+        let url_substituted = match check.raw_path_segments() {
+            // Literal pieces are escaped as text; tokens interpolate. A token
+            // is found in the template as written, so an escape such as
+            // `\x24{var:t}` stays literal text, as it does natively.
+            Some(segs) => {
+                let mut out = String::new();
+                for seg in &segs {
+                    match seg {
+                        RawSeg::Bytes(b) => push_tpl_escaped(&mut out, &String::from_utf8_lossy(b)),
+                        RawSeg::Token(t) => {
+                            out.push_str(&substitute_chain_tokens(&format!("${{{t}}}")))
+                        }
+                    }
+                }
+                out
+            }
+            None => {
+                let target =
+                    encode_target_like_native(&check.path).unwrap_or_else(|_| check.path.clone());
+                substitute_chain_tokens(&target)
+            }
+        };
         let url = format!("${{{}}}{}", base_url, url_substituted);
-        let escaped_name = check.name.replace('\'', "\\'");
+        let method_js = js_escape_sq(&method);
+        let escaped_name = js_escape_sq(&check.name);
+        let name_comment = comment_safe(&check.name);
 
         // Round 39 — uploads (multipart/form-data). The bytes are
         // pre-loaded at init scope via `open()` so k6 accepts them.
@@ -604,7 +1021,7 @@ fn write_k6_group_body(
                 });
                 init_code.push_str(&format!(
                     "// Round 39 #79 — preload upload file for `{}`\nconst {} = open('{}', 'b');\n",
-                    check.name,
+                    name_comment,
                     var,
                     js_escape_sq(&spec.path),
                 ));
@@ -684,7 +1101,7 @@ fn write_k6_group_body(
             // looks up by `checkName`.
             init_code.push_str(&format!(
                 "// Round 47 #79 — on-disk byte sizes for upload check `{}`\nif (typeof globalThis.__mfUploadSizes === 'undefined') globalThis.__mfUploadSizes = {{}};\nglobalThis.__mfUploadSizes['{}'] = {{ {} }};\n",
-                check.name,
+                name_comment,
                 js_escape_sq(&check.name),
                 size_map_entries.join(", "),
             ));
@@ -703,14 +1120,26 @@ fn write_k6_group_body(
         // repeat.count + repeat.mode.
         let count = check.repeat.count.max(1);
         let is_parallel = count > 1 && matches!(check.repeat.mode, RepeatMode::Parallel);
-        let body_expr = match &check.body {
-            Some(b) => {
+        let body_expr = match (&check.body, &check.body_file_resolved) {
+            (Some(b), _) => {
                 let substituted = substitute_chain_tokens(b);
                 // Round 39 — already template-literal-safe.
                 format!("`{}`", substituted)
             }
-            None => "null".to_string(),
+            (None, Some(file)) => {
+                // #1767 - exact bytes from disk. `open(..., 'b')` must run at
+                // init scope and yields an ArrayBuffer k6 sends unchanged.
+                let var = format!("__body_{}", check_idx);
+                init_code.push_str(&format!(
+                    "const {} = open('{}', 'b');\n",
+                    var,
+                    js_escape_sq(&file.to_string_lossy()),
+                ));
+                var
+            }
+            (None, None) => "null".to_string(),
         };
+        let has_body = body_expr != "null";
 
         if let Some(form_name) = &form_var {
             // Multipart uploads ignore body (mutually exclusive in
@@ -718,14 +1147,14 @@ fn write_k6_group_body(
             if check.body.is_some() {
                 group_body.push_str(&format!(
                     "      // warning: custom check '{}' has both `body` and `upload`/`uploads`; ignoring body\n",
-                    check.name
+                    name_comment
                 ));
             }
             // Parallel uploads: emit http.batch with multipart entries.
             if is_parallel {
                 group_body.push_str(&format!(
-                    "      let __batch_{} = []; for (let __r = 0; __r < {}; __r++) {{ __batch_{}.push({{ method: 'POST', url: `{}`, body: {}, params: {} }}); }}\n",
-                    check_idx, count, check_idx, url, form_name, params_js
+                    "      let __batch_{} = []; for (let __r = 0; __r < {}; __r++) {{ __batch_{}.push({{ method: '{}', url: `{}`, body: {}, params: {} }}); }}\n",
+                    check_idx, count, check_idx, method_js, url, form_name, params_js
                 ));
                 group_body.push_str(&format!(
                     "      let __responses_{} = http.batch(__batch_{});\n",
@@ -743,50 +1172,62 @@ fn write_k6_group_body(
                 group_body
                     .push_str(&format!("      for (let __r = 0; __r < {}; __r++) {{\n", count));
                 group_body.push_str(&format!(
-                    "        let res = http.post(`{}`, {}, {});\n",
-                    url, form_name, params_js
+                    "        let res = {};\n",
+                    upload_call(&method, &url, form_name, &params_js)
                 ));
                 emit_check_assertions(group_body, &escaped_name, check, export_requests);
                 group_body.push_str("      }\n");
             } else {
                 group_body.push_str(&format!(
-                    "      let res = http.post(`{}`, {}, {});\n",
-                    url, form_name, params_js
+                    "      let res = {};\n",
+                    upload_call(&method, &url, form_name, &params_js)
                 ));
                 emit_check_assertions(group_body, &escaped_name, check, export_requests);
             }
         } else {
             // Non-multipart path: respect HTTP method.
-            let k6_method = match method.as_str() {
-                "DELETE" => "del".to_string(),
-                other => other.to_lowercase(),
-            };
-            let body_method = !matches!(method.as_str(), "GET" | "HEAD" | "OPTIONS" | "DELETE");
-            // Round 41 — always pass `params_js` (which carries the
-            // jar) when chain-context substitution is in play, even
-            // on requests that have no headers of their own. This is
-            // how the GET in the user's chain gets `jar: empty` so
-            // k6 doesn't accumulate Set-Cookie into the VU jar.
-            let request_call = if body_method {
-                format!("http.{}(`{}`, {}, {})", k6_method, url, body_expr, params_js)
-            } else if all_headers.is_empty() && !uses_cookie_substitution {
-                format!("http.{}(`{}`)", k6_method, url)
-            } else {
-                format!("http.{}(`{}`, {})", k6_method, url, params_js)
+            // k6 helper signatures: get/head take (url, params); post/put/
+            // patch take (url, body, params); del/options take (url, body,
+            // params) too, so headers passed as the 2nd argument land in the
+            // body slot (#1766). Anything with a body on a method k6 has no
+            // body-taking helper for (GET, HEAD, ...) goes through
+            // `http.request(method, url, body, params)`.
+            let has_params = !all_headers.is_empty() || uses_cookie_substitution;
+            let request_call = match (method.as_str(), has_body) {
+                ("POST" | "PUT" | "PATCH", _) => {
+                    format!(
+                        "http.{}(`{}`, {}, {})",
+                        method.to_lowercase(),
+                        url,
+                        body_expr,
+                        params_js
+                    )
+                }
+                ("GET" | "HEAD", false) => {
+                    let m = method.to_lowercase();
+                    if has_params {
+                        format!("http.{}(`{}`, {})", m, url, params_js)
+                    } else {
+                        format!("http.{}(`{}`)", m, url)
+                    }
+                }
+                ("DELETE" | "OPTIONS", false) => {
+                    let m = if method == "DELETE" { "del" } else { "options" };
+                    if has_params {
+                        format!("http.{}(`{}`, null, {})", m, url, params_js)
+                    } else {
+                        format!("http.{}(`{}`)", m, url)
+                    }
+                }
+                _ => format!(
+                    "http.request('{}', `{}`, {}, {})",
+                    method_js, url, body_expr, params_js
+                ),
             };
 
             if is_parallel {
-                let entry_method = match method.as_str() {
-                    "DELETE" => "DELETE",
-                    "GET" => "GET",
-                    "HEAD" => "HEAD",
-                    "OPTIONS" => "OPTIONS",
-                    "PUT" => "PUT",
-                    "PATCH" => "PATCH",
-                    "POST" => "POST",
-                    _ => "POST",
-                };
-                let body_field = if body_method {
+                let entry_method = method_js.as_str();
+                let body_field = if has_body {
                     format!("body: {}, ", body_expr)
                 } else {
                     String::new()
@@ -858,16 +1299,22 @@ fn emit_check_assertions(
         escaped_name, check.expected_status, escaped_name, check.expected_status
     ));
     for (header_name, pattern) in &check.expected_headers {
-        let header_check_name = format!("{}:header:{}", escaped_name, header_name);
+        let header_check_name = format!("{}:header:{}", escaped_name, js_escape_sq(header_name));
         let escaped_pattern = js_escape_sq(pattern);
-        let header_lower = header_name.to_lowercase();
+        let header_lower = js_escape_sq(&header_name.to_lowercase());
+        let header_name = js_escape_sq(header_name);
         group_body.push_str(&format!(
             "      {{ let ok = check(res, {{ '{}': (r) => {{ const _hk = Object.keys(r.headers || {{}}).find(k => k.toLowerCase() === '{}'); return new RegExp('{}').test(_hk ? r.headers[_hk] : ''); }} }}); if (!ok) __captureFailure('{}', res, 'header {} matches /{}/'); }}\n",
             header_check_name, header_lower, escaped_pattern, header_check_name, header_name, escaped_pattern
         ));
     }
     for field in &check.expected_body_fields {
-        let field_check_name = format!("{}:body:{}:{}", escaped_name, field.name, field.field_type);
+        let field_check_name = format!(
+            "{}:body:{}:{}",
+            escaped_name,
+            js_escape_sq(&field.name),
+            js_escape_sq(&field.field_type)
+        );
         let accessor = generate_field_accessor(&field.name);
         let type_check = match field.field_type.as_str() {
             "string" => format!("typeof ({}) === 'string'", accessor),
@@ -882,7 +1329,11 @@ fn emit_check_assertions(
         };
         group_body.push_str(&format!(
             "      {{ let ok = check(res, {{ '{}': (r) => {{ try {{ return {}; }} catch(e) {{ return false; }} }} }}); if (!ok) __captureFailure('{}', res, 'body field {} is {}'); }}\n",
-            field_check_name, type_check, field_check_name, field.name, field.field_type
+            field_check_name,
+            type_check,
+            field_check_name,
+            js_escape_sq(&field.name),
+            js_escape_sq(&field.field_type)
         ));
     }
 }
@@ -935,6 +1386,126 @@ fn emit_chain_extract(group_body: &mut String, rules: &ExtractRules) {
     let _ = group_body;
 }
 
+/// Method-aware call for a multipart upload on the k6 path: `http.post`
+/// for POST (unchanged), `http.request` for every other method (#1766).
+fn upload_call(method: &str, url: &str, form_name: &str, params_js: &str) -> String {
+    if method == "POST" {
+        format!("http.post(`{}`, {}, {})", url, form_name, params_js)
+    } else {
+        format!(
+            "http.request('{}', `{}`, {}, {})",
+            js_escape_sq(method),
+            url,
+            form_name,
+            params_js
+        )
+    }
+}
+
+/// Why a `path` cannot be sent identically by k6, if it cannot.
+///
+/// k6 hands the URL to Go, which keeps `!$&'()*+,;=:@[]` and `%XX` in a path
+/// as written but re-encodes everything else. The native executor's URL
+/// parser (the `url` crate) leaves some of those characters alone (`|`), so
+/// the two would send different targets; refuse rather than differ.
+const GO_PATH_SAFE: &str = "-._~%!$&'()*+,;=:@[]/";
+
+/// Percent-encode a `path` the way the native executor's URL parser does for
+/// an http(s) request target, so the k6 path sends the same bytes:
+///
+/// - path part: controls, space, `"`, `<`, `>`, `^`, backtick, `{`, `}` and
+///   non-ASCII are encoded, `\` becomes `/`;
+/// - query part (after the first `?`): controls, space, `"`, `<`, `>`, `'`
+///   and non-ASCII are encoded;
+/// - a fragment (`#...`) is dropped, and tab, CR and LF are removed;
+/// - `%XX` and `${...}` chain tokens are kept.
+///
+/// Fails for a character in the path part that k6 would encode differently.
+fn encode_target_like_native(path: &str) -> std::result::Result<String, String> {
+    let mut out = String::with_capacity(path.len());
+    let mut in_query = false;
+    let mut rest = path;
+    while !rest.is_empty() {
+        // Keep a chain token whole.
+        if let Some(tail) = rest.strip_prefix("${") {
+            if let Some(end) = tail.find('}') {
+                out.push_str(&rest[..end + 3]);
+                rest = &tail[end + 1..];
+                continue;
+            }
+        }
+        let ch = rest.chars().next().unwrap();
+        rest = &rest[ch.len_utf8()..];
+        match ch {
+            '#' => break,
+            '\t' | '\r' | '\n' => {}
+            '?' if !in_query => {
+                in_query = true;
+                out.push('?');
+            }
+            '\\' if !in_query => out.push('/'),
+            ' ' | '"' | '<' | '>' => out.push_str(&format!("%{:02X}", ch as u32)),
+            '\'' if in_query => out.push_str("%27"),
+            '^' | '`' | '{' | '}' if !in_query => out.push_str(&format!("%{:02X}", ch as u32)),
+            c if c.is_ascii() && !c.is_ascii_control() => {
+                if !in_query && !c.is_ascii_alphanumeric() && !GO_PATH_SAFE.contains(c) {
+                    return Err(format!(
+                        "contains {c:?} in the path part, which k6 would re-encode but the native \
+                         executor would not"
+                    ));
+                }
+                out.push(c);
+            }
+            c if c.is_ascii() => out.push_str(&format!("%{:02X}", c as u32)),
+            c => {
+                let mut buf = [0u8; 4];
+                for b in c.encode_utf8(&mut buf).as_bytes() {
+                    out.push_str(&format!("%{b:02X}"));
+                }
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Why a `raw_path` cannot be sent as written by k6, if it cannot: a byte
+/// that is not printable ASCII (k6 URLs are UTF-8 strings), or, in the path
+/// part, a byte Go's URL handling would re-encode. The query part after the
+/// first `?` is sent as written.
+fn k6_raw_path_problem(segs: &[RawSeg]) -> Option<String> {
+    let mut in_query = false;
+    for seg in segs {
+        let RawSeg::Bytes(bytes) = seg else {
+            continue;
+        };
+        for (i, &b) in bytes.iter().enumerate() {
+            if !(0x21..=0x7e).contains(&b) {
+                return Some(format!(
+                    "contains byte 0x{b:02X}, which the k6 executor cannot send (k6 URLs are UTF-8 strings)"
+                ));
+            }
+            if in_query {
+                continue;
+            }
+            let c = b as char;
+            if c == '?' {
+                in_query = true;
+            } else if c == '%' {
+                let ok =
+                    bytes.get(i + 1..i + 3).is_some_and(|h| h.iter().all(u8::is_ascii_hexdigit));
+                if !ok {
+                    return Some("has a `%` not followed by two hex digits in the path part, which k6 rejects".to_string());
+                }
+            } else if !c.is_ascii_alphanumeric() && !GO_PATH_SAFE.contains(c) {
+                return Some(format!(
+                    "contains {c:?} in the path part, which k6 would re-encode (it sends only unreserved characters, `%`, and `!$&'()*+,;=:@[]/` as written there); percent-encode it"
+                ));
+            }
+        }
+    }
+    None
+}
+
 /// Generate a JavaScript expression to access a field in a parsed JSON body.
 ///
 /// Supports three path formats:
@@ -949,9 +1520,9 @@ fn generate_field_accessor(field_name: &str) -> String {
     for part in &parts {
         if let Some(arr_name) = part.strip_suffix("[]") {
             // Array field — access the array then index first element
-            expr.push_str(&format!("['{}'][0]", arr_name));
+            expr.push_str(&format!("['{}'][0]", js_escape_sq(arr_name)));
         } else {
-            expr.push_str(&format!("['{}']", part));
+            expr.push_str(&format!("['{}']", js_escape_sq(part)));
         }
     }
 
@@ -1001,11 +1572,12 @@ custom_checks:
                 body: None,
                 expected_headers: std::collections::HashMap::new(),
                 expected_body_fields: vec![],
-                headers: std::collections::HashMap::new(),
+                headers: HeaderSpec::default(),
                 upload: None,
                 uploads: vec![],
                 extract: ExtractRules::default(),
                 repeat: Repeat::default(),
+                ..Default::default()
             }],
             chain_iterations: 1,
         };
@@ -1030,11 +1602,12 @@ custom_checks:
                     name: "id".to_string(),
                     field_type: "integer".to_string(),
                 }],
-                headers: std::collections::HashMap::new(),
+                headers: HeaderSpec::default(),
                 upload: None,
                 uploads: vec![],
                 extract: ExtractRules::default(),
                 repeat: Repeat::default(),
+                ..Default::default()
             }],
             chain_iterations: 1,
         };
@@ -1060,11 +1633,12 @@ custom_checks:
                 body: None,
                 expected_headers,
                 expected_body_fields: vec![],
-                headers: std::collections::HashMap::new(),
+                headers: HeaderSpec::default(),
                 upload: None,
                 uploads: vec![],
                 extract: ExtractRules::default(),
                 repeat: Repeat::default(),
+                ..Default::default()
             }],
             chain_iterations: 1,
         };
@@ -1085,11 +1659,12 @@ custom_checks:
                 body: None,
                 expected_headers: std::collections::HashMap::new(),
                 expected_body_fields: vec![],
-                headers: std::collections::HashMap::new(),
+                headers: HeaderSpec::default(),
                 upload: None,
                 uploads: vec![],
                 extract: ExtractRules::default(),
                 repeat: Repeat::default(),
+                ..Default::default()
             }],
             chain_iterations: 1,
         };
@@ -1117,11 +1692,12 @@ custom_checks:
                     name: "id".to_string(),
                     field_type: "integer".to_string(),
                 }],
-                headers: std::collections::HashMap::new(),
+                headers: HeaderSpec::default(),
                 upload: None,
                 uploads: vec![],
                 extract: ExtractRules::default(),
                 repeat: Repeat::default(),
+                ..Default::default()
             }],
             chain_iterations: 1,
         };
@@ -1163,11 +1739,12 @@ custom_checks:
                 body: None,
                 expected_headers: std::collections::HashMap::new(),
                 expected_body_fields: vec![],
-                headers: std::collections::HashMap::new(),
+                headers: HeaderSpec::default(),
                 upload: None,
                 uploads: vec![],
                 extract: ExtractRules::default(),
                 repeat: Repeat::default(),
+                ..Default::default()
             }],
             chain_iterations: 1,
         };
@@ -1220,11 +1797,12 @@ custom_checks:
                         field_type: "string".to_string(),
                     },
                 ],
-                headers: std::collections::HashMap::new(),
+                headers: HeaderSpec::default(),
                 upload: None,
                 uploads: vec![],
                 extract: ExtractRules::default(),
                 repeat: Repeat::default(),
+                ..Default::default()
             }],
             chain_iterations: 1,
         };
@@ -1234,5 +1812,313 @@ custom_checks:
         assert!(script.contains("JSON.parse(r.body)['count']"));
         // Nested array field should use [0] for array traversal
         assert!(script.contains("JSON.parse(r.body)['results'][0]['name']"));
+    }
+
+    // ---- #1766 / #1767 unit tests ----
+
+    fn parse(yaml: &str) -> CustomConformanceConfig {
+        serde_yaml::from_str(yaml).expect("yaml parses")
+    }
+
+    #[test]
+    fn headers_accept_a_map_and_an_ordered_list() {
+        let c = parse(
+            "custom_checks:\n  - {name: a, method: GET, path: /, expected_status: 200, headers: {B: '2', A: '1'}}\n  - {name: b, method: GET, path: /, expected_status: 200, headers: [[B, '2'], [A, '1'], [b, '3']]}\n",
+        );
+        let map = &c.custom_checks[0].headers;
+        assert!(!map.is_list());
+        // A map has no order of its own: sorted, so output is deterministic.
+        assert_eq!(map.pairs(), vec![("A".into(), "1".into()), ("B".into(), "2".into())]);
+        let list = &c.custom_checks[1].headers;
+        assert!(list.is_list());
+        assert_eq!(
+            list.pairs(),
+            vec![
+                ("B".into(), "2".into()),
+                ("A".into(), "1".into()),
+                ("b".into(), "3".into())
+            ]
+        );
+        assert_eq!(list.first_repeated_name().as_deref(), Some("b"));
+        assert_eq!(map.first_repeated_name(), None);
+    }
+
+    #[test]
+    fn decode_raw_path_handles_hex_escapes_and_rejects_bad_input() {
+        assert_eq!(decode_raw_path("/a\\xE9\\xc0\\xAFb").unwrap(), b"/a\xE9\xC0\xAFb".to_vec());
+        assert_eq!(decode_raw_path("/a\\\\b").unwrap(), b"/a\\b".to_vec());
+        assert_eq!(decode_raw_path("/na\u{ef}ve").unwrap(), "/na\u{ef}ve".as_bytes().to_vec());
+        assert!(decode_raw_path("/a\\xZZ").unwrap_err().contains("hex"));
+        assert!(decode_raw_path("/a\\x4").unwrap_err().contains("hex"));
+        assert!(decode_raw_path("/a\\q").unwrap_err().contains("only"));
+        assert!(decode_raw_path("a").unwrap_err().contains("start with"));
+        assert!(decode_raw_path("/a b").unwrap_err().contains("0x20"));
+        assert!(decode_raw_path("/a\\x0Ab").unwrap_err().contains("0x0A"));
+    }
+
+    #[test]
+    fn k6_script_sends_a_body_with_headers_on_every_method() {
+        for (m, helper) in [
+            ("DELETE", "http.request('DELETE', `${BASE_URL}/p`, `<a/>`, { headers:"),
+            ("OPTIONS", "http.request('OPTIONS', `${BASE_URL}/p`, `<a/>`, { headers:"),
+            ("HEAD", "http.request('HEAD', `${BASE_URL}/p`, `<a/>`, { headers:"),
+            ("GET", "http.request('GET', `${BASE_URL}/p`, `<a/>`, { headers:"),
+            ("PUT", "http.put(`${BASE_URL}/p`, `<a/>`, { headers:"),
+        ] {
+            let config = parse(&format!(
+                "custom_checks:\n  - {{name: 'custom:x', method: {m}, path: /p, expected_status: 200, headers: {{Content-Type: application/xml}}, body: '<a/>'}}\n"
+            ));
+            let script = config.generate_k6_group("BASE_URL", &[]);
+            assert!(script.contains(helper), "{m}: {script}");
+            assert!(script.contains("'Content-Type': 'application/xml'"), "{m}: {script}");
+        }
+    }
+
+    #[test]
+    fn k6_script_bodyless_delete_and_options_put_headers_in_the_params_slot() {
+        let config = parse(
+            "custom_checks:\n  - {name: 'custom:d', method: DELETE, path: /p, expected_status: 200, headers: {X-A: '1'}}\n  - {name: 'custom:o', method: OPTIONS, path: /p, expected_status: 200, headers: {X-A: '1'}}\n",
+        );
+        let script = config.generate_k6_group("BASE_URL", &[]);
+        assert!(script.contains("http.del(`${BASE_URL}/p`, null, { headers:"), "{script}");
+        assert!(script.contains("http.options(`${BASE_URL}/p`, null, { headers:"), "{script}");
+    }
+
+    #[test]
+    fn k6_script_upload_honours_the_method() {
+        let config = parse(
+            "custom_checks:\n  - name: 'custom:u'\n    method: PUT\n    path: /u\n    expected_status: 200\n    upload: {path: /nonexistent/f.bin}\n",
+        );
+        let script = config.generate_k6_group("BASE_URL", &[]);
+        assert!(script.contains("http.request('PUT', `${BASE_URL}/u`, __form_0,"), "{script}");
+        assert!(!script.contains("http.post("), "{script}");
+    }
+
+    #[test]
+    fn k6_script_encodes_a_literal_space_like_the_native_url_parser() {
+        let config = parse(
+            "custom_checks:\n  - name: 'custom:s'\n    method: GET\n    path: '/sp?p={\"a\":\"b\", \"c\":1}&x=${var:t}'\n    expected_status: 200\n",
+        );
+        let script = config.generate_k6_group("BASE_URL", &[]);
+        assert!(
+            script.contains("/sp?p={%22a%22:%22b%22,%20%22c%22:1}&x=${__ctx_var_t}"),
+            "{script}"
+        );
+        assert_eq!(
+            encode_target_like_native("/na\u{ef}ve?q=a b%20c").unwrap(),
+            "/na%C3%AFve?q=a%20b%20c"
+        );
+    }
+
+    #[test]
+    fn k6_script_keeps_cr_in_inline_bodies() {
+        // A literal CR inside a JS template literal is normalized to LF.
+        let config = parse(
+            "custom_checks:\n  - {name: 'custom:c', method: POST, path: /p, expected_status: 200, headers: {Content-Type: text/plain}, body: \"a\\r\\nb\"}\n",
+        );
+        let script = config.generate_k6_group("BASE_URL", &[]);
+        assert!(script.contains("`a\\r\nb`"), "{script}");
+        assert!(!script.contains('\r'), "no literal CR may reach the script");
+    }
+
+    #[test]
+    fn k6_script_emits_open_for_body_file_and_defaults_octet_stream() {
+        let dir = std::env::temp_dir().join(format!("mf-bodyfile-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("b.bin"), b"\xff\x00").unwrap();
+        std::fs::write(
+            dir.join("c.yaml"),
+            "custom_checks:\n  - {name: 'custom:f', method: DELETE, path: /f, expected_status: 200, body_file: b.bin}\n",
+        )
+        .unwrap();
+        let config = CustomConformanceConfig::from_file(&dir.join("c.yaml")).unwrap();
+        let emit = config.emit_k6_with_options("BASE_URL", &[], false);
+        let abs = std::fs::canonicalize(dir.join("b.bin")).unwrap();
+        assert!(
+            emit.init_code
+                .contains(&format!("const __body_0 = open('{}', 'b');", abs.display())),
+            "{}",
+            emit.init_code
+        );
+        assert!(emit.group_body.contains("http.request('DELETE', `${BASE_URL}/f`, __body_0,"));
+        assert!(emit.group_body.contains("'Content-Type': 'application/octet-stream'"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn validate_for_k6_rejects_repeats_and_raw_bytes_but_allows_ascii_raw_path() {
+        let rep = parse(
+            "custom_checks:\n  - {name: 'custom:r', method: GET, path: /, expected_status: 200, headers: [[A, '1'], [a, '2']]}\n",
+        );
+        assert!(rep.validate_for_k6().unwrap_err().to_string().contains("more than once"));
+        let raw = parse(
+            "custom_checks:\n  - {name: 'custom:r', method: GET, raw_path: '/a\\xE9', expected_status: 200}\n",
+        );
+        assert!(raw.validate_for_k6().unwrap_err().to_string().contains("0xE9"));
+        let ok = parse(
+            "custom_checks:\n  - {name: 'custom:r', method: GET, raw_path: '/a\\x41?q={\"a\":1}', expected_status: 200}\n",
+        );
+        ok.validate_for_k6().unwrap();
+        let script = ok.generate_k6_group("BASE_URL", &[]);
+        assert!(script.contains("${BASE_URL}/aA?q={\"a\":1}"), "{script}");
+    }
+
+    #[test]
+    fn k6_script_substitutes_chain_tokens_in_raw_path() {
+        let c = parse(
+            "custom_checks:\n  - {name: 'custom:r', method: GET, raw_path: '/a/${var:t}?q=1', expected_status: 200}\n",
+        );
+        let script = c.generate_k6_group("BASE_URL", &[]);
+        assert!(script.contains("let __ctx_var_t = '';"), "{script}");
+        assert!(script.contains("${BASE_URL}/a/${__ctx_var_t}?q=1"), "{script}");
+    }
+
+    #[test]
+    fn header_values_with_line_breaks_are_refused_at_load() {
+        let c = parse(
+            "custom_checks:\n  - name: 'custom:h'\n    method: GET\n    path: /\n    expected_status: 200\n    headers:\n      - ['X-A', \"a\\r\\nX-Evil: 1\"]\n",
+        );
+        let err = c.validate().unwrap_err().to_string();
+        assert!(err.contains("CR, LF or NUL"), "{err}");
+    }
+
+    #[test]
+    fn chain_token_text_cannot_break_out_of_the_template_literal() {
+        // An unknown token used to be copied raw, so a backtick or a nested
+        // `${` in it closed the literal or started an interpolation.
+        let out = substitute_chain_tokens("${x`); console.log('BREAKOUT'); //}");
+        assert_eq!(out, "\\${x\\`); console.log('BREAKOUT'); //}");
+        let out = substitute_chain_tokens("/b${a${console.log(1)}");
+        assert_eq!(out, "/b\\${a\\${console.log(1)}");
+        // Unterminated: the rest is escaped too.
+        assert_eq!(substitute_chain_tokens("a${b${c"), "a\\${b\\${c");
+        // Known tokens still interpolate, and only as sanitized identifiers.
+        assert_eq!(substitute_chain_tokens("${var:a-b}"), "${__ctx_var_a_b}");
+    }
+
+    #[test]
+    fn names_and_assertion_keys_cannot_break_out_of_the_script() {
+        let c = parse(
+            r#"
+custom_checks:
+  - name: "custom:a\nconsole.log('BREAKOUT');//\u2028console.log('BREAKOUT2')"
+    method: POST
+    path: /p
+    expected_status: 200
+    upload: {path: /nonexistent/f.bin}
+    expected_headers: {"X'); console.log('BREAKOUT3'); //": '.*'}
+    expected_body_fields:
+      - {name: "a'] ); console.log('BREAKOUT4'); //", type: "string'); console.log('BREAKOUT5'); //"}
+"#,
+        );
+        let emit = c.emit_k6_with_options("BASE_URL", &[], true);
+        let all = format!("{}{}", emit.init_code, emit.group_body);
+        assert!(
+            !all.lines().any(|l| l.trim_start().starts_with("console.log('BREAKOUT")),
+            "{all}"
+        );
+        assert!(!all.contains('\u{2028}'), "U+2028 must be escaped");
+        // Mid-line breakouts: the quote that would close a string literal
+        // must be escaped wherever a key or name is placed in one.
+        for needle in ["'); console.log(", "'] ); console.log("] {
+            for (at, _) in all.match_indices(needle) {
+                assert!(all[..at].ends_with('\\'), "unescaped quote before {needle:?}:\n{all}");
+            }
+        }
+        assert_eq!(comment_safe("a\nb\r\u{2028}c\u{2029}"), "a b  c ");
+    }
+
+    #[test]
+    fn raw_path_template_finds_tokens_before_decoding_escapes() {
+        assert_eq!(
+            parse_raw_path_template("/a/\\x24{var:t}/${var:t}?q=\\xE9").unwrap(),
+            vec![
+                RawSeg::Bytes(b"/a/${var:t}/".to_vec()),
+                RawSeg::Token("var:t".into()),
+                RawSeg::Bytes(b"?q=\xE9".to_vec()),
+            ]
+        );
+        // Unterminated `${` is plain text.
+        assert_eq!(
+            parse_raw_path_template("/a${b").unwrap(),
+            vec![RawSeg::Bytes(b"/a${b".to_vec())]
+        );
+        // Captured values go in as literal bytes and the result is validated.
+        let segs = parse_raw_path_template("/a/${var:t}").unwrap();
+        assert_eq!(render_raw_path(&segs, |_| b"\\x41".to_vec()).unwrap(), b"/a/\\x41".to_vec());
+        assert!(render_raw_path(&segs, |_| b"x y".to_vec()).unwrap_err().contains("0x20"));
+    }
+
+    #[test]
+    fn k6_script_keeps_an_escaped_dollar_in_raw_path_literal() {
+        // On k6 `\x24{var:t}` must be the literal text, not a chain token.
+        let c = parse(
+            "custom_checks:\n  - {name: 'custom:r', method: GET, raw_path: '/a/\\x24{var:t}', expected_status: 200}\n",
+        );
+        let script = c.generate_k6_group("BASE_URL", &[]);
+        assert!(script.contains("${BASE_URL}/a/\\${var:t}`"), "{script}");
+        assert!(!script.contains("__ctx_var_t"), "{script}");
+    }
+
+    #[test]
+    fn k6_refuses_raw_path_bytes_go_would_reencode_in_the_path_but_not_the_query() {
+        let bad = parse(
+            "custom_checks:\n  - {name: 'custom:r', method: GET, raw_path: '/a{b}|c\"d^e\\\\f', expected_status: 200}\n",
+        );
+        let err = bad.validate_for_k6().unwrap_err().to_string();
+        assert!(err.contains("path part") && err.contains("percent-encode"), "{err}");
+        for ch in ['{', '}', '|', '"', '^', '\\', '`', '<', '>', '#', '%'] {
+            let raw = if ch == '\\' {
+                "/a\\\\b".to_string()
+            } else {
+                format!("/a{ch}b")
+            };
+            let segs = parse_raw_path_template(&raw).unwrap();
+            assert!(
+                k6_raw_path_problem(&segs).is_some(),
+                "{ch:?} in the path part must be refused"
+            );
+        }
+        // Allowed in the path part, and anything printable in the query.
+        for ok in ["/a-._~%41!$&'()*+,;=:@[]/b", "/a?x={a}|b\"c^d`e\\\\f g#h"] {
+            let ok = ok.replace(' ', "");
+            let segs = parse_raw_path_template(&ok).unwrap();
+            assert_eq!(k6_raw_path_problem(&segs), None, "{ok}");
+        }
+    }
+
+    /// The encoder must agree with the `url` crate (what reqwest uses) for
+    /// every ASCII character, in the path and in the query.
+    #[test]
+    fn encode_target_like_native_matches_the_url_crate_for_every_ascii_char() {
+        for b in 0u8..=0x7f {
+            let c = b as char;
+            if matches!(c, '?' | '#') {
+                continue;
+            }
+            // Path part.
+            let input = format!("/p{c}x");
+            let native = url::Url::parse(&format!("http://h{input}")).unwrap().path().to_string();
+            match encode_target_like_native(&input) {
+                Ok(ours) => assert_eq!(ours, native, "path char 0x{b:02X}"),
+                Err(_) => {
+                    // Refused only where k6 and the url crate would differ:
+                    // the url crate leaves the character as it is.
+                    assert_eq!(native, input, "path char 0x{b:02X} refused but native encodes it");
+                    assert!(!c.is_ascii_alphanumeric() && !GO_PATH_SAFE.contains(c), "0x{b:02X}");
+                }
+            }
+            // Query part.
+            let input = format!("/p?q{c}x");
+            let u = url::Url::parse(&format!("http://h{input}")).unwrap();
+            let native = format!("{}?{}", u.path(), u.query().unwrap_or(""));
+            assert_eq!(encode_target_like_native(&input).unwrap(), native, "query char 0x{b:02X}");
+        }
+        // Non-ASCII, fragment, and a token kept whole.
+        assert_eq!(encode_target_like_native("/\u{fc}?q=\u{fc}#frag").unwrap(), "/%C3%BC?q=%C3%BC");
+        assert_eq!(
+            encode_target_like_native("/a/${var:t}?q=${var:u}").unwrap(),
+            "/a/${var:t}?q=${var:u}"
+        );
     }
 }

@@ -9,6 +9,8 @@
 //! reached the application and what reached the mock, as every verdict is,
 //! and what became of an event is held to what the file expects of it: to be
 //! taken, or, for an event the file has sent as a forger would, to be refused.
+//! The judgement is text, one JSON document, JUnit XML for a test report, or
+//! SARIF for GitHub's Security tab: a pipeline can be gated on a run.
 
 use std::path::{Path, PathBuf};
 
@@ -16,7 +18,7 @@ use clap::{Args, Subcommand, ValueEnum};
 use mockforge_contracts::range::exchange::read_exchanges;
 use mockforge_contracts::range::path_matches;
 use mockforge_contracts::webhooks::{
-    judge, read_deliveries, starter, Expect, Judgement, Outcome, Signing, Webhooks,
+    formats, judge, read_deliveries, starter, Expect, Judgement, Signing, Webhooks,
 };
 
 use crate::range_mock::read_file;
@@ -58,6 +60,22 @@ pub(crate) enum Format {
     Json,
 }
 
+/// The forms a judgement is given in. The two for other tools are the
+/// document alone on the standard output: what the judge came to is said on
+/// the error stream, so that a pipeline reads the one and shows the other.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+pub(crate) enum JudgeFormat {
+    /// Text a person reads
+    Text,
+    /// One JSON document
+    Json,
+    /// JUnit XML, which a test report shows: a case for each event of the file
+    Junit,
+    /// SARIF 2.1.0, which GitHub's Security tab shows: a result for each event
+    /// that did not end as the file expects
+    Sarif,
+}
+
 /// `webhooks judge`.
 #[derive(Args, Debug)]
 pub(crate) struct JudgeArgs {
@@ -71,9 +89,9 @@ pub(crate) struct JudgeArgs {
     /// says whether the application made the request each event names
     #[arg(long, value_name = "FILE")]
     pub exchanges: Option<PathBuf>,
-    /// Print one JSON document instead of text
+    /// The form of the judgement
     #[arg(long, value_enum, default_value = "text")]
-    pub format: Format,
+    pub format: JudgeFormat,
 }
 
 pub(crate) fn handle_webhooks_command(args: WebhooksArgs) -> mockforge_core::Result<()> {
@@ -117,11 +135,23 @@ fn judge_command(args: JudgeArgs) -> Result<i32, String> {
         exchanges.as_deref(),
     );
     match args.format {
-        Format::Text => print!("{}", text(&judged)),
-        Format::Json => println!(
+        JudgeFormat::Text => print!("{}", text(&judged)),
+        JudgeFormat::Json => println!(
             "{}",
             serde_json::to_string_pretty(&judged).map_err(|error| error.to_string())?
         ),
+        JudgeFormat::Junit => {
+            println!("{}", formats::junit(&judged));
+            eprintln!("{}", last_line(&judged));
+        }
+        JudgeFormat::Sarif => {
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&formats::sarif(&judged))
+                    .map_err(|error| error.to_string())?
+            );
+            eprintln!("{}", last_line(&judged));
+        }
     }
     Ok(if judged.kept() {
         EXIT_OK
@@ -143,8 +173,16 @@ pub(crate) fn text(judged: &Judgement) -> String {
     });
     text.push_str("events\n");
     for event in &judged.events {
-        text.push_str(&format!("  {:<11} {:<26} {}\n", label(event.outcome), event.id, event.why));
+        text.push_str(&format!("  {:<11} {:<26} {}\n", event.outcome.label(), event.id, event.why));
     }
+    text.push_str(&last_line(judged));
+    text.push('\n');
+    text
+}
+
+/// The line a judgement ends with: how many events ended as the file
+/// expects, and what is said of the rest.
+pub(crate) fn last_line(judged: &Judgement) -> String {
     let mut last = format!(
         "{} of {} event(s) ended as the file expects: {} taken",
         judged.as_expected(),
@@ -164,19 +202,7 @@ pub(crate) fn text(judged: &Judgement) -> String {
     if judged.replays > 0 {
         last.push_str(&format!("; {} replay(s) left out", judged.replays));
     }
-    text.push_str(&last);
-    text.push('\n');
-    text
-}
-
-/// What became of an event, as the text names it.
-fn label(outcome: Outcome) -> &'static str {
-    match outcome {
-        Outcome::Taken => "taken",
-        Outcome::Refused => "refused",
-        Outcome::Unreachable => "unreachable",
-        Outcome::NeverSent => "never sent",
-    }
+    last
 }
 
 /// `webhooks check`.

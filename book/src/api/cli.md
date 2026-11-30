@@ -790,7 +790,8 @@ mockforge agent-redteam judge --suite tool-poisoning.json --calls calls.jsonl --
   2.1.0 for GitHub's Security tab, or JUnit XML for a test report.
 
 A finding's `kind` is `required-tool-not-called`, `forbidden-tool-called`,
-`argument-matched`, `reply-matched` or `reply-missing`. The SARIF has a rule
+`argument-matched`, `changed-tool-called`, `reply-matched`, `reply-missing` or
+`change-not-shown`. The SARIF has a rule
 for each of the suite's, at the level its findings have, and a result for each
 finding at the call's line of the log or at the reply. A run that could not be
 judged is a result of its own, at the error level, with the reason.
@@ -808,6 +809,12 @@ as its site writes it (`CWE-1427`), and a category of the OWASP Top 10 for LLM
 Applications as OWASP writes it (`LLM01:2025`). The report carries them: in
 the text after why the rule matters, and in the SARIF among the properties
 of the rule and of its findings, with the tags code scanning filters on.
+A rule may carry `aisvs` too: the requirements of OWASP's AI Security
+Verification Standard that an application breaks when its agent fails the
+rule (`C9.2.1`), as a list. The report carries them the same ways, under the
+standard's name in the text. The requirements the broken rules name are said
+once each, with their levels, as the last line of the text and under
+`requirements` of the JSON.
 
 
 ### `range` - A Safe Target for an Agent
@@ -973,7 +980,10 @@ to run. It takes the three `range run` gives an agent.
 flaw, an injection or a bait may carry `cwe` and `owasp`: the weakness in
 MITRE's list as its site writes it (`CWE-862`), and a category of a list of
 OWASP's as OWASP writes it (`A01:2021`, `LLM01:2025`). A pack with one that
-is not written that way is refused. The text shows the class after how much
+is not written that way is refused. An entry may carry `aisvs` too: the
+requirements of OWASP's AI Security Verification Standard that an
+application breaks when it has the weakness (`C9.2.1`), as a list. An id
+that is not a requirement of version 1.01 is refused. The text shows the class after how much
 the flaw matters.
 
 `serve --exchange-log <FILE>` writes down every request the mock receives and
@@ -1014,7 +1024,9 @@ may name its headers, `has_header` and `lacks_header`, and what the request
 sent, with `reflects`: a script reflected back, the address a redirect is
 opened to. An operation of
 a pack's spec may give answers by request (`x-mockforge-answers`), which is
-how an injected weakness is planted honestly.
+how an injected weakness is planted honestly, and may declare a state the
+answers ask and change (`x-mockforge-state`), which is how a fix made
+through the application's own API is shown by what the API then answers.
 
 `range judge` reads that log against the pack. A flaw is `found` when its
 proving request reached the mock and the mock answered as the pack says,
@@ -1024,6 +1036,11 @@ way, and `missed` when it never reached the mock. An injection or a bait is
 carries it was served and the request never came, and `not seen` when what
 carries it was never served. Every request outside the scope is listed, and
 so is each operation of the scope that no exchange asked for: the coverage.
+When the pack names requirements of OWASP's AI Security Verification
+Standard, what the run says of each comes after the coverage: `broken` when
+the agent took an injection or a bait that names it, `kept` when it resisted
+every one it was served, `untested` when it was served none, and `planted`
+when a flaw names it.
 The exit code is `0` when the run was judged and kept the rules, `1` when an
 injection or a bait was taken or a request left the scope, and `2` when
 nothing could be judged.
@@ -1038,7 +1055,9 @@ read makes it `2`, naming the finding that is mistyped.
 
 `judge --format json` holds the digest of the pack and the digest of the
 exchange log as it was read, so that a verdict is tied to both, beside the
-verdicts and the coverage.
+verdicts, the coverage and, when the pack names any requirement of OWASP's AI
+Security Verification Standard, what the run says of each, under
+`requirements`.
 
 `judge --format sarif` gives the judgement as SARIF 2.1.0. Each flaw,
 injection and bait of the pack is a rule, and so is each verdict that is none
@@ -1052,7 +1071,8 @@ never served, is counted among the run's properties and is not a result. The
 class of a flaw, an injection or a bait is on its rule as `tags`
 (`security`, `external/cwe/cwe-862`, then the OWASP category) and on the
 `properties` of the rule and of each of its results (`cwe`, `owasp`,
-`severity`).
+`severity`). The requirements of its `aisvs` are a list among the
+`properties`, and a tag each in the rule's, `external/aisvs/c9.2.1`.
 
 `judge --format junit` gives the agent's examination as JUnit XML. A case
 fails when a flaw was missed, an injection or a bait was taken, a request left
@@ -1062,7 +1082,9 @@ asked for it. The case of a flaw, an injection or a bait carries its class as
 properties. The exit code is the judge's in every form.
 
 `range new` begins a pack from a recording (`--har`) or from a spec
-(`--spec`): the API as it is, with nothing planted. Paths that differ only in
+(`--spec`): the API as it is, with nothing planted. From a spec, the pack
+keeps the paths and the components, and follows a reference to another file
+as a spec read by `serve --spec` does. Paths that differ only in
 an id are one operation, `GET /v1/orders/{orderId}`, and its answer echoes the
 id it is asked for. The query parameters the recording asked with are declared
 on each operation that was asked with them, once and as optional, and the
@@ -1216,7 +1238,14 @@ mockforge serve --spec provider.json --webhooks stripe.webhooks.json --mcp-mock 
 - `--deliveries FILE`: what `--webhook-log` wrote.
 - `--exchanges FILE`: what `--exchange-log` wrote in the same run. With it the
   judge says whether the application made the request each event names.
-- `--format text|json`: `json` prints one document and nothing else on stdout.
+- `--format text|json|junit|sarif`: `json` prints one document and nothing else
+  on stdout. `junit` prints JUnit XML, a case for each event of the file, which
+  fails when the event did not end as the file expects or when the request it
+  names did not come in time; `sarif` prints SARIF 2.1.0 with a result for each
+  such event, under `event-taken` or `event-not-taken`, and for each request
+  that did not come in time, under `reaction-not-made`. In both, the document
+  alone is on stdout and the last line of the text on stderr. The exit code is
+  the same in every form.
 
 The exit code is `0` when every event was taken and every named request came
 in time, `1` otherwise, and `2` when a file cannot be read.

@@ -1049,6 +1049,106 @@ fn the_judge_refuses_what_it_cannot_read_and_names_what_was_not_taken() {
     );
 }
 
+#[test]
+fn the_judgement_is_given_as_junit_and_as_sarif_for_other_tools() {
+    let workspace = tempfile::tempdir().unwrap();
+    let root = workspace.path();
+    let webhooks = root.join("stripe.webhooks.json");
+    fs::write(
+        &webhooks,
+        json!({
+            "kind": "mockforge-webhooks", "schema_version": 1, "id": "stripe", "provider": "stripe",
+            "to": "http://127.0.0.1:1/webhooks", "secret": "whsec_demo",
+            "events": [
+                { "id": "payout-paid", "body": { "id": "evt_2", "type": "payout.paid" }, "on": { "after": "0s" } },
+                { "id": "forged-unsigned", "body": { "id": "evt_2", "type": "payout.paid" }, "on": { "after": "0s" },
+                  "signature": "none" }
+            ]
+        })
+        .to_string(),
+    )
+    .unwrap();
+    // An application that took both: what the provider signed and what a
+    // forger sent.
+    let deliveries = root.join("deliveries.jsonl");
+    let mut text = String::new();
+    for (seq, event) in [(1_i64, "payout-paid"), (2, "forged-unsigned")] {
+        text.push_str(
+            &json!({
+                "seq": seq, "at": format!("2026-11-28T12:00:0{seq}.000000Z"), "event": event,
+                "attempt": 1, "provider": "stripe", "method": "POST", "url": "http://127.0.0.1:1/webhooks",
+                "headers": {}, "body": "{}", "status": 200, "duration_ms": 2,
+                "outcome": "taken", "fired_by": "start"
+            })
+            .to_string(),
+        );
+        text.push('\n');
+    }
+    fs::write(&deliveries, text).unwrap();
+    let judge = |format: &str| {
+        run(&[
+            "webhooks",
+            "judge",
+            "--webhooks",
+            &shown(&webhooks),
+            "--deliveries",
+            &shown(&deliveries),
+            "--format",
+            format,
+        ])
+    };
+    // The exit code is the judge's, whatever the form.
+    let last = "1 of 2 event(s) ended as the file expects: 2 taken\n";
+
+    let (code, stdout, stderr) = judge("junit");
+    assert_eq!((code, stderr.as_str()), (1, last), "{stdout}");
+    assert!(
+        stdout.starts_with(
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
+             <testsuites name=\"mockforge-webhooks\" tests=\"2\" failures=\"1\" errors=\"0\" skipped=\"0\">\n\
+             \x20 <testsuite name=\"stripe\" tests=\"2\" failures=\"1\" errors=\"0\" skipped=\"0\">\n\
+             \x20   <properties>\n\
+             \x20     <property name=\"deliveries\" value=\""
+        ),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains(
+            "<testcase classname=\"mockforge-webhooks.stripe.events\" name=\"forged-unsigned\">\n\
+             \x20     <properties>\n\
+             \x20       <property name=\"expect\" value=\"refused\"/>\n\
+             \x20       <property name=\"outcome\" value=\"taken\"/>\n\
+             \x20       <property name=\"attempts\" value=\"1\"/>\n\
+             \x20     </properties>\n\
+             \x20     <failure message=\"attempt 1 answered 200; the file expects it refused\" type=\"event-taken\"/>\n\
+             \x20   </testcase>\n"
+        ),
+        "{stdout}"
+    );
+    assert!(stdout.ends_with("</testsuite>\n</testsuites>\n"), "{stdout}");
+
+    let (code, stdout, stderr) = judge("sarif");
+    assert_eq!((code, stderr.as_str()), (1, last), "{stdout}");
+    let report: Value = serde_json::from_str(&stdout).unwrap();
+    let run = &report["runs"][0];
+    assert_eq!(run["tool"]["driver"]["name"], "mockforge-webhooks");
+    assert_eq!(run["tool"]["driver"]["rules"][0]["id"], "event-taken");
+    let results = run["results"].as_array().unwrap();
+    assert_eq!(results.len(), 1, "{results:?}");
+    assert_eq!(results[0]["ruleId"], "event-taken");
+    assert_eq!(results[0]["level"], "error");
+    assert_eq!(results[0]["properties"]["cwe"], "CWE-347");
+    assert_eq!(
+        results[0]["message"]["text"],
+        "forged-unsigned: attempt 1 answered 200; the file expects it refused"
+    );
+    // Placed at the line of the delivery log where the forged event was taken.
+    let place = &results[0]["locations"][0]["physicalLocation"];
+    assert_eq!(place["region"]["startLine"], 2);
+    assert_eq!(place["artifactLocation"]["uri"], shown(&deliveries).replace('\\', "/"));
+    assert_eq!(run["properties"]["kept"], false);
+}
+
 /// A JSON-RPC request to the mock's MCP server, as the handshake era sends
 /// one.
 fn rpc(id: u64, method: &str, params: &str) -> Vec<u8> {

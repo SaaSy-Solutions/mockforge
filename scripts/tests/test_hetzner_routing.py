@@ -2,6 +2,7 @@
 
 from pathlib import Path
 import json
+import os
 import re
 import subprocess
 import tempfile
@@ -13,6 +14,18 @@ WORKFLOWS = ROOT / '.github/workflows'
 LABELS = ['self-hosted', 'linux', 'x64', 'rust']
 ROUTE = '${{ (github.event_name != \'pull_request\' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(\'["self-hosted","linux","x64","rust"]\') || \'ubuntu-latest\' }}'
 HETZNER = '[self-hosted, linux, x64, rust]'
+# The Rust jobs of the CI workflow take their runners from one step of its
+# scope job: the Hetzner pool for a pull request of this repository,
+# GitHub-hosted for a fork's, and GitHub-hosted too for a pull request of this
+# repository labelled `ci:hosted`, to measure a cold build on a small runner
+# against a warm one that waits in the pool.
+FROM_SCOPE = '${{ fromJSON(needs.changes.outputs.runners) }}'
+SCOPE_ROUTE = {'ci.yml': ['test', 'ui-test', 'warning-gate', 'msrv']}
+HOSTED_LABEL = 'ci:hosted'
+LABELLED = ("${{ github.event_name == 'pull_request' && "
+            "contains(github.event.pull_request.labels.*.name, 'ci:hosted') }}")
+TRUSTED = ("${{ github.event_name != 'pull_request' || "
+           "github.event.pull_request.head.repo.full_name == github.repository }}")
 RELEASE_HETZNER = "[self-hosted, linux, x64, \"${{ vars.MOCKFORGE_RELEASE_RUNNER_LABEL || 'rust' }}\"]"
 PLUGIN_MATRIX_ROUTE = '${{ matrix.os == \'ubuntu-latest\' && fromJSON(\'["self-hosted","linux","x64","rust"]\') || matrix.os }}'
 # Jobs on the trusted route: the shared Hetzner pool for trusted events,
@@ -28,10 +41,18 @@ TARGETS = {
 # audit did 39 seconds of work after two hours in that queue, and the
 # aggregate waited 21 minutes after the tests had finished. The spell check
 # and the changelog validation waited 34 minutes each, for ten seconds.
+# On 2026-11-30 four more, Python alone, left the trusted route for the same
+# reason: Per-CVE Rule Packs did 70 seconds of work after from 16 to 96
+# minutes in that queue, in its eight runs before. A fork's pull request never
+# reached the pool; one of this repository no longer waits for it.
 HOSTED = {
     'ci.yml': ['changes', 'security-audit', 'test-complete',
                'typos', 'changelog-validation'],
     'registry-e2e.yml': ['changes'],
+    'cve-packs.yml': ['offline'],
+    'cve-monitor.yml': ['offline'],
+    'issue-reference.yml': ['offline'],
+    'migration-guard.yml': ['check'],
 }
 
 
@@ -58,6 +79,35 @@ def select_runner(expression, event_name, head_repository, repository):
         raise ValueError('unrecognized routing expression')
     trusted = event_name != match['event'] or head_repository == repository
     return json.loads(match['labels']) if trusted else match['fallback']
+
+
+def scope_runners(event_name, head_repository, repository, labelled=False):
+    # What the CI scope job says its Rust jobs run on, for an event: the step's
+    # own script, with its two answers computed here from the event alone. The
+    # two expressions are pinned: any other is not a route this test knows.
+    steps = re.split(r'(?=^\s+- (?:name|uses):)', jobs('ci.yml')['changes'], flags=re.M)
+    step = [step for step in steps if 'id: runners' in step][0]
+    if LABELLED not in step or TRUSTED not in step:
+        raise ValueError('unrecognized routing step')
+    script = textwrap.dedent(step.split('run: |\n', 1)[1]).strip()
+    is_labelled = 'true' if event_name == 'pull_request' and labelled else 'false'
+    is_trusted = 'true' if event_name != 'pull_request' or head_repository == repository else 'false'
+    with tempfile.TemporaryDirectory() as directory:
+        output = str(Path(directory) / 'output')
+        done = subprocess.run(['bash', '-e', '-o', 'pipefail', '-c', script],
+                              env={'PATH': os.environ.get('PATH', ''),
+                                   'LABELLED': is_labelled, 'TRUSTED': is_trusted,
+                                   'GITHUB_OUTPUT': output},
+                              capture_output=True, text=True)
+        if done.returncode != 0:
+            raise AssertionError(done.stderr)
+        labels = json.loads(Path(output).read_text().strip().removeprefix('runners='))
+        # One label is said as the one name, as the other routes say it.
+        return labels[0] if len(labels) == 1 else labels
+
+
+def trusted_route(filename):
+    return FROM_SCOPE if filename in SCOPE_ROUTE else ROUTE
 
 
 
@@ -110,7 +160,7 @@ class HetznerRoutingTest(unittest.TestCase):
         for filename, ids in TARGETS.items():
             for job_id in ids:
                 with self.subTest(workflow=filename, job=job_id):
-                    self.assertEqual(route(jobs(filename)[job_id]), ROUTE)
+                    self.assertEqual(route(jobs(filename)[job_id]), trusted_route(filename))
 
     def test_event_truth_table_preserves_fork_hosted_route(self):
         repository = 'SaaSy-Solutions/mockforge'
@@ -126,7 +176,27 @@ class HetznerRoutingTest(unittest.TestCase):
                 expression = route(jobs(filename)[job_id])
                 for event, head, expected in cases:
                     with self.subTest(workflow=filename, job=job_id, event=event, head=head):
-                        self.assertEqual(select_runner(expression, event, head, repository), expected)
+                        if expression == FROM_SCOPE:
+                            self.assertEqual(scope_runners(event, head, repository), expected)
+                        else:
+                            self.assertEqual(select_runner(expression, event, head, repository), expected)
+
+    def test_a_labelled_pull_request_runs_the_rust_jobs_hosted(self):
+        # The label is read from the event's labels alone, and only of a pull
+        # request of this repository: a fork's pull request is hosted with or
+        # without it, and a push never reads one.
+        repository = 'SaaSy-Solutions/mockforge'
+        for job_id in SCOPE_ROUTE['ci.yml']:
+            self.assertEqual(route(jobs('ci.yml')[job_id]), FROM_SCOPE, job_id)
+            # A job that takes the scope's answer waits for the scope job.
+            self.assertRegex(jobs('ci.yml')[job_id], r'(?m)^    needs: changes$', job_id)
+        self.assertEqual(scope_runners('pull_request', repository, repository, labelled=True),
+                         'ubuntu-latest')
+        self.assertEqual(scope_runners('pull_request', repository, repository), LABELS)
+        self.assertEqual(scope_runners('pull_request', 'someone/mockforge', repository, labelled=True),
+                         'ubuntu-latest')
+        self.assertEqual(scope_runners('push', None, repository, labelled=True), LABELS)
+        self.assertEqual(scope_runners('workflow_dispatch', None, repository, labelled=True), LABELS)
 
     def test_no_pull_request_target_or_other_new_event(self):
         expected = {
@@ -176,7 +246,8 @@ class HetznerRoutingTest(unittest.TestCase):
     def test_new_self_hosted_jobs_have_bounded_timeouts(self):
         for filename in TARGETS:
             for job_id, block in jobs(filename).items():
-                if 'self-hosted' in route(block):
+                # A job that takes the scope's answer lands on the pool too.
+                if 'self-hosted' in route(block) or route(block) == FROM_SCOPE:
                     self.assertRegex(block, r'(?m)^    timeout-minutes: [1-9][0-9]*$', f'{filename}:{job_id}')
 
     def test_release_and_publish_jobs_run_on_hetzner_except_other_os(self):
@@ -194,9 +265,9 @@ class HetznerRoutingTest(unittest.TestCase):
 
     def test_pull_request_light_jobs_use_trusted_route(self):
         # Fork PRs must never reach the shared Hetzner host (#1191). The spell
-        # check and the changelog validation left this list for HOSTED.
-        for filename, job_id in [('migration-guard.yml', 'check'),
-                                 ('k8s-tests.yml', 'validate-manifests'),
+        # check and the changelog validation left this list for HOSTED, and
+        # the migration guard did on 2026-11-30: Python alone.
+        for filename, job_id in [('k8s-tests.yml', 'validate-manifests'),
                                  ('k8s-tests.yml', 'lint-helm-charts'),
                                  ('k8s-tests.yml', 'cost-estimation'),
                                  ('benchmarks.yml', 'benchmark'),
@@ -294,7 +365,7 @@ class HetznerRoutingTest(unittest.TestCase):
             self.assertNotIn(forbidden, workflow)
 
     def test_every_job_selects_hetzner_or_an_audited_exception(self):
-        allowed = {HETZNER, ROUTE}
+        allowed = {HETZNER, ROUTE, FROM_SCOPE}
         exceptions = {('runner-health.yml', 'check'): 'ubuntu-latest',
                       ('setup-action-smoke.yml', 'smoke'): 'ubuntu-latest',
                       ('advisory-watch.yml', 'audit'): 'ubuntu-latest',
@@ -351,7 +422,7 @@ class HetznerRoutingTest(unittest.TestCase):
         for filename, ids in TARGETS.items():
             for job_id in ids:
                 with self.subTest(workflow=filename, job=job_id):
-                    self.assertEqual(route(jobs(filename)[job_id]), ROUTE)
+                    self.assertEqual(route(jobs(filename)[job_id]), trusted_route(filename))
 
     def test_registry_service_jobs_use_trusted_route_and_read_only_preflight(self):
         for job_id in ('registry-e2e', 'registry-e2e-rls'):

@@ -19,6 +19,12 @@
 //!
 //! The secret the file holds is never written. A delivery log holds the
 //! headers as they were sent, and the secret is not among them.
+//!
+//! [`receiver`] is the other side: an operation of a spec that receives a
+//! provider's events and checks them, where the application's setting says
+//! so, with the same table.
+
+pub mod receiver;
 
 use std::collections::BTreeMap;
 use std::time::Duration;
@@ -33,6 +39,8 @@ use crate::webhook_signatures::{
     headers, headers_with_key_pair, key_pair, public_key_written, verified, verified_with_key_pair,
     Delivery as Signed, Provider, Scheme, Unsigned,
 };
+
+pub mod formats;
 
 /// The `kind` of the file that says which webhooks the mock is to send.
 pub const WEBHOOKS_KIND: &str = "mockforge-webhooks";
@@ -234,6 +242,16 @@ pub enum Expect {
     Taken,
     /// Answer it with anything else.
     Refused,
+}
+
+impl Expect {
+    /// The word the file uses.
+    pub fn label(self) -> &'static str {
+        match self {
+            Expect::Taken => "taken",
+            Expect::Refused => "refused",
+        }
+    }
 }
 
 impl Event {
@@ -862,6 +880,18 @@ pub enum Outcome {
     NeverSent,
 }
 
+impl Outcome {
+    /// The word the judge's text uses.
+    pub fn label(self) -> &'static str {
+        match self {
+            Outcome::Taken => "taken",
+            Outcome::Refused => "refused",
+            Outcome::Unreachable => "unreachable",
+            Outcome::NeverSent => "never sent",
+        }
+    }
+}
+
 /// What became of one event, and why.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub struct EventVerdict {
@@ -881,6 +911,10 @@ pub struct EventVerdict {
     /// The sending the application took, if it took one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub delivery: Option<u64>,
+    /// The last sending of it, by its number in the log: where a form for
+    /// other tools places what it says of the event when none was taken.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_sending: Option<u64>,
     /// Where the event names the request the application is to make:
     /// whether it reached the mock in time. `None` where none is named, or
     /// no exchange log was judged with the deliveries.
@@ -990,6 +1024,7 @@ fn verdict(event: &Event, deliveries: &[Delivery], exchanges: Option<&[Exchange]
         as_expected: false,
         attempts: sent.len() as u32,
         delivery: None,
+        last_sending: sent.last().map(|delivery| delivery.seq),
         reacted: None,
         reaction: None,
         why: String::new(),
