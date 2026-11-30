@@ -1,0 +1,51 @@
+# Two separate Content-Type header lines with a non-JSON payload matching one.
+# `headers` is an ordered list, so both lines are sent, in order; `body_file`
+# sends the file's exact bytes (CRLF intact).
+#
+# Native executor only (the default). Repeated header lines need the native executor: k6 joins repeats.
+#   mockforge bench --conformance --conformance-custom checks/18-duplicate-content-type-lines.native.yaml \
+#     --target https://your-waf.example.com --export-requests --output results/18-duplicate-content-type-lines
+# expected_status 200 means "the backend accepted it". A WAF block (403, 406,
+# a challenge page...) on any of these is a false positive.
+
+custom_checks:
+  # XML body under two Content-Type lines, the second one matching
+  - name: 'custom:dup-ct-json-then-xml'
+    method: POST
+    path: '/waf-fp/multi-ct/dup-xml'
+    expected_status: 200
+    headers:
+      - ['X-WAF-FP-Case', 'dup-ct-json-then-xml']
+      - ['Content-Type', 'application/json']
+      - ['Content-Type', 'application/xml']
+    body_file: '../bodies/order.xml'
+  # 256-pair form body under two Content-Type lines
+  - name: 'custom:dup-ct-xml-then-form'
+    method: POST
+    path: '/waf-fp/multi-ct/dup-form'
+    expected_status: 200
+    headers:
+      - ['X-WAF-FP-Case', 'dup-ct-xml-then-form']
+      - ['Content-Type', 'application/xml']
+      - ['Content-Type', 'application/x-www-form-urlencoded']
+    body_file: '../bodies/form.txt'
+  # YAML body under text/plain then application/yaml
+  - name: 'custom:dup-ct-yaml'
+    method: POST
+    path: '/waf-fp/multi-ct/dup-yaml'
+    expected_status: 200
+    headers:
+      - ['X-WAF-FP-Case', 'dup-ct-yaml']
+      - ['Content-Type', 'text/plain']
+      - ['Content-Type', 'application/yaml']
+    body_file: '../bodies/config.yaml'
+  # a raw multipart body (CRLF line endings, sent from a file) under two Content-Type lines
+  - name: 'custom:dup-ct-multipart'
+    method: POST
+    path: '/waf-fp/multi-ct/dup-multipart'
+    expected_status: 200
+    headers:
+      - ['X-WAF-FP-Case', 'dup-ct-multipart']
+      - ['Content-Type', 'application/json']
+      - ['Content-Type', 'multipart/form-data; boundary=fp-boundary-79']
+    body_file: '../bodies/raw-multipart-body.txt'

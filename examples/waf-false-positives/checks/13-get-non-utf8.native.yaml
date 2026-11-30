@@ -1,6 +1,6 @@
 # GET (and other methods) with non-UTF-8 bytes in the query, percent-encoded.
-# Percent-encoded bytes are sent unchanged by both executors. Raw (unencoded)
-# bytes cannot be written in YAML; see workarounds.sh for curl.
+# Percent-encoded bytes are sent unchanged by both executors. For raw (unencoded)
+# bytes, see 19-raw-bytes-in-request-target.native.yaml.
 # Some frameworks reject invalid UTF-8 themselves with 400: if your backend does,
 # a WAF block on these is not a false positive for that backend.
 #

@@ -1,0 +1,59 @@
+# Raw (not percent-encoded) bytes in the request target. `raw_path` is sent byte
+# for byte; `\xHH` is one byte, so '\xE9' is the single byte 0xE9.
+#
+# Native executor only (the default). k6 URLs are UTF-8 strings, so --use-k6 refuses a raw_path with such bytes.
+#   mockforge bench --conformance --conformance-custom checks/19-raw-bytes-in-request-target.native.yaml \
+#     --target https://your-waf.example.com --export-requests --output results/19-raw-bytes-in-request-target
+# expected_status 200 means "the backend accepted it". A WAF block (403, 406,
+# a challenge page...) on any of these is a false positive.
+
+custom_checks:
+  # a lone 0xE9 (Latin-1 e acute) in the query, not percent-encoded: invalid UTF-8
+  - name: 'custom:raw-latin1-byte'
+    method: GET
+    path: '/waf-fp/encoding'
+    raw_path: '/waf-fp/encoding?city=Montr\xE9al'
+    expected_status: 200
+    headers:
+      X-WAF-FP-Case: 'raw-latin1-byte'
+  # the overlong two-byte encoding of '/' (C0 AF), unencoded
+  - name: 'custom:raw-overlong-slash'
+    method: GET
+    path: '/waf-fp/encoding'
+    raw_path: '/waf-fp/encoding?sep=\xC0\xAF'
+    expected_status: 200
+    headers:
+      X-WAF-FP-Case: 'raw-overlong-slash'
+  # raw Latin-1 bytes in a query KEY
+  - name: 'custom:raw-latin1-key'
+    method: GET
+    path: '/waf-fp/encoding'
+    raw_path: '/waf-fp/encoding?r\xE9sum\xE9=yes'
+    expected_status: 200
+    headers:
+      X-WAF-FP-Case: 'raw-latin1-key'
+  # a raw 0xE9 in the PATH
+  - name: 'custom:raw-latin1-path'
+    method: GET
+    path: '/waf-fp/encoding'
+    raw_path: '/waf-fp/encoding/caf\xE9'
+    expected_status: 200
+    headers:
+      X-WAF-FP-Case: 'raw-latin1-path'
+  # raw double quotes in the query, as a browser-less client sends them
+  # (a normal `path` would be sent as {%22bar%22:42})
+  - name: 'custom:raw-quotes-in-json-query'
+    method: GET
+    path: '/waf-fp/json-raw'
+    raw_path: '/waf-fp/json-raw?parameter={"bar":42}'
+    expected_status: 200
+    headers:
+      X-WAF-FP-Case: 'raw-quotes-in-json-query'
+  # raw quotes around keyword values
+  - name: 'custom:raw-quotes-in-select-alert'
+    method: GET
+    path: '/waf-fp/json-raw'
+    raw_path: '/waf-fp/json-raw?parameter={"type1":"select","type2":"alert()"}'
+    expected_status: 200
+    headers:
+      X-WAF-FP-Case: 'raw-quotes-in-select-alert'

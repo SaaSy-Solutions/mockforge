@@ -43,6 +43,18 @@ pub struct ConformanceCheck {
     pub body: Option<CheckBody>,
     /// How to validate the response
     pub validation: CheckValidation,
+    /// Set for custom checks that need exact wire bytes (#1767): sent
+    /// through [`super::raw_http`] instead of reqwest.
+    pub wire: Option<WireSpec>,
+}
+
+/// Wire-exact request options for a custom check (#1767).
+#[derive(Debug, Clone, Default)]
+pub struct WireSpec {
+    /// Request target (path and query) bytes as they go on the request
+    /// line, with the base URL's path prefix already applied. `None`: use
+    /// the normalized target a URL parser would produce.
+    pub raw_target: Option<Vec<u8>>,
 }
 
 /// Request body variants
@@ -57,6 +69,12 @@ pub enum CheckBody {
         content: String,
         content_type: String,
     },
+    /// #1766 - a custom check's inline `body`, sent byte for byte. The
+    /// `Content-Type` is whatever the check's headers say; this variant
+    /// adds none and never re-serializes.
+    Verbatim(String),
+    /// #1767 - the exact bytes of a `body_file`.
+    Bytes(Vec<u8>),
     /// Round 38 (#79) — multipart/form-data with file attachments.
     /// Bytes are read from disk at request time so a YAML can name a
     /// 50 MiB `.docx` without inflating the config. Use one entry per
@@ -219,6 +237,8 @@ struct CapturedExchange {
 pub struct NativeConformanceExecutor {
     config: ConformanceConfig,
     client: Client,
+    /// SSRF policy applied to the raw wire client too (#1767).
+    ssrf_guard: Option<crate::ssrf::Policy>,
     checks: Vec<ConformanceCheck>,
     /// Round 38 (#79) — per-check chain metadata. Keyed by the index
     /// in `checks`. Entries are only present for custom checks that
@@ -288,6 +308,7 @@ impl NativeConformanceExecutor {
         Ok(Self {
             config,
             client,
+            ssrf_guard: guard,
             checks: Vec::new(),
             chain_meta: HashMap::new(),
             chain_iterations: 1,
@@ -317,6 +338,7 @@ impl NativeConformanceExecutor {
             self.add_ref_get("param:query:integer", "/conformance/params/query?count=10");
             self.add_ref_get("param:query:array", "/conformance/params/query?tags=a&tags=b");
             self.checks.push(ConformanceCheck {
+                wire: None,
                 name: "param:header".to_string(),
                 method: Method::GET,
                 path: "/conformance/params/header".to_string(),
@@ -329,6 +351,7 @@ impl NativeConformanceExecutor {
                 },
             });
             self.checks.push(ConformanceCheck {
+                wire: None,
                 name: "param:cookie".to_string(),
                 method: Method::GET,
                 path: "/conformance/params/cookie".to_string(),
@@ -345,6 +368,7 @@ impl NativeConformanceExecutor {
         // --- Request Bodies ---
         if self.config.should_include_category("Request Bodies") {
             self.checks.push(ConformanceCheck {
+                wire: None,
                 name: "body:json".to_string(),
                 method: Method::POST,
                 path: "/conformance/body/json".to_string(),
@@ -359,6 +383,7 @@ impl NativeConformanceExecutor {
                 },
             });
             self.checks.push(ConformanceCheck {
+                wire: None,
                 name: "body:form-urlencoded".to_string(),
                 method: Method::POST,
                 path: "/conformance/body/form".to_string(),
@@ -373,6 +398,7 @@ impl NativeConformanceExecutor {
                 },
             });
             self.checks.push(ConformanceCheck {
+                wire: None,
                 name: "body:multipart".to_string(),
                 method: Method::POST,
                 path: "/conformance/body/multipart".to_string(),
@@ -400,6 +426,7 @@ impl NativeConformanceExecutor {
             ];
             for (type_name, body_str, check_name) in types {
                 self.checks.push(ConformanceCheck {
+                    wire: None,
                     name: check_name.to_string(),
                     method: Method::POST,
                     path: format!("/conformance/schema/{}", type_name),
@@ -427,6 +454,7 @@ impl NativeConformanceExecutor {
             ];
             for (kind, body_str, check_name) in compositions {
                 self.checks.push(ConformanceCheck {
+                    wire: None,
                     name: check_name.to_string(),
                     method: Method::POST,
                     path: format!("/conformance/composition/{}", kind),
@@ -458,6 +486,7 @@ impl NativeConformanceExecutor {
             ];
             for (fmt, body_str, check_name) in formats {
                 self.checks.push(ConformanceCheck {
+                    wire: None,
                     name: check_name.to_string(),
                     method: Method::POST,
                     path: format!("/conformance/formats/{}", fmt),
@@ -487,6 +516,7 @@ impl NativeConformanceExecutor {
             ];
             for (kind, body_str, check_name) in constraints {
                 self.checks.push(ConformanceCheck {
+                    wire: None,
                     name: check_name.to_string(),
                     method: Method::POST,
                     path: format!("/conformance/constraints/{}", kind),
@@ -516,6 +546,7 @@ impl NativeConformanceExecutor {
             ] {
                 let code: u16 = code_str.parse().unwrap();
                 self.checks.push(ConformanceCheck {
+                    wire: None,
                     name: check_name.to_string(),
                     method: Method::GET,
                     path: format!("/conformance/responses/{}", code_str),
@@ -535,6 +566,7 @@ impl NativeConformanceExecutor {
                 (Method::PATCH, "method:PATCH"),
             ] {
                 self.checks.push(ConformanceCheck {
+                    wire: None,
                     name: check_name.to_string(),
                     method,
                     path: "/conformance/methods".to_string(),
@@ -555,6 +587,7 @@ impl NativeConformanceExecutor {
                 (Method::OPTIONS, "method:OPTIONS"),
             ] {
                 self.checks.push(ConformanceCheck {
+                    wire: None,
                     name: check_name.to_string(),
                     method,
                     path: "/conformance/methods".to_string(),
@@ -571,6 +604,7 @@ impl NativeConformanceExecutor {
         // --- Content Types ---
         if self.config.should_include_category("Content Types") {
             self.checks.push(ConformanceCheck {
+                wire: None,
                 name: "content:negotiation".to_string(),
                 method: Method::GET,
                 path: "/conformance/content-types".to_string(),
@@ -588,6 +622,7 @@ impl NativeConformanceExecutor {
         if self.config.should_include_category("Security") {
             // Bearer
             self.checks.push(ConformanceCheck {
+                wire: None,
                 name: "security:bearer".to_string(),
                 method: Method::GET,
                 path: "/conformance/security/bearer".to_string(),
@@ -605,6 +640,7 @@ impl NativeConformanceExecutor {
             // API Key
             let api_key = self.config.api_key.as_deref().unwrap_or("test-api-key-123");
             self.checks.push(ConformanceCheck {
+                wire: None,
                 name: "security:apikey".to_string(),
                 method: Method::GET,
                 path: "/conformance/security/apikey".to_string(),
@@ -621,6 +657,7 @@ impl NativeConformanceExecutor {
             use base64::Engine;
             let encoded = base64::engine::general_purpose::STANDARD.encode(basic_creds.as_bytes());
             self.checks.push(ConformanceCheck {
+                wire: None,
                 name: "security:basic".to_string(),
                 method: Method::GET,
                 path: "/conformance/security/basic".to_string(),
@@ -721,7 +758,7 @@ impl NativeConformanceExecutor {
                     continue;
                 }
             }
-            self.add_custom_check(check);
+            self.add_custom_check(check)?;
             included += 1;
         }
 
@@ -888,6 +925,12 @@ impl NativeConformanceExecutor {
             Some(CheckBody::FormUrlencoded(fields)) => {
                 request = request.form(fields);
             }
+            Some(CheckBody::Verbatim(text)) => {
+                request = request.body(text.clone());
+            }
+            Some(CheckBody::Bytes(bytes)) => {
+                request = request.body(bytes.clone());
+            }
             Some(CheckBody::Raw {
                 content,
                 content_type,
@@ -938,6 +981,8 @@ impl NativeConformanceExecutor {
                 f.iter().map(|(k, v)| format!("{}={}", k, v)).collect::<Vec<_>>().join("&")
             }
             Some(CheckBody::Raw { content, .. }) => content.clone(),
+            Some(CheckBody::Verbatim(text)) => text.clone(),
+            Some(CheckBody::Bytes(bytes)) => String::from_utf8_lossy(bytes).into_owned(),
             // Round 38 — for `--export-requests`, write a brief
             // multipart summary (`<N files: a.jpg (image/jpeg, 1234
             // bytes), b.json (application/json, 56 bytes)>`) instead
@@ -956,73 +1001,84 @@ impl NativeConformanceExecutor {
             None => String::new(),
         };
 
-        let response = match request.send().await {
-            Ok(resp) => resp,
-            Err(e) => {
-                // Round 46 (#79) — Srikanth on 0.3.190 Q3: "Is there a
-                // way or logs in mockforge client to understand
-                // timestamp range of traffic drops and client reason
-                // for traffic drop (network reachability, duplicate
-                // ip, choking, congestion etc)". Classify the
-                // reqwest::Error into a coarse `kind` (connect /
-                // timeout / tls / decode / body / other) and push it
-                // to the run's network-events sink so the user can
-                // grep `conformance-network-events.json` for what
-                // went wrong on the wire and when.
-                let kind = if e.is_connect() {
-                    "connect"
-                } else if e.is_timeout() {
-                    "timeout"
-                } else if e.is_request() {
-                    "request"
-                } else if e.is_body() {
-                    "body"
-                } else if e.is_decode() {
-                    "decode"
-                } else if format!("{}", e).to_ascii_lowercase().contains("tls") {
-                    "tls"
-                } else {
-                    "other"
-                };
-                self.record_network_event(NetworkEvent {
-                    timestamp: chrono::Utc::now(),
+        // Records the wire-level failure and builds the failed result. Shared
+        // by the reqwest path and the raw-wire path (#1767).
+        let network_failure = |kind: &str, message: String| -> CheckResult {
+            self.record_network_event(NetworkEvent {
+                timestamp: chrono::Utc::now(),
+                check: check.name.clone(),
+                method: check.method.to_string(),
+                url: url.clone(),
+                kind: kind.to_string(),
+                message: message.clone(),
+            });
+            CheckResult {
+                name: check.name.clone(),
+                passed: false,
+                failure_detail: Some(FailureDetail {
                     check: check.name.clone(),
-                    method: check.method.to_string(),
-                    url: url.clone(),
-                    kind: kind.to_string(),
-                    message: format!("{}", e),
-                });
-                return CheckResult {
-                    name: check.name.clone(),
-                    passed: false,
-                    failure_detail: Some(FailureDetail {
-                        check: check.name.clone(),
-                        request: FailureRequest {
-                            method: check.method.to_string(),
-                            url: url.clone(),
-                            headers: HashMap::new(),
-                            body: String::new(),
-                        },
-                        response: FailureResponse {
-                            status: 0,
-                            headers: HashMap::new(),
-                            body: format!("Request failed ({}): {}", kind, e),
-                        },
-                        expected: format!("{:?}", check.validation),
-                        schema_violations: Vec::new(),
-                    }),
-                    captured: None,
-                };
+                    request: FailureRequest {
+                        method: check.method.to_string(),
+                        url: url.clone(),
+                        headers: HashMap::new(),
+                        body: String::new(),
+                    },
+                    response: FailureResponse {
+                        status: 0,
+                        headers: HashMap::new(),
+                        body: format!("Request failed ({}): {}", kind, message),
+                    },
+                    expected: format!("{:?}", check.validation),
+                    schema_violations: Vec::new(),
+                }),
+                captured: None,
             }
         };
 
-        let status = response.status().as_u16();
-        let resp_headers: HashMap<String, String> = response
-            .headers()
-            .iter()
-            .map(|(k, v)| (k.to_string(), v.to_str().unwrap_or("").to_string()))
-            .collect();
-        let resp_body = response.text().await.unwrap_or_default();
+        let (status, resp_headers, resp_body): (u16, HashMap<String, String>, String) =
+            if let Some(wire) = &check.wire {
+                match self.send_wire(check, wire, &base_url).await {
+                    Ok(r) => {
+                        let headers = r.headers.iter().cloned().collect();
+                        (r.status, headers, String::from_utf8_lossy(&r.body).into_owned())
+                    }
+                    Err(e) => return network_failure(e.kind, e.message),
+                }
+            } else {
+                let response = match request.send().await {
+                    Ok(resp) => resp,
+                    Err(e) => {
+                        // Round 46 (#79) — classify the reqwest::Error into a
+                        // coarse `kind` so the user can grep
+                        // `conformance-network-events.json` for what went wrong
+                        // on the wire and when.
+                        let kind = if e.is_connect() {
+                            "connect"
+                        } else if e.is_timeout() {
+                            "timeout"
+                        } else if e.is_request() {
+                            "request"
+                        } else if e.is_body() {
+                            "body"
+                        } else if e.is_decode() {
+                            "decode"
+                        } else if format!("{}", e).to_ascii_lowercase().contains("tls") {
+                            "tls"
+                        } else {
+                            "other"
+                        };
+                        return network_failure(kind, format!("{}", e));
+                    }
+                };
+                let status = response.status().as_u16();
+                let resp_headers: HashMap<String, String> = response
+                    .headers()
+                    .iter()
+                    .map(|(k, v)| (k.to_string(), v.to_str().unwrap_or("").to_string()))
+                    .collect();
+                let resp_body = response.text().await.unwrap_or_default();
+                (status, resp_headers, resp_body)
+            };
 
         let (passed, schema_violations) =
             self.validate_response(&check.validation, status, &resp_headers, &resp_body);
@@ -1086,6 +1142,10 @@ impl NativeConformanceExecutor {
                             .collect::<Vec<_>>()
                             .join("&"),
                         Some(CheckBody::Raw { content, .. }) => content.clone(),
+                        Some(CheckBody::Verbatim(text)) => text.clone(),
+                        Some(CheckBody::Bytes(bytes)) => {
+                            String::from_utf8_lossy(bytes).into_owned()
+                        }
                         // Round 38 — same brief summary used by the
                         // export path; keeps failure detail readable
                         // without dumping multi-MB upload bytes.
@@ -1117,6 +1177,65 @@ impl NativeConformanceExecutor {
             failure_detail,
             captured,
         }
+    }
+
+    /// Send a custom check through the raw HTTP/1.1 client (#1767): the
+    /// request line, header order, header repeats and body go out exactly as
+    /// written.
+    async fn send_wire(
+        &self,
+        check: &ConformanceCheck,
+        wire: &WireSpec,
+        base_url: &str,
+    ) -> std::result::Result<super::raw_http::RawResponse, super::raw_http::RawError> {
+        use super::raw_http::{send, RawError, RawOptions, RawRequest};
+        let base = url::Url::parse(base_url)
+            .map_err(|e| RawError::new("request", format!("invalid target URL: {e}")))?;
+        let target: Vec<u8> = match &wire.raw_target {
+            Some(t) => {
+                let mut v = base.path().trim_end_matches('/').as_bytes().to_vec();
+                v.extend_from_slice(t);
+                v
+            }
+            None => {
+                let full = format!("{}{}", base_url.trim_end_matches('/'), check.path);
+                let u = url::Url::parse(&full)
+                    .map_err(|e| RawError::new("request", format!("invalid URL: {e}")))?;
+                let mut v = u.path().as_bytes().to_vec();
+                if let Some(q) = u.query() {
+                    v.push(b'?');
+                    v.extend_from_slice(q.as_bytes());
+                }
+                v
+            }
+        };
+        let body: Vec<u8> = match &check.body {
+            None => Vec::new(),
+            Some(CheckBody::Verbatim(t)) => t.as_bytes().to_vec(),
+            Some(CheckBody::Bytes(b)) => b.clone(),
+            Some(CheckBody::Raw { content, .. }) => content.as_bytes().to_vec(),
+            Some(_) => {
+                return Err(RawError::new(
+                    "request",
+                    "this body type cannot be sent in wire-exact mode",
+                ))
+            }
+        };
+        let req = RawRequest {
+            method: check.method.as_str(),
+            target: &target,
+            headers: &check.headers,
+            body: &body,
+        };
+        send(
+            &base,
+            &req,
+            RawOptions {
+                skip_tls_verify: self.config.skip_tls_verify,
+                guard: self.ssrf_guard,
+            },
+        )
+        .await
     }
 
     /// Round 38 (#79) — execute a custom check with chain semantics:
@@ -1484,6 +1603,7 @@ impl NativeConformanceExecutor {
         let validation = self.determine_validation(feature, op);
 
         ConformanceCheck {
+            wire: None,
             name: check_name.to_string(),
             method,
             path: url_path,
@@ -1537,6 +1657,7 @@ impl NativeConformanceExecutor {
     /// Add a simple GET reference check with default status range validation
     fn add_ref_get(&mut self, name: &str, path: &str) {
         self.checks.push(ConformanceCheck {
+            wire: None,
             name: name.to_string(),
             method: Method::GET,
             path: path.to_string(),
@@ -1663,7 +1784,8 @@ impl NativeConformanceExecutor {
     }
 
     /// Add a custom check from YAML config
-    fn add_custom_check(&mut self, check: &CustomCheck) {
+    fn add_custom_check(&mut self, check: &CustomCheck) -> Result<()> {
+        check.validate()?;
         let method = match check.method.to_uppercase().as_str() {
             "GET" => Method::GET,
             "POST" => Method::POST,
@@ -1676,19 +1798,25 @@ impl NativeConformanceExecutor {
         };
 
         // Build headers
-        let mut headers: Vec<(String, String)> =
-            check.headers.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+        let mut headers: Vec<(String, String)> = check.headers.pairs();
         // Add global custom headers (check-specific take priority)
         for (k, v) in &self.config.custom_headers {
-            if !check.headers.contains_key(k) {
+            if !check.headers.contains_name(k) {
                 headers.push((k.clone(), v.clone()));
             }
         }
-        // Add Content-Type for JSON body if not present
-        if check.body.is_some()
+        // Default Content-Type when a body is set and the check names none:
+        // JSON for an inline body, octet-stream for a body_file.
+        let has_body_file = check.body_file.is_some() && check.body.is_none();
+        if (check.body.is_some() || has_body_file)
             && !headers.iter().any(|(k, _)| k.eq_ignore_ascii_case("content-type"))
         {
-            headers.push(("Content-Type".to_string(), "application/json".to_string()));
+            let default_ct = if has_body_file {
+                "application/octet-stream"
+            } else {
+                "application/json"
+            };
+            headers.push(("Content-Type".to_string(), default_ct.to_string()));
         }
 
         // Body. Round 38 (#79) — `body` wins over `upload` /
@@ -1709,9 +1837,28 @@ impl NativeConformanceExecutor {
                     check.name
                 );
             }
-            check.body.as_ref().and_then(|b| {
-                serde_json::from_str::<serde_json::Value>(b).ok().map(CheckBody::Json)
-            })
+            // #1766: every inline body goes out as written, with the check's
+            // Content-Type. It used to be parsed as JSON and re-serialized
+            // (keys sorted, whitespace dropped), and any other body was
+            // silently discarded.
+            check.body.clone().map(CheckBody::Verbatim)
+        } else if let Some(file) = &check.body_file {
+            // #1767: eager read so a bad path fails the load, not the run.
+            let resolved = check.body_file_resolved.as_ref().ok_or_else(|| {
+                BenchError::Other(format!(
+                    "custom check '{}': `body_file` ('{}') is only supported in a custom-checks file, not an inline config",
+                    check.name, file
+                ))
+            })?;
+            let bytes = std::fs::read(resolved).map_err(|e| {
+                BenchError::Other(format!(
+                    "custom check '{}': cannot read body_file '{}': {}",
+                    check.name,
+                    resolved.display(),
+                    e
+                ))
+            })?;
+            Some(CheckBody::Bytes(bytes))
         } else if !upload_specs.is_empty() {
             let mut parts = Vec::with_capacity(upload_specs.len());
             for spec in upload_specs {
@@ -1775,11 +1922,31 @@ impl NativeConformanceExecutor {
             );
         }
 
+        // #1767: ordered/repeated headers and raw request-target bytes need
+        // the raw client. Multipart (reqwest builds the boundary) cannot go
+        // through it, so the combination is refused up front.
+        let needs_wire = check.headers.is_list() || check.raw_path.is_some();
+        if needs_wire && matches!(body, Some(CheckBody::Multipart { .. })) {
+            return Err(BenchError::Other(format!(
+                "custom check '{}': `upload`/`uploads` cannot be combined with a header list or `raw_path`; send the multipart bytes with `body_file` and a `Content-Type: multipart/form-data; boundary=...` header instead",
+                check.name
+            )));
+        }
+        let wire = needs_wire.then(|| WireSpec {
+            raw_target: check.raw_path_bytes(),
+        });
+        let path = if check.path.is_empty() {
+            check.raw_path.clone().unwrap_or_default()
+        } else {
+            check.path.clone()
+        };
+
         // Primary status check
         self.checks.push(ConformanceCheck {
+            wire,
             name: check.name.clone(),
             method,
-            path: check.path.clone(),
+            path,
             headers,
             body,
             validation: CheckValidation::Custom {
@@ -1788,6 +1955,7 @@ impl NativeConformanceExecutor {
                 expected_body_fields,
             },
         });
+        Ok(())
     }
 }
 
@@ -1812,6 +1980,9 @@ fn apply_chain_context(check: &ConformanceCheck, ctx: &ChainContext) -> Conforma
             content: ctx.substitute(content),
             content_type: content_type.clone(),
         },
+        CheckBody::Verbatim(text) => CheckBody::Verbatim(ctx.substitute(text)),
+        // Bytes from `body_file` are not template-targets.
+        CheckBody::Bytes(bytes) => CheckBody::Bytes(bytes.clone()),
         // Multipart bytes are not text and are not template-targets;
         // pass-through unchanged so binary uploads are byte-identical
         // across iterations.
@@ -1826,6 +1997,7 @@ fn apply_chain_context(check: &ConformanceCheck, ctx: &ChainContext) -> Conforma
         headers,
         body,
         validation: check.validation.clone(),
+        wire: check.wire.clone(),
     }
 }
 
@@ -2045,6 +2217,7 @@ mod tests {
         ctx.vars.insert("user".to_string(), "alice".to_string());
         ctx.cookies.insert("sid".to_string(), "deadbeef".to_string());
         let check = ConformanceCheck {
+            wire: None,
             name: "custom:t".into(),
             method: Method::POST,
             path: "/users/${var:user}".into(),
@@ -2390,14 +2563,10 @@ custom_checks:
             body: None,
             expected_headers: HashMap::new(),
             expected_body_fields: vec![],
-            headers: HashMap::new(),
-            upload: None,
-            uploads: vec![],
-            extract: crate::conformance::custom::ExtractRules::default(),
-            repeat: crate::conformance::custom::Repeat::default(),
+            ..Default::default()
         };
 
-        executor.add_custom_check(&custom);
+        executor.add_custom_check(&custom).unwrap();
         assert_eq!(executor.check_count(), 1);
         assert_eq!(executor.checks[0].name, "custom:test-get");
     }

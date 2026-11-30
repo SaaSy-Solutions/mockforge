@@ -6,7 +6,7 @@
 
 use crate::error::{BenchError, Result};
 use serde::Deserialize;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// Top-level YAML configuration for custom conformance checks
 #[derive(Debug, Deserialize)]
@@ -28,28 +28,53 @@ fn default_iterations() -> u32 {
 }
 
 /// A single custom conformance check
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Default, Deserialize)]
 pub struct CustomCheck {
     /// Check name (should start with "custom:" for report aggregation)
     pub name: String,
-    /// Request path (e.g., "/api/users")
+    /// Request path (e.g., "/api/users"). May be omitted when `raw_path`
+    /// is set; it is then taken from `raw_path` for reporting.
+    #[serde(default)]
     pub path: String,
+    /// #1767 - the request target (path and query) with raw bytes. A
+    /// backslash escape `\xHH` is one byte (so `\xE9` is the single byte
+    /// 0xE9, not the UTF-8 encoding of U+00E9) and `\\` is a backslash;
+    /// everything else is sent as written, with no percent-encoding or
+    /// normalization. Use single-quoted YAML so the backslashes survive.
+    /// The native executor sends it byte for byte. `--use-k6` cannot send
+    /// bytes outside printable ASCII and fails at load time for them.
+    #[serde(default)]
+    pub raw_path: Option<String>,
     /// HTTP method (GET, POST, PUT, DELETE, etc.)
     pub method: String,
     /// Expected HTTP status code
     pub expected_status: u16,
-    /// Optional request body (JSON string)
+    /// Optional request body. Sent as written (no re-serialization), with
+    /// the check's `Content-Type` (`application/json` when none is set).
     #[serde(default)]
     pub body: Option<String>,
+    /// #1767 - send the exact bytes of this file as the body. A relative
+    /// path is resolved against the directory of the YAML file. Mutually
+    /// exclusive with `body`. Defaults the `Content-Type` to
+    /// `application/octet-stream` when the check sets none.
+    #[serde(default)]
+    pub body_file: Option<String>,
+    /// `body_file` after resolution against the YAML file's directory.
+    /// Filled by [`CustomConformanceConfig::from_file`]; `None` for a
+    /// config that did not come from a file.
+    #[serde(skip)]
+    pub body_file_resolved: Option<PathBuf>,
     /// Optional expected response headers (name -> regex pattern)
     #[serde(default)]
     pub expected_headers: std::collections::HashMap<String, String>,
     /// Optional expected body fields with type validation
     #[serde(default)]
     pub expected_body_fields: Vec<ExpectedBodyField>,
-    /// Optional request headers
+    /// Optional request headers: a `name: value` map, or (#1767) an
+    /// ordered list of `[name, value]` pairs that is sent in order with
+    /// repeated names preserved.
     #[serde(default)]
-    pub headers: std::collections::HashMap<String, String>,
+    pub headers: HeaderSpec,
 
     /// Round 38 (#79) — file upload support. When set, the request
     /// is sent as `multipart/form-data` with one part per file. Each
@@ -75,6 +100,164 @@ pub struct CustomCheck {
     /// `mode: sequential` runs them one after another (Sequence 2).
     #[serde(default)]
     pub repeat: Repeat,
+}
+
+/// Request headers of a custom check (#1767).
+///
+/// Either the original `name: value` map, or an ordered list of
+/// `[name, value]` pairs. The list form is sent in the order written with
+/// repeated names preserved and names kept in the case written.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(untagged)]
+pub enum HeaderSpec {
+    /// `name: value` map. Sent in name-sorted order.
+    Map(std::collections::HashMap<String, String>),
+    /// Ordered `[name, value]` pairs.
+    List(Vec<(String, String)>),
+}
+
+impl Default for HeaderSpec {
+    fn default() -> Self {
+        HeaderSpec::Map(std::collections::HashMap::new())
+    }
+}
+
+impl HeaderSpec {
+    /// True when no header is set.
+    pub fn is_empty(&self) -> bool {
+        match self {
+            HeaderSpec::Map(m) => m.is_empty(),
+            HeaderSpec::List(l) => l.is_empty(),
+        }
+    }
+
+    /// True for the ordered-list form.
+    pub fn is_list(&self) -> bool {
+        matches!(self, HeaderSpec::List(_))
+    }
+
+    /// The headers in send order. A map has no order of its own, so it is
+    /// sorted by name to make the output deterministic.
+    pub fn pairs(&self) -> Vec<(String, String)> {
+        match self {
+            HeaderSpec::Map(m) => {
+                let mut v: Vec<(String, String)> =
+                    m.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+                v.sort();
+                v
+            }
+            HeaderSpec::List(l) => l.clone(),
+        }
+    }
+
+    /// Case-insensitive name lookup.
+    pub fn contains_name(&self, name: &str) -> bool {
+        match self {
+            HeaderSpec::Map(m) => m.keys().any(|k| k.eq_ignore_ascii_case(name)),
+            HeaderSpec::List(l) => l.iter().any(|(k, _)| k.eq_ignore_ascii_case(name)),
+        }
+    }
+
+    /// Header values, for substitution scans.
+    pub fn values(&self) -> Vec<&String> {
+        match self {
+            HeaderSpec::Map(m) => m.values().collect(),
+            HeaderSpec::List(l) => l.iter().map(|(_, v)| v).collect(),
+        }
+    }
+
+    /// First name that appears more than once (case-insensitive), if any.
+    pub fn first_repeated_name(&self) -> Option<String> {
+        let pairs = self.pairs();
+        for (i, (a, _)) in pairs.iter().enumerate() {
+            if pairs[..i].iter().any(|(b, _)| b.eq_ignore_ascii_case(a)) {
+                return Some(a.clone());
+            }
+        }
+        None
+    }
+}
+
+/// Decode a `raw_path` into the bytes to put in the request line (#1767).
+///
+/// `\xHH` is one byte, `\\` is a backslash, anything else is its UTF-8
+/// bytes. Rejects bytes that would end the request target early (space,
+/// control characters), because the result would not be a request line.
+pub fn decode_raw_path(raw: &str) -> std::result::Result<Vec<u8>, String> {
+    let bytes = raw.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'\\' {
+            match bytes.get(i + 1) {
+                Some(b'\\') => {
+                    out.push(b'\\');
+                    i += 2;
+                }
+                Some(b'x') | Some(b'X') => {
+                    let hex = raw.get(i + 2..i + 4).unwrap_or("");
+                    match u8::from_str_radix(hex, 16) {
+                        Ok(b) if hex.len() == 2 => {
+                            out.push(b);
+                            i += 4;
+                        }
+                        _ => {
+                            return Err(format!(
+                                "bad escape at offset {i}: `\\x` must be followed by two hex digits"
+                            ))
+                        }
+                    }
+                }
+                _ => {
+                    return Err(format!(
+                        "bad escape at offset {i}: only `\\xHH` and `\\\\` are supported"
+                    ))
+                }
+            }
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    if out.first() != Some(&b'/') {
+        return Err("must start with `/`".to_string());
+    }
+    if let Some(b) = out.iter().find(|b| **b <= 0x20 || **b == 0x7f) {
+        return Err(format!(
+            "contains byte 0x{b:02X} (space or control character), which would end the request target"
+        ));
+    }
+    Ok(out)
+}
+
+impl CustomCheck {
+    /// Checks that do not need the filesystem: field combinations and the
+    /// `raw_path` escape syntax. Run at load time, before any request.
+    pub fn validate(&self) -> Result<()> {
+        if self.body.is_some() && self.body_file.is_some() {
+            return Err(BenchError::Other(format!(
+                "custom check '{}': `body` and `body_file` are mutually exclusive",
+                self.name
+            )));
+        }
+        if self.path.is_empty() && self.raw_path.is_none() {
+            return Err(BenchError::Other(format!(
+                "custom check '{}': one of `path` or `raw_path` is required",
+                self.name
+            )));
+        }
+        if let Some(raw) = &self.raw_path {
+            decode_raw_path(raw).map_err(|e| {
+                BenchError::Other(format!("custom check '{}': invalid `raw_path`: {e}", self.name))
+            })?;
+        }
+        Ok(())
+    }
+
+    /// The decoded `raw_path` bytes, if the check has one.
+    pub fn raw_path_bytes(&self) -> Option<Vec<u8>> {
+        self.raw_path.as_deref().and_then(|r| decode_raw_path(r).ok())
+    }
 }
 
 /// Expected field in the response body with type checking
@@ -183,13 +366,96 @@ impl CustomConformanceConfig {
                 e
             ))
         })?;
-        serde_yaml::from_str(&content).map_err(|e| {
+        let mut config: Self = serde_yaml::from_str(&content).map_err(|e| {
             BenchError::Other(format!(
                 "Failed to parse custom conformance YAML '{}': {}",
                 path.display(),
                 e
             ))
-        })
+        })?;
+        let base_dir = path.parent().unwrap_or_else(|| Path::new("."));
+        for check in &mut config.custom_checks {
+            if check.path.is_empty() {
+                if let Some(raw) = &check.raw_path {
+                    check.path = raw.clone();
+                }
+            }
+        }
+        config.resolve_body_files(base_dir)?;
+        config.validate()?;
+        Ok(config)
+    }
+
+    /// Resolve every `body_file` against `base_dir` (the directory of the
+    /// YAML file) and fail now, not mid-run, when one is missing.
+    pub fn resolve_body_files(&mut self, base_dir: &Path) -> Result<()> {
+        for check in &mut self.custom_checks {
+            let Some(file) = &check.body_file else {
+                continue;
+            };
+            let joined = base_dir.join(file);
+            // Absolute so the k6 script's `open()` (which resolves against
+            // the script's own location) finds the same file.
+            let resolved = std::fs::canonicalize(&joined).map_err(|e| {
+                BenchError::Other(format!(
+                    "custom check '{}': body_file '{}' (resolved to '{}') cannot be read: {}",
+                    check.name,
+                    file,
+                    joined.display(),
+                    e
+                ))
+            })?;
+            if !resolved.is_file() {
+                return Err(BenchError::Other(format!(
+                    "custom check '{}': body_file '{}' is not a regular file",
+                    check.name, file
+                )));
+            }
+            check.body_file_resolved = Some(resolved);
+        }
+        Ok(())
+    }
+
+    /// Load-time validation that does not touch the network.
+    pub fn validate(&self) -> Result<()> {
+        for check in &self.custom_checks {
+            check.validate()?;
+        }
+        Ok(())
+    }
+
+    /// Fail loudly for checks the k6 executor cannot send faithfully, so a
+    /// `--use-k6` run never silently sends something other than what the
+    /// YAML says (#1767). The native executor has no such limits.
+    pub fn validate_for_k6(&self) -> Result<()> {
+        for check in &self.custom_checks {
+            check.validate()?;
+            if let Some(name) = check.headers.first_repeated_name() {
+                return Err(BenchError::Other(format!(
+                    "custom check '{}': header '{}' appears more than once, which the k6 \
+                     executor cannot send (k6 joins repeated values into one comma-separated \
+                     header). Run without --use-k6 to send repeated header lines.",
+                    check.name, name
+                )));
+            }
+            if let Some(bytes) = check.raw_path_bytes() {
+                if let Some(b) = bytes.iter().find(|b| !(0x21..=0x7e).contains(*b)) {
+                    return Err(BenchError::Other(format!(
+                        "custom check '{}': `raw_path` contains byte 0x{:02X}, which the k6 \
+                         executor cannot send (k6 URLs are UTF-8 strings). Percent-encode it \
+                         in `path`, or run without --use-k6.",
+                        check.name, b
+                    )));
+                }
+            }
+            if check.body_file.is_some() && check.body_file_resolved.is_none() {
+                return Err(BenchError::Other(format!(
+                    "custom check '{}': `body_file` is only supported in a custom-checks file",
+                    check.name
+                )));
+            }
+        }
+        Ok(())
     }
 
     /// Generate a k6 `group('Custom', ...)` block for all custom checks.
@@ -314,6 +580,9 @@ fn substitute_chain_tokens(text: &str) -> String {
             match c {
                 '\\' => out.push_str("\\\\"),
                 '`' => out.push_str("\\`"),
+                // A template literal normalizes a literal CR to LF; the
+                // escape keeps CRLF bodies byte-exact (#1767).
+                '\r' => out.push_str("\\r"),
                 other => out.push(other),
             }
         }
@@ -353,6 +622,7 @@ fn substitute_chain_tokens(text: &str) -> String {
         match c {
             '\\' => out.push_str("\\\\"),
             '`' => out.push_str("\\`"),
+            '\r' => out.push_str("\\r"),
             other => out.push(other),
         }
     }
@@ -488,7 +758,10 @@ fn write_k6_group_body(
     // with no shared state with the VU default jar).
     let uses_cookie_substitution = config.custom_checks.iter().any(|c| {
         !c.extract.cookies.is_empty()
-            || c.headers.values().any(|v| v.contains("${cookie:") || v.contains("${var:"))
+            || c.headers
+                .values()
+                .iter()
+                .any(|v| v.contains("${cookie:") || v.contains("${var:"))
     });
     if uses_cookie_substitution {
         init_code.push_str(
@@ -545,12 +818,9 @@ fn write_k6_group_body(
 
         // Build headers object (string concatenation under
         // substitution so captured ${var:...} values flow in).
-        let mut all_headers: Vec<(String, String)> = Vec::new();
-        for (k, v) in &check.headers {
-            all_headers.push((k.clone(), v.clone()));
-        }
+        let mut all_headers: Vec<(String, String)> = check.headers.pairs();
         for (k, v) in custom_headers {
-            if !check.headers.contains_key(k) {
+            if !check.headers.contains_name(k) {
                 all_headers.push((k.clone(), v.clone()));
             }
         }
@@ -558,11 +828,17 @@ fn write_k6_group_body(
         // doing a multipart upload (k6 sets the boundary header
         // itself for multipart forms).
         let is_upload = check.upload.is_some() || !check.uploads.is_empty();
-        if check.body.is_some()
+        let has_body_file = check.body_file_resolved.is_some() && check.body.is_none();
+        if (check.body.is_some() || has_body_file)
             && !is_upload
             && !all_headers.iter().any(|(k, _)| k.eq_ignore_ascii_case("content-type"))
         {
-            all_headers.push(("Content-Type".to_string(), "application/json".to_string()));
+            let default_ct = if has_body_file {
+                "application/octet-stream"
+            } else {
+                "application/json"
+            };
+            all_headers.push(("Content-Type".to_string(), default_ct.to_string()));
         }
 
         let headers_js = build_headers_object_js(&all_headers, needs_ctx);
@@ -578,8 +854,17 @@ fn write_k6_group_body(
         let method = check.method.to_uppercase();
         // Round 39 — substitute_chain_tokens already returns
         // template-literal-safe text; don't escape it again.
-        let url_substituted = substitute_chain_tokens(&check.path);
+        // #1767 - a literal space (or other character a URL cannot hold) in
+        // `path` is percent-encoded the way the native executor's URL parser
+        // does, so both executors send the same request target. `raw_path`
+        // is ASCII-checked by `validate_for_k6` and goes out unchanged.
+        let target = match check.raw_path_bytes() {
+            Some(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
+            None => encode_target_like_native(&check.path),
+        };
+        let url_substituted = substitute_chain_tokens(&target);
         let url = format!("${{{}}}{}", base_url, url_substituted);
+        let method_js = js_escape_sq(&method);
         let escaped_name = check.name.replace('\'', "\\'");
 
         // Round 39 — uploads (multipart/form-data). The bytes are
@@ -703,14 +988,26 @@ fn write_k6_group_body(
         // repeat.count + repeat.mode.
         let count = check.repeat.count.max(1);
         let is_parallel = count > 1 && matches!(check.repeat.mode, RepeatMode::Parallel);
-        let body_expr = match &check.body {
-            Some(b) => {
+        let body_expr = match (&check.body, &check.body_file_resolved) {
+            (Some(b), _) => {
                 let substituted = substitute_chain_tokens(b);
                 // Round 39 — already template-literal-safe.
                 format!("`{}`", substituted)
             }
-            None => "null".to_string(),
+            (None, Some(file)) => {
+                // #1767 - exact bytes from disk. `open(..., 'b')` must run at
+                // init scope and yields an ArrayBuffer k6 sends unchanged.
+                let var = format!("__body_{}", check_idx);
+                init_code.push_str(&format!(
+                    "const {} = open('{}', 'b');\n",
+                    var,
+                    js_escape_sq(&file.to_string_lossy()),
+                ));
+                var
+            }
+            (None, None) => "null".to_string(),
         };
+        let has_body = body_expr != "null";
 
         if let Some(form_name) = &form_var {
             // Multipart uploads ignore body (mutually exclusive in
@@ -724,8 +1021,8 @@ fn write_k6_group_body(
             // Parallel uploads: emit http.batch with multipart entries.
             if is_parallel {
                 group_body.push_str(&format!(
-                    "      let __batch_{} = []; for (let __r = 0; __r < {}; __r++) {{ __batch_{}.push({{ method: 'POST', url: `{}`, body: {}, params: {} }}); }}\n",
-                    check_idx, count, check_idx, url, form_name, params_js
+                    "      let __batch_{} = []; for (let __r = 0; __r < {}; __r++) {{ __batch_{}.push({{ method: '{}', url: `{}`, body: {}, params: {} }}); }}\n",
+                    check_idx, count, check_idx, method_js, url, form_name, params_js
                 ));
                 group_body.push_str(&format!(
                     "      let __responses_{} = http.batch(__batch_{});\n",
@@ -743,50 +1040,62 @@ fn write_k6_group_body(
                 group_body
                     .push_str(&format!("      for (let __r = 0; __r < {}; __r++) {{\n", count));
                 group_body.push_str(&format!(
-                    "        let res = http.post(`{}`, {}, {});\n",
-                    url, form_name, params_js
+                    "        let res = {};\n",
+                    upload_call(&method, &url, form_name, &params_js)
                 ));
                 emit_check_assertions(group_body, &escaped_name, check, export_requests);
                 group_body.push_str("      }\n");
             } else {
                 group_body.push_str(&format!(
-                    "      let res = http.post(`{}`, {}, {});\n",
-                    url, form_name, params_js
+                    "      let res = {};\n",
+                    upload_call(&method, &url, form_name, &params_js)
                 ));
                 emit_check_assertions(group_body, &escaped_name, check, export_requests);
             }
         } else {
             // Non-multipart path: respect HTTP method.
-            let k6_method = match method.as_str() {
-                "DELETE" => "del".to_string(),
-                other => other.to_lowercase(),
-            };
-            let body_method = !matches!(method.as_str(), "GET" | "HEAD" | "OPTIONS" | "DELETE");
-            // Round 41 — always pass `params_js` (which carries the
-            // jar) when chain-context substitution is in play, even
-            // on requests that have no headers of their own. This is
-            // how the GET in the user's chain gets `jar: empty` so
-            // k6 doesn't accumulate Set-Cookie into the VU jar.
-            let request_call = if body_method {
-                format!("http.{}(`{}`, {}, {})", k6_method, url, body_expr, params_js)
-            } else if all_headers.is_empty() && !uses_cookie_substitution {
-                format!("http.{}(`{}`)", k6_method, url)
-            } else {
-                format!("http.{}(`{}`, {})", k6_method, url, params_js)
+            // k6 helper signatures: get/head take (url, params); post/put/
+            // patch take (url, body, params); del/options take (url, body,
+            // params) too, so headers passed as the 2nd argument land in the
+            // body slot (#1766). Anything with a body on a method k6 has no
+            // body-taking helper for (GET, HEAD, ...) goes through
+            // `http.request(method, url, body, params)`.
+            let has_params = !all_headers.is_empty() || uses_cookie_substitution;
+            let request_call = match (method.as_str(), has_body) {
+                ("POST" | "PUT" | "PATCH", _) => {
+                    format!(
+                        "http.{}(`{}`, {}, {})",
+                        method.to_lowercase(),
+                        url,
+                        body_expr,
+                        params_js
+                    )
+                }
+                ("GET" | "HEAD", false) => {
+                    let m = method.to_lowercase();
+                    if has_params {
+                        format!("http.{}(`{}`, {})", m, url, params_js)
+                    } else {
+                        format!("http.{}(`{}`)", m, url)
+                    }
+                }
+                ("DELETE" | "OPTIONS", false) => {
+                    let m = if method == "DELETE" { "del" } else { "options" };
+                    if has_params {
+                        format!("http.{}(`{}`, null, {})", m, url, params_js)
+                    } else {
+                        format!("http.{}(`{}`)", m, url)
+                    }
+                }
+                _ => format!(
+                    "http.request('{}', `{}`, {}, {})",
+                    method_js, url, body_expr, params_js
+                ),
             };
 
             if is_parallel {
-                let entry_method = match method.as_str() {
-                    "DELETE" => "DELETE",
-                    "GET" => "GET",
-                    "HEAD" => "HEAD",
-                    "OPTIONS" => "OPTIONS",
-                    "PUT" => "PUT",
-                    "PATCH" => "PATCH",
-                    "POST" => "POST",
-                    _ => "POST",
-                };
-                let body_field = if body_method {
+                let entry_method = method_js.as_str();
+                let body_field = if has_body {
                     format!("body: {}, ", body_expr)
                 } else {
                     String::new()
@@ -935,6 +1244,43 @@ fn emit_chain_extract(group_body: &mut String, rules: &ExtractRules) {
     let _ = group_body;
 }
 
+/// Method-aware call for a multipart upload on the k6 path: `http.post`
+/// for POST (unchanged), `http.request` for every other method (#1766).
+fn upload_call(method: &str, url: &str, form_name: &str, params_js: &str) -> String {
+    if method == "POST" {
+        format!("http.post(`{}`, {}, {})", url, form_name, params_js)
+    } else {
+        format!(
+            "http.request('{}', `{}`, {}, {})",
+            js_escape_sq(method),
+            url,
+            form_name,
+            params_js
+        )
+    }
+}
+
+/// Percent-encode the characters the native executor's URL parser encodes
+/// in a request target (space, `"`, `<`, `>`, controls, non-ASCII), and
+/// nothing else, so the k6 path sends the same target as the native one
+/// (#1767). Existing `%XX` sequences and `${...}` chain tokens are kept.
+fn encode_target_like_native(path: &str) -> String {
+    let mut out = String::with_capacity(path.len());
+    for ch in path.chars() {
+        match ch {
+            ' ' | '"' | '<' | '>' => out.push_str(&format!("%{:02X}", ch as u32)),
+            c if c.is_ascii() && !c.is_ascii_control() => out.push(c),
+            c => {
+                let mut buf = [0u8; 4];
+                for b in c.encode_utf8(&mut buf).as_bytes() {
+                    out.push_str(&format!("%{b:02X}"));
+                }
+            }
+        }
+    }
+    out
+}
+
 /// Generate a JavaScript expression to access a field in a parsed JSON body.
 ///
 /// Supports three path formats:
@@ -1001,11 +1347,12 @@ custom_checks:
                 body: None,
                 expected_headers: std::collections::HashMap::new(),
                 expected_body_fields: vec![],
-                headers: std::collections::HashMap::new(),
+                headers: HeaderSpec::default(),
                 upload: None,
                 uploads: vec![],
                 extract: ExtractRules::default(),
                 repeat: Repeat::default(),
+                ..Default::default()
             }],
             chain_iterations: 1,
         };
@@ -1030,11 +1377,12 @@ custom_checks:
                     name: "id".to_string(),
                     field_type: "integer".to_string(),
                 }],
-                headers: std::collections::HashMap::new(),
+                headers: HeaderSpec::default(),
                 upload: None,
                 uploads: vec![],
                 extract: ExtractRules::default(),
                 repeat: Repeat::default(),
+                ..Default::default()
             }],
             chain_iterations: 1,
         };
@@ -1060,11 +1408,12 @@ custom_checks:
                 body: None,
                 expected_headers,
                 expected_body_fields: vec![],
-                headers: std::collections::HashMap::new(),
+                headers: HeaderSpec::default(),
                 upload: None,
                 uploads: vec![],
                 extract: ExtractRules::default(),
                 repeat: Repeat::default(),
+                ..Default::default()
             }],
             chain_iterations: 1,
         };
@@ -1085,11 +1434,12 @@ custom_checks:
                 body: None,
                 expected_headers: std::collections::HashMap::new(),
                 expected_body_fields: vec![],
-                headers: std::collections::HashMap::new(),
+                headers: HeaderSpec::default(),
                 upload: None,
                 uploads: vec![],
                 extract: ExtractRules::default(),
                 repeat: Repeat::default(),
+                ..Default::default()
             }],
             chain_iterations: 1,
         };
@@ -1117,11 +1467,12 @@ custom_checks:
                     name: "id".to_string(),
                     field_type: "integer".to_string(),
                 }],
-                headers: std::collections::HashMap::new(),
+                headers: HeaderSpec::default(),
                 upload: None,
                 uploads: vec![],
                 extract: ExtractRules::default(),
                 repeat: Repeat::default(),
+                ..Default::default()
             }],
             chain_iterations: 1,
         };
@@ -1163,11 +1514,12 @@ custom_checks:
                 body: None,
                 expected_headers: std::collections::HashMap::new(),
                 expected_body_fields: vec![],
-                headers: std::collections::HashMap::new(),
+                headers: HeaderSpec::default(),
                 upload: None,
                 uploads: vec![],
                 extract: ExtractRules::default(),
                 repeat: Repeat::default(),
+                ..Default::default()
             }],
             chain_iterations: 1,
         };
@@ -1220,11 +1572,12 @@ custom_checks:
                         field_type: "string".to_string(),
                     },
                 ],
-                headers: std::collections::HashMap::new(),
+                headers: HeaderSpec::default(),
                 upload: None,
                 uploads: vec![],
                 extract: ExtractRules::default(),
                 repeat: Repeat::default(),
+                ..Default::default()
             }],
             chain_iterations: 1,
         };
@@ -1234,5 +1587,151 @@ custom_checks:
         assert!(script.contains("JSON.parse(r.body)['count']"));
         // Nested array field should use [0] for array traversal
         assert!(script.contains("JSON.parse(r.body)['results'][0]['name']"));
+    }
+
+    // ---- #1766 / #1767 unit tests ----
+
+    fn parse(yaml: &str) -> CustomConformanceConfig {
+        serde_yaml::from_str(yaml).expect("yaml parses")
+    }
+
+    #[test]
+    fn headers_accept_a_map_and_an_ordered_list() {
+        let c = parse(
+            "custom_checks:\n  - {name: a, method: GET, path: /, expected_status: 200, headers: {B: '2', A: '1'}}\n  - {name: b, method: GET, path: /, expected_status: 200, headers: [[B, '2'], [A, '1'], [b, '3']]}\n",
+        );
+        let map = &c.custom_checks[0].headers;
+        assert!(!map.is_list());
+        // A map has no order of its own: sorted, so output is deterministic.
+        assert_eq!(map.pairs(), vec![("A".into(), "1".into()), ("B".into(), "2".into())]);
+        let list = &c.custom_checks[1].headers;
+        assert!(list.is_list());
+        assert_eq!(
+            list.pairs(),
+            vec![
+                ("B".into(), "2".into()),
+                ("A".into(), "1".into()),
+                ("b".into(), "3".into())
+            ]
+        );
+        assert_eq!(list.first_repeated_name().as_deref(), Some("b"));
+        assert_eq!(map.first_repeated_name(), None);
+    }
+
+    #[test]
+    fn decode_raw_path_handles_hex_escapes_and_rejects_bad_input() {
+        assert_eq!(decode_raw_path("/a\\xE9\\xc0\\xAFb").unwrap(), b"/a\xE9\xC0\xAFb".to_vec());
+        assert_eq!(decode_raw_path("/a\\\\b").unwrap(), b"/a\\b".to_vec());
+        assert_eq!(decode_raw_path("/caf\u{e9}").unwrap(), "/caf\u{e9}".as_bytes().to_vec());
+        assert!(decode_raw_path("/a\\xZZ").unwrap_err().contains("hex"));
+        assert!(decode_raw_path("/a\\x4").unwrap_err().contains("hex"));
+        assert!(decode_raw_path("/a\\q").unwrap_err().contains("only"));
+        assert!(decode_raw_path("a").unwrap_err().contains("start with"));
+        assert!(decode_raw_path("/a b").unwrap_err().contains("0x20"));
+        assert!(decode_raw_path("/a\\x0Ab").unwrap_err().contains("0x0A"));
+    }
+
+    #[test]
+    fn k6_script_sends_a_body_with_headers_on_every_method() {
+        for (m, helper) in [
+            ("DELETE", "http.request('DELETE', `${BASE_URL}/p`, `<a/>`, { headers:"),
+            ("OPTIONS", "http.request('OPTIONS', `${BASE_URL}/p`, `<a/>`, { headers:"),
+            ("HEAD", "http.request('HEAD', `${BASE_URL}/p`, `<a/>`, { headers:"),
+            ("GET", "http.request('GET', `${BASE_URL}/p`, `<a/>`, { headers:"),
+            ("PUT", "http.put(`${BASE_URL}/p`, `<a/>`, { headers:"),
+        ] {
+            let config = parse(&format!(
+                "custom_checks:\n  - {{name: 'custom:x', method: {m}, path: /p, expected_status: 200, headers: {{Content-Type: application/xml}}, body: '<a/>'}}\n"
+            ));
+            let script = config.generate_k6_group("BASE_URL", &[]);
+            assert!(script.contains(helper), "{m}: {script}");
+            assert!(script.contains("'Content-Type': 'application/xml'"), "{m}: {script}");
+        }
+    }
+
+    #[test]
+    fn k6_script_bodyless_delete_and_options_put_headers_in_the_params_slot() {
+        let config = parse(
+            "custom_checks:\n  - {name: 'custom:d', method: DELETE, path: /p, expected_status: 200, headers: {X-A: '1'}}\n  - {name: 'custom:o', method: OPTIONS, path: /p, expected_status: 200, headers: {X-A: '1'}}\n",
+        );
+        let script = config.generate_k6_group("BASE_URL", &[]);
+        assert!(script.contains("http.del(`${BASE_URL}/p`, null, { headers:"), "{script}");
+        assert!(script.contains("http.options(`${BASE_URL}/p`, null, { headers:"), "{script}");
+    }
+
+    #[test]
+    fn k6_script_upload_honours_the_method() {
+        let config = parse(
+            "custom_checks:\n  - name: 'custom:u'\n    method: PUT\n    path: /u\n    expected_status: 200\n    upload: {path: /nonexistent/f.bin}\n",
+        );
+        let script = config.generate_k6_group("BASE_URL", &[]);
+        assert!(script.contains("http.request('PUT', `${BASE_URL}/u`, __form_0,"), "{script}");
+        assert!(!script.contains("http.post("), "{script}");
+    }
+
+    #[test]
+    fn k6_script_encodes_a_literal_space_like_the_native_url_parser() {
+        let config = parse(
+            "custom_checks:\n  - name: 'custom:s'\n    method: GET\n    path: '/sp?p={\"a\":\"b\", \"c\":1}&x=${var:t}'\n    expected_status: 200\n",
+        );
+        let script = config.generate_k6_group("BASE_URL", &[]);
+        assert!(
+            script.contains("/sp?p={%22a%22:%22b%22,%20%22c%22:1}&x=${__ctx_var_t}"),
+            "{script}"
+        );
+        assert_eq!(encode_target_like_native("/caf\u{e9}?q=a b%20c"), "/caf%C3%A9?q=a%20b%20c");
+    }
+
+    #[test]
+    fn k6_script_keeps_cr_in_inline_bodies() {
+        // A literal CR inside a JS template literal is normalized to LF.
+        let config = parse(
+            "custom_checks:\n  - {name: 'custom:c', method: POST, path: /p, expected_status: 200, headers: {Content-Type: text/plain}, body: \"a\\r\\nb\"}\n",
+        );
+        let script = config.generate_k6_group("BASE_URL", &[]);
+        assert!(script.contains("`a\\r\nb`"), "{script}");
+        assert!(!script.contains('\r'), "no literal CR may reach the script");
+    }
+
+    #[test]
+    fn k6_script_emits_open_for_body_file_and_defaults_octet_stream() {
+        let dir = std::env::temp_dir().join(format!("mf-bodyfile-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("b.bin"), b"\xff\x00").unwrap();
+        std::fs::write(
+            dir.join("c.yaml"),
+            "custom_checks:\n  - {name: 'custom:f', method: DELETE, path: /f, expected_status: 200, body_file: b.bin}\n",
+        )
+        .unwrap();
+        let config = CustomConformanceConfig::from_file(&dir.join("c.yaml")).unwrap();
+        let emit = config.emit_k6_with_options("BASE_URL", &[], false);
+        let abs = std::fs::canonicalize(dir.join("b.bin")).unwrap();
+        assert!(
+            emit.init_code
+                .contains(&format!("const __body_0 = open('{}', 'b');", abs.display())),
+            "{}",
+            emit.init_code
+        );
+        assert!(emit.group_body.contains("http.request('DELETE', `${BASE_URL}/f`, __body_0,"));
+        assert!(emit.group_body.contains("'Content-Type': 'application/octet-stream'"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn validate_for_k6_rejects_repeats_and_raw_bytes_but_allows_ascii_raw_path() {
+        let rep = parse(
+            "custom_checks:\n  - {name: 'custom:r', method: GET, path: /, expected_status: 200, headers: [[A, '1'], [a, '2']]}\n",
+        );
+        assert!(rep.validate_for_k6().unwrap_err().to_string().contains("more than once"));
+        let raw = parse(
+            "custom_checks:\n  - {name: 'custom:r', method: GET, raw_path: '/a\\xE9', expected_status: 200}\n",
+        );
+        assert!(raw.validate_for_k6().unwrap_err().to_string().contains("0xE9"));
+        let ok = parse(
+            "custom_checks:\n  - {name: 'custom:r', method: GET, raw_path: '/a\\x41?q={\"a\":1}', expected_status: 200}\n",
+        );
+        ok.validate_for_k6().unwrap();
+        let script = ok.generate_k6_group("BASE_URL", &[]);
+        assert!(script.contains("${BASE_URL}/aA?q={\"a\":1}"), "{script}");
     }
 }

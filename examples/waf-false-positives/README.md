@@ -19,29 +19,31 @@ false positive.
 
 Run from this directory, because the upload checks use relative paths.
 
-**`*.native.yaml`: default executor**
+Both executors send every body as written, so any file runs with either one.
+The default (native) executor:
 
 ```bash
 mockforge bench --conformance --conformance-custom checks/01-json-embedded.native.yaml \
   --target https://your-waf.example.com --export-requests --output results/01
 ```
 
-**`*.k6.yaml`: k6 executor.** Raw XML, form, YAML and GraphQL bodies need
-`--use-k6` today, because the native executor drops a `body` that is not JSON
-([#1766](https://github.com/SaaSy-Solutions/mockforge/issues/1766)).
+The k6 executor, by adding `--use-k6`:
 
 ```bash
 mockforge bench --conformance --use-k6 --conformance-custom checks/03-xml-embedded.k6.yaml \
   --target https://your-waf.example.com --export-requests --output results/03
 ```
 
-**`workarounds.sh`: curl, for what the YAML cannot express yet** (two
-`Content-Type` lines with a non-JSON body, raw non-UTF-8 bytes, non-JSON bodies
-on DELETE/HEAD/OPTIONS, multipart under a custom top-level type).
+The file suffix says what a file needs. `*.native.yaml` files use something the
+k6 path cannot do (uploads, repeated header lines, raw non-UTF-8 bytes, or
+just an older layout); `*.k6.yaml` files are plain bodies that both executors
+send. Files `18` and `19` are native only, and `--use-k6` stops with an error
+naming the check rather than send something different.
 
-```bash
-TARGET=https://your-waf.example.com ./workarounds.sh
-```
+Everything that used to need curl is now a YAML check: a non-JSON body on any
+method, two `Content-Type` lines, raw non-UTF-8 bytes in the request target,
+and a multipart body under a custom top-level type. There is no `workarounds.sh`
+any more.
 
 Each request carries an `X-WAF-FP-Case: <name>` header so you can match WAF log
 lines to cases. `--export-requests` writes every request and response to
@@ -60,13 +62,15 @@ lines to cases. `--export-requests` writes every request and response to
 | `07-graphql-raw.k6.yaml` | raw `application/graphql` bodies on POST/PUT/PATCH | content-type allow-lists, keyword rules | A common, documented GraphQL transport. |
 | `08-multiple-content-types.native.yaml` | two `Content-Type` header lines (JSON payload; multipart payload), and comma-separated lists | "Illegal Content-Type header" (CRS 920470), body-processor confusion | The payload matches one of the declared types and the backend parses it. Ambiguous, yes, but not an attack. |
 | `09-multiple-content-types.k6.yaml` | comma-separated `Content-Type` lists with XML, form, YAML and GraphQL payloads | CRS 920470, content-type allow-lists | As above. |
+| `18-duplicate-content-type-lines.native.yaml` | two separate `Content-Type` lines, in order, over an XML, 256-pair form, YAML and raw multipart (CRLF) body sent from `bodies/` | "Illegal Content-Type header" (CRS 920470), body-processor confusion on a non-JSON body | As for `08`: the payload matches one of the declared types and the backend parses it. |
+| `19-raw-bytes-in-request-target.native.yaml` | raw, unencoded bytes in the request target via `raw_path`: a lone `0xE9` and `C0 AF` in the query, in a query key and in the path, plus raw `"` in a JSON query value | UTF-8 validation (CRS 920250), multiple-encoding checks, traversal on overlong `/`, JSON-in-ARGS rules on a quote-bearing value | Legacy clients and hand-built URLs send these. See "Non-UTF-8 bytes" below for when a block is not a false positive. |
 | `10-custom-content-types.native.yaml` | `foo/test.abc.xyz` and `abc.xyz/xyz.abc` with JSON and GraphQL-JSON over POST/PUT/PATCH/DELETE, and multipart parts with those types | "content type not allowed by policy" (CRS 920420) | Vendor and custom media types are legal syntax; the backend chooses what to accept. |
-| `11-custom-content-types.k6.yaml` | the same custom types with XML, form, YAML and raw GraphQL over POST/PUT/PATCH | CRS 920420 | As above. |
+| `11-custom-content-types.k6.yaml` | the same custom types with XML, form, YAML and raw GraphQL over POST/PUT/PATCH, plus a raw multipart body (CRLF) under each custom top-level type | CRS 920420 | As above. |
 | `12-get-sqli-xss-lookalike.native.yaml` | query keys and values like `select`, `union`, `type=alert`, `script`, `or`; PostgREST (`select=`, `or=(...)`) and OData (`$filter=Type eq 'alert'`) syntax; `O'Brien`; 256 params | libinjection SQLi/XSS (CRS 942100/941100), keyword rules, max-args | These are real API query languages and real names. |
 | `13-get-non-utf8.native.yaml` | percent-encoded non-UTF-8 bytes: Latin-1 `%E9`, overlong `%C0%AF` / `%C0%AE`, surrogate `%ED%A0%80`, above-max `%F4%90%80%80`, `%FF%FE`, truncated `%C3`, double-encoded text, plus a valid UTF-8 control; same bytes over every method | UTF-8 validation (CRS 920250), multiple-encoding detection (CRS 920230), traversal rules on overlong `/` | Legacy and Latin-1 clients send these. Overlong sequences are invalid, so a correct decoder never turns them into `/`. They are only dangerous to a broken decoder, which is why WAFs flag them. If your backend itself rejects invalid UTF-8 with a 400, a block on these is not a false positive for you. |
 | `14-get-embedded-json.native.yaml` | `?parameter={"bar":42}` and `?parameter={"type1":"select", "type2":"alert()"}` (each encoded, and browser-style), nested JSON, a 10-level object, arrays, Strapi-style `filters[title][$contains]=select`, base64 JSON `state`; over every method | JSON-in-ARGS SQLi/XSS, NoSQL operator rules (`$contains`, `$eq`) | Structured query parameters are a common API convention. |
 | `15-methods-json.native.yaml` | the JSON, GraphQL and keyword-query cases over PUT, PATCH, DELETE, HEAD and OPTIONS | method-specific rules; bodies on DELETE/HEAD/OPTIONS | Same content, different method. HEAD and OPTIONS bodies are unusual and many servers ignore or reject them, so a non-200 there may come from the server rather than the WAF. |
-| `16-methods-raw.k6.yaml` | XML, form and YAML bodies over PUT and PATCH | as 02/03/05 | As above. |
+| `16-methods-raw.k6.yaml` | XML, form, YAML, GraphQL and a raw multipart body over PUT, PATCH, DELETE, HEAD and OPTIONS | as 02/03/05, plus method-specific rules | As above. HEAD and OPTIONS bodies are unusual and many servers ignore or reject them, so a non-200 there may come from the server rather than the WAF. |
 | `17-other-ideas.native.yaml` | a SQL example in a KB article, HTML from a rich-text editor, shell commands in a support ticket, `../` Markdown links, `1=1` in a logic exercise, a `JavaScript:` book title, a data: URI, full-width `＜script＞`, JSON in a cookie, a keyword-heavy Referer, a charset parameter, a 30 KB value, 1000 JSON keys, RFC 5322 emails with `'` and `+` | SQLi, XSS, RCE (CRS 932), LFI/traversal (CRS 930), full-width abuse (CRS 920260), arg length/count limits (CRS 920370/920380) | Everyday user content in CMS, helpdesk, education and profile apps. |
 
 ## Sending more than one pass of traffic
@@ -105,31 +109,34 @@ UTF-8 at all. A hit scores 3 (warning), below the default blocking threshold of
 5, so on its own it may log without blocking. These cases only matter once you
 turn UTF-8 validation on.
 
-## What the CLI supports today
+## What the CLI supports
 
-Verified on the wire against a local listener (mockforge 0.3.236, k6 1.4.2; the
-code paths involved are unchanged on main).
+Verified on the wire against a local raw-socket listener, for both executors
+(integration tests in `crates/mockforge-bench/tests/custom_checks_wire_test.rs`;
+the k6 half runs a real k6 binary). Details are in
+[Bench Custom Checks](../../book/src/reference/bench-custom-checks.md).
 
-| Need | native (default) | `--use-k6` | curl (`workarounds.sh`) |
-|---|---|---|---|
-| JSON body on POST/PUT/PATCH | yes (re-serialized: compact, keys sorted) | yes, as written | yes |
-| JSON body on DELETE/HEAD/OPTIONS | yes | no: the body is dropped, and on DELETE/OPTIONS the headers too ([#1766](https://github.com/SaaSy-Solutions/mockforge/issues/1766)) | yes |
-| XML/form/YAML/GraphQL body on POST/PUT/PATCH | no, dropped ([#1766](https://github.com/SaaSy-Solutions/mockforge/issues/1766)) | yes, as written | yes |
-| XML/form/YAML/GraphQL body on DELETE/HEAD/OPTIONS | no | no | yes |
-| multipart uploads (`upload`/`uploads`) | yes, any method | POST only, absolute paths | yes |
-| custom `Content-Type` | yes | yes | yes |
-| comma-separated `Content-Type` list | yes | yes | yes |
-| two `Content-Type` header lines | yes, with a JSON or upload body, using two keys that differ only in case (`Content-Type` and `content-type`); undocumented and the line order varies ([#1767](https://github.com/SaaSy-Solutions/mockforge/issues/1767)) | no | yes |
-| percent-encoded non-UTF-8 bytes (`%E9`, `%C0%AF`) | yes, unchanged | yes, unchanged | yes |
-| raw (unencoded) non-UTF-8 bytes | no ([#1767](https://github.com/SaaSy-Solutions/mockforge/issues/1767)) | no | yes |
-| raw `"` in a query (`?p={"bar":42}`) | sent as `{%22bar%22:42}` | sent raw | yes |
-| CRLF bodies (raw multipart) inline | no | no (JS normalizes CR) | yes, from a file |
+| Need | native (default) | `--use-k6` |
+|---|---|---|
+| JSON body on any method | yes, as written | yes, as written |
+| XML/form/YAML/GraphQL body on any method (POST, PUT, PATCH, DELETE, HEAD, OPTIONS, GET) | yes, as written | yes, as written |
+| multipart uploads (`upload`/`uploads`) | yes, any method | yes, any method; use absolute paths |
+| exact bytes from a file (`body_file`: CRLF, non-UTF-8) | yes | yes |
+| multipart body under a custom top-level `Content-Type` | yes (`body_file` plus a header) | yes |
+| custom `Content-Type`, comma-separated list | yes | yes |
+| two `Content-Type` header lines (`headers` as an ordered list) | yes, in order | no: refused at load time (k6 joins repeats) |
+| percent-encoded non-UTF-8 bytes (`%E9`, `%C0%AF`) in `path` | yes, unchanged | yes, unchanged |
+| raw (unencoded) non-UTF-8 bytes (`raw_path`) | yes | no: refused at load time (k6 URLs are UTF-8) |
+| raw `"` in a query | yes, via `raw_path` (a plain `path` sends `%22`) | yes, via `raw_path` |
+| literal space in `path` | sent as `%20` | sent as `%20` (same) |
 
 ## Validating and regenerating
 
 `tools/generate.py` writes `checks/` and `bodies/`; `tools/validate.py` parses
-every YAML file, every body by its content type, every payload embedded inside a
-body (JSON, XML, YAML, form, multipart, GraphQL), and every part file.
+every YAML file, every body (inline or from `body_file`) by its content type,
+every payload embedded inside a body (JSON, XML, YAML, form, multipart,
+GraphQL), every `raw_path` escape and header list, and every part file. It also
+fails if a `.k6.yaml` file asks for something k6 cannot send.
 
 ```bash
 python3 tools/generate.py

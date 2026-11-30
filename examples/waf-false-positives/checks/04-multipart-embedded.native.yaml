@@ -1,7 +1,7 @@
 # multipart/form-data bodies whose parts are the six payload kinds.
 # Part files live in bodies/; paths are relative, so run from the pack directory.
-# The native executor honours the method (PUT/PATCH/DELETE too). The k6 path
-# always sends uploads as POST and needs absolute paths (#1766).
+# Both executors honour the method (PUT/PATCH/DELETE too); the k6 path needs
+# absolute paths.
 #
 # Run with the default (native) executor, from the pack directory:
 #   mockforge bench --conformance --conformance-custom checks/04-multipart-embedded.native.yaml \

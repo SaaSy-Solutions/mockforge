@@ -240,17 +240,17 @@ export default function () {
       requestBody = formData;
     } else if (secBodyPayload && typeof applySecurityPayload === 'function') {
       payload = applySecurityPayload(payload, [], secBodyPayload);
-      requestBody = JSON.stringify(payload);
+      requestBody = {{#if this.body_is_string}}payload{{else}}JSON.stringify(payload){{/if}};
     } else {
-      requestBody = JSON.stringify(payload);
+      requestBody = {{#if this.body_is_string}}payload{{else}}JSON.stringify(payload){{/if}};
     }
-    const res = http.{{this.method}}(requestUrl, requestBody, secRequestOpts);
+    const res = {{#if this.body_via_request}}http.request('{{this.method_upper}}', {{else}}http.{{this.method}}({{/if}}requestUrl, requestBody, secRequestOpts);
     {{else}}
     {{#if this.path_is_dynamic}}
     const url = {{{this.path}}};
-    const res = http.{{this.method}}(`${BASE_URL}${url}`, JSON.stringify(payload), { headers: requestHeaders, jar: new http.CookieJar() });
+    const res = {{#if this.body_via_request}}http.request('{{this.method_upper}}', {{else}}http.{{this.method}}({{/if}}`${BASE_URL}${url}`, {{#if this.body_is_string}}payload{{else}}JSON.stringify(payload){{/if}}, { headers: requestHeaders, jar: new http.CookieJar() });
     {{else}}
-    const res = http.{{this.method}}(BASE_URL + {{{this.path}}}, JSON.stringify(payload), { headers: requestHeaders, jar: new http.CookieJar() });
+    const res = {{#if this.body_via_request}}http.request('{{this.method_upper}}', {{else}}http.{{this.method}}({{/if}}BASE_URL + {{{this.path}}}, {{#if this.body_is_string}}payload{{else}}JSON.stringify(payload){{/if}}, { headers: requestHeaders, jar: new http.CookieJar() });
     {{/if}}
     {{/if}}
     {{else if this.is_get_or_head}}

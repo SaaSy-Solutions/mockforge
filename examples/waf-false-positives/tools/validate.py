@@ -23,7 +23,8 @@ except ImportError:  # pragma: no cover
 
 PACK = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else os.path.join(os.path.dirname(__file__), ".."))
 problems = []
-stats = {"files": 0, "checks": 0, "bodies": 0, "embedded": 0, "uploads": 0, "queries": 0}
+stats = {"files": 0, "checks": 0, "bodies": 0, "embedded": 0, "uploads": 0, "queries": 0,
+         "body_files": 0, "raw_paths": 0, "header_lists": 0}
 
 
 def fail(where, msg):
@@ -129,10 +130,23 @@ def walk_json(obj, where, depth):
             walk_json(v, f"{where}[{i}]", depth)
 
 
-def validate_body(c, where):
-    body = c["body"]
-    hdrs = {k.lower(): v for k, v in (c.get("headers") or {}).items()}
-    ct = hdrs.get("content-type", "application/json").lower()
+def header_pairs(c):
+    """The check's headers as ordered (name, value) pairs; `headers` is a map or a list of pairs."""
+    h = c.get("headers") or {}
+    if isinstance(h, dict):
+        return list(h.items())
+    for pair in h:
+        if not (isinstance(pair, list) and len(pair) == 2 and all(isinstance(x, str) for x in pair)):
+            raise ValueError(f"header list entries must be [name, value] string pairs, got {pair!r}")
+    return [tuple(p) for p in h]
+
+
+def validate_body(c, where, body=None):
+    body = c["body"] if body is None else body
+    pairs = header_pairs(c)
+    cts = [v for k, v in pairs if k.lower() == "content-type"]
+    # Several Content-Type lines: the payload matches one of them, like a comma list.
+    ct = ", ".join(cts).lower() if cts else "application/json"
     name = c["name"]
     stats["bodies"] += 1
     if "," in ct:
@@ -184,6 +198,64 @@ def validate_path(c, where):
         k, _, v = piece.partition("=")
         unquote_to_bytes(k)
         unquote_to_bytes(v)
+
+
+def decode_raw_path(raw):
+    """Mirror of the bench's raw_path decoder: \\xHH is one byte, \\\\ is a backslash."""
+    out = bytearray()
+    i = 0
+    while i < len(raw):
+        ch = raw[i]
+        if ch == "\\":
+            nxt = raw[i + 1:i + 2]
+            if nxt == "\\":
+                out.append(0x5C)
+                i += 2
+            elif nxt in ("x", "X") and re.fullmatch(r"[0-9A-Fa-f]{2}", raw[i + 2:i + 4]):
+                out.append(int(raw[i + 2:i + 4], 16))
+                i += 4
+            else:
+                raise ValueError(f"bad escape at offset {i}")
+        else:
+            out.extend(ch.encode("utf-8"))
+            i += 1
+    return bytes(out)
+
+
+def validate_raw_path(c, where, k6):
+    raw = c["raw_path"]
+    stats["raw_paths"] += 1
+    b = decode_raw_path(raw)
+    if not b.startswith(b"/waf-fp"):
+        raise ValueError("raw_path must start with /waf-fp")
+    bad = [x for x in b if x <= 0x20 or x == 0x7F]
+    if bad:
+        raise ValueError(f"raw_path contains space/control byte 0x{bad[0]:02X}")
+    if k6:
+        raise ValueError("raw_path belongs in a .native.yaml file (k6 cannot send raw bytes)")
+    try:
+        b.decode("utf-8")
+        is_utf8 = True
+    except UnicodeDecodeError:
+        is_utf8 = False
+    if is_utf8 and b'"' not in b:
+        raise ValueError("raw_path in this pack should carry a non-UTF-8 byte or a raw quote; otherwise use path")
+    if "\\" in raw and not re.search(r"\\x[0-9A-Fa-f]{2}", raw):
+        raise ValueError("raw_path has a backslash that is not an escape")
+
+
+def validate_body_file(c, where):
+    stats["body_files"] += 1
+    rel = c["body_file"]
+    if c.get("body") is not None:
+        raise ValueError("body and body_file are mutually exclusive")
+    # Resolved against the YAML file, which lives in checks/.
+    p = os.path.normpath(os.path.join(PACK, "checks", rel))
+    if not os.path.isfile(p):
+        raise ValueError(f"body_file missing: {rel}")
+    if not p.startswith(os.path.join(PACK, "bodies") + os.sep):
+        raise ValueError("body_file must point into bodies/")
+    validate_body(c, where, body=open(p, encoding="utf-8", newline="").read())
 
 
 def validate_uploads(c, where):
@@ -243,29 +315,32 @@ def main():
             names.add(c["name"])
             if c["method"] not in ("GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"):
                 fail(where, f"unsupported method {c['method']}")
-            if f.endswith(".k6.yaml") and c.get("body") and c["method"] not in ("POST", "PUT", "PATCH"):
-                fail(where, "k6 path drops bodies on this method (#1766)")
-            if f.endswith(".k6.yaml") and c.get("uploads"):
+            k6 = f.endswith(".k6.yaml")
+            if k6 and c.get("uploads"):
                 fail(where, "uploads belong in .native.yaml files")
-            if "${" in (c.get("body") or "") + c["path"]:
+            if "${" in (c.get("body") or "") + c["path"] + (c.get("raw_path") or ""):
                 fail(where, "contains ${, which the bench treats as a substitution token")
             try:
                 validate_path(c, where)
+                pairs = header_pairs(c)
+                if isinstance(c.get("headers"), list):
+                    stats["header_lists"] += 1
+                    hnames = [k.lower() for k, _ in pairs]
+                    if k6 and len(hnames) != len(set(hnames)):
+                        raise ValueError("a repeated header belongs in a .native.yaml file (k6 joins repeats)")
+                if c.get("raw_path") is not None:
+                    validate_raw_path(c, where, k6)
                 if c.get("body") is not None:
                     validate_body(c, where)
+                if c.get("body_file") is not None:
+                    validate_body_file(c, where)
                 validate_uploads(c, where)
             except Exception as e:  # noqa: BLE001
                 fail(where, f"{type(e).__name__}: {e}")
     validate_parts()
 
-    # Every URL workarounds.sh sends goes under /waf-fp too.
-    import re
-    sh = os.path.join(PACK, "workarounds.sh")
-    if os.path.isfile(sh):
-        for n, line in enumerate(open(sh, encoding="utf-8"), 1):
-            for m in re.finditer(r'\$TARGET(/[^"\s]*)', line):
-                if not re.match(r"/waf-fp(/|\?|$)", m.group(1)):
-                    fail(f"workarounds.sh:{n}", "URL path must start with /waf-fp")
+    if os.path.exists(os.path.join(PACK, "workarounds.sh")):
+        fail("workarounds.sh", "should not exist: every case is expressible in the YAML checks now")
 
     # No em dashes anywhere in the pack's text files.
     for root, _, files in os.walk(PACK):
@@ -279,6 +354,7 @@ def main():
 
     print(f"files={stats['files']} checks={stats['checks']} bodies={stats['bodies']} "
           f"embedded_payloads_parsed={stats['embedded']} uploads={stats['uploads']} "
+          f"body_files={stats['body_files']} raw_paths={stats['raw_paths']} header_lists={stats['header_lists']} "
           f"query_strings={stats['queries']} graphql_parser={'graphql-core' if gql_parse else 'brace-check'}")
     if problems:
         print(f"{len(problems)} problem(s):")
