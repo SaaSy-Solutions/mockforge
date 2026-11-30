@@ -133,7 +133,7 @@ wasmparser = "0.239"
 
 # Ed25519 helpers for the publisher-key management handler (length check
 # + public_key bytes constant). Actual verification lives in the core crate.
-ed25519-dalek = { version = "2", default-features = false, features = ["std"] }
+ed25519-dalek = { version = "3", default-features = false }
 
 # Canonical JSON (RFC 8785) for SBOM signature verification at publish
 # time. Sourced from `[workspace.dependencies]` so every JCS consumer

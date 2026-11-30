@@ -42,7 +42,6 @@ use ed25519_dalek::{
     VerifyingKey as Ed25519VerifyingKey,
 };
 use hmac::{Hmac, Mac};
-use k256::ecdsa::signature::{Signer as _, Verifier as _};
 use k256::ecdsa::{
     Signature as EcdsaSignature, SigningKey as EcdsaSigningKey, VerifyingKey as EcdsaVerifyingKey,
 };
