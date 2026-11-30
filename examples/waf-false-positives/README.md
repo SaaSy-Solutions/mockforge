@@ -64,10 +64,46 @@ lines to cases. `--export-requests` writes every request and response to
 | `11-custom-content-types.k6.yaml` | the same custom types with XML, form, YAML and raw GraphQL over POST/PUT/PATCH | CRS 920420 | As above. |
 | `12-get-sqli-xss-lookalike.native.yaml` | query keys and values like `select`, `union`, `type=alert`, `script`, `or`; PostgREST (`select=`, `or=(...)`) and OData (`$filter=Type eq 'alert'`) syntax; `O'Brien`; 256 params | libinjection SQLi/XSS (CRS 942100/941100), keyword rules, max-args | These are real API query languages and real names. |
 | `13-get-non-utf8.native.yaml` | percent-encoded non-UTF-8 bytes: Latin-1 `%E9`, overlong `%C0%AF` / `%C0%AE`, surrogate `%ED%A0%80`, above-max `%F4%90%80%80`, `%FF%FE`, truncated `%C3`, double-encoded text, plus a valid UTF-8 control; same bytes over every method | UTF-8 validation (CRS 920250), multiple-encoding detection (CRS 920230), traversal rules on overlong `/` | Legacy and Latin-1 clients send these. Overlong sequences are invalid, so a correct decoder never turns them into `/`. They are only dangerous to a broken decoder, which is why WAFs flag them. If your backend itself rejects invalid UTF-8 with a 400, a block on these is not a false positive for you. |
-| `14-get-embedded-json.native.yaml` | `?parameter={"bar":42}` (encoded, and browser-style), nested JSON, a 10-level object, arrays, Strapi-style `filters[title][$contains]=select`, base64 JSON `state`; over every method | JSON-in-ARGS SQLi/XSS, NoSQL operator rules (`$contains`, `$eq`) | Structured query parameters are a common API convention. |
+| `14-get-embedded-json.native.yaml` | `?parameter={"bar":42}` and `?parameter={"type1":"select", "type2":"alert()"}` (each encoded, and browser-style), nested JSON, a 10-level object, arrays, Strapi-style `filters[title][$contains]=select`, base64 JSON `state`; over every method | JSON-in-ARGS SQLi/XSS, NoSQL operator rules (`$contains`, `$eq`) | Structured query parameters are a common API convention. |
 | `15-methods-json.native.yaml` | the JSON, GraphQL and keyword-query cases over PUT, PATCH, DELETE, HEAD and OPTIONS | method-specific rules; bodies on DELETE/HEAD/OPTIONS | Same content, different method. HEAD and OPTIONS bodies are unusual and many servers ignore or reject them, so a non-200 there may come from the server rather than the WAF. |
 | `16-methods-raw.k6.yaml` | XML, form and YAML bodies over PUT and PATCH | as 02/03/05 | As above. |
 | `17-other-ideas.native.yaml` | a SQL example in a KB article, HTML from a rich-text editor, shell commands in a support ticket, `../` Markdown links, `1=1` in a logic exercise, a `JavaScript:` book title, a data: URI, full-width `＜script＞`, JSON in a cookie, a keyword-heavy Referer, a charset parameter, a 30 KB value, 1000 JSON keys, RFC 5322 emails with `'` and `+` | SQLi, XSS, RCE (CRS 932), LFI/traversal (CRS 930), full-width abuse (CRS 920260), arg length/count limits (CRS 920370/920380) | Everyday user content in CMS, helpdesk, education and profile apps. |
+
+## Sending more than one pass of traffic
+
+`--conformance` is a functional check: each check is sent once, in order, and
+`--vus`, `--rps` and `-d` are ignored (the run prints this). A file with 8
+checks therefore sends 8 requests. To send more, put load options in the YAML,
+which both executors honour (see
+[Bench Custom Checks](../../book/src/reference/bench-custom-checks.md)):
+
+```yaml
+chain_iterations: 5          # run the whole list 5 times (8 checks -> 40 requests)
+
+custom_checks:
+  - name: 'custom:example'
+    method: GET
+    path: '/waf-fp/search?select=a+type'
+    expected_status: 200
+    repeat:                  # send this check 10 times at once (-> 10 requests)
+      count: 10
+      mode: parallel         # or sequential
+```
+
+Checked against a local listener: file `01` sent 8 requests, 40 with
+`chain_iterations: 5` and 80 with `repeat: {count: 10, mode: parallel}` on every
+check; file `02` with `--use-k6` gave the same 8, 40 and 80.
+
+## Non-UTF-8 bytes (`13`) and WAFs
+
+A WAF that lets `13` through is not producing a false positive: it is not
+validating UTF-8. In OWASP CRS the check is rule 920250
+(`@validateUtf8Encoding` on `REQUEST_FILENAME|ARGS|ARGS_NAMES`), and it only runs
+when `tx.crs_validate_utf8_encoding` is `1`. That default was `0` up to CRS
+4.27.0 and is `1` from 4.28.0 (rule 901169). Many commercial WAFs do not validate
+UTF-8 at all. A hit scores 3 (warning), below the default blocking threshold of
+5, so on its own it may log without blocking. These cases only matter once you
+turn UTF-8 validation on.
 
 ## What the CLI supports today
 

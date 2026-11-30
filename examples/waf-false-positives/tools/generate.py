@@ -392,20 +392,20 @@ def main():
     f = "06-graphql.native.yaml"
     gql_vars = {"id": "42", "note": PHRASES[0], "filter": nested_json(), "xml": six["xml"], "form": six["urlencoded"], "yaml": six["yaml"]}
     checks = [
-        check("graphql-json-query", "POST", "/graphql", jp({"operationName": "SelectOrders", "query": GRAPHQL_QUERY, "variables": {"type": "alert", "first": 10}}),
+        check("graphql-json-query", "POST", "/waf-fp/graphql", jp({"operationName": "SelectOrders", "query": GRAPHQL_QUERY, "variables": {"type": "alert", "first": 10}}),
               "application/json", comment="a query named SelectOrders with a where: argument"),
-        check("graphql-json-mutation-embedded-vars", "POST", "/graphql",
+        check("graphql-json-mutation-embedded-vars", "POST", "/waf-fp/graphql",
               jp({"operationName": "UpdateNote", "query": GRAPHQL_MUTATION, "variables": gql_vars}), "application/json",
               comment="mutation whose variables embed nested JSON, XML, 256 pairs and YAML"),
-        check("graphql-over-get", "GET", "/graphql?" + urlencode({"query": GRAPHQL_QUERY, "variables": j({"type": "alert", "first": 10})}, quote_via=quote),
+        check("graphql-over-get", "GET", "/waf-fp/graphql?" + urlencode({"query": GRAPHQL_QUERY, "variables": j({"type": "alert", "first": 10})}, quote_via=quote),
               comment="GraphQL over GET: the query and a JSON variables object, URL-encoded in the query string"),
-        check("graphql-batch", "POST", "/graphql", jp([{"query": GRAPHQL_QUERY}, {"query": GRAPHQL_MUTATION, "variables": {"id": "7", "note": PHRASES[1]}}]),
+        check("graphql-batch", "POST", "/waf-fp/graphql", jp([{"query": GRAPHQL_QUERY}, {"query": GRAPHQL_MUTATION, "variables": {"id": "7", "note": PHRASES[1]}}]),
               "application/json", comment="a batched request (JSON array of operations)"),
     ]
     write(f, "GraphQL over the standard JSON envelope and over GET.\n\n" + note(NATIVE_NOTE, f), checks)
 
     f = "07-graphql-raw.k6.yaml"
-    checks = [check(f"graphql-raw-{m.lower()}", m, "/graphql", GRAPHQL_QUERY, "application/graphql",
+    checks = [check(f"graphql-raw-{m.lower()}", m, "/waf-fp/graphql", GRAPHQL_QUERY, "application/graphql",
                     comment=f"raw application/graphql body over {m}") for m in ["POST", "PUT", "PATCH"]]
     write(f, "Raw application/graphql bodies.\n\n" + note(K6_NOTE, f), checks)
 
@@ -428,7 +428,7 @@ def main():
               comment="one header, a comma-separated list of two types; JSON payload"),
         check("comma-list-json-second", "POST", "/waf-fp/multi-ct/list-json-second", jp({"note": PHRASES[2]}), "text/plain, application/json",
               comment="JSON payload matching the second type in the list"),
-        check("comma-list-graphql-json", "POST", "/graphql", jp({"query": GRAPHQL_QUERY}), "application/graphql, application/json",
+        check("comma-list-graphql-json", "POST", "/waf-fp/graphql", jp({"query": GRAPHQL_QUERY}), "application/graphql, application/json",
               comment="GraphQL JSON envelope declared as both graphql and json"),
     ]
     write(f, "Requests that declare more than one Content-Type, with the payload matching one.\n\n" + note(NATIVE_NOTE, f), checks)
@@ -443,7 +443,7 @@ def main():
               comment="256-pair form payload matching the second type"),
         check("comma-list-yaml", "POST", "/waf-fp/multi-ct/list-yaml", YAML_DOC, "text/plain, application/yaml",
               comment="YAML payload"),
-        check("comma-list-graphql-raw", "POST", "/graphql", GRAPHQL_QUERY, "application/json, application/graphql",
+        check("comma-list-graphql-raw", "POST", "/waf-fp/graphql", GRAPHQL_QUERY, "application/json, application/graphql",
               comment="raw GraphQL payload matching the second type"),
     ]
     write(f, "Comma-separated Content-Type lists with non-JSON payloads (one header line;\n"
@@ -549,6 +549,12 @@ def main():
         check("get-json-param-browser-form", "GET", '/waf-fp/?parameter={"bar":42}',
               comment="written raw; the native executor sends ?parameter={%22bar%22:42} (quotes encoded,\n"
                       "braces kept, which is what browsers do). The k6 path sends the quotes raw."),
+        check("get-json-param-keywords-encoded", "GET", "/waf-fp/?" + urlencode({"parameter": '{"type1":"select", "type2":"alert()"}'}, quote_via=quote),
+              comment="?parameter={\"type1\":\"select\", \"type2\":\"alert()\"}, fully percent-encoded.\n"
+                      "Plain strings that look like SQL (select) and XSS (alert()) inside the JSON value"),
+        check("get-json-param-keywords-browser-form", "GET", '/waf-fp/?parameter={"type1":"select", "type2":"alert()"}',
+              comment="same value written raw, as typed (the native executor encodes the quotes and the space;\n"
+                      "k6 cannot send a URL with a literal space, so this one fails under --use-k6)"),
         check("get-json-param-nested", "GET", "/waf-fp/?" + urlencode({"filter": j({"type": "alert", "where": {"status": "open", "or": ["new", "union"]}})}, quote_via=quote),
               comment="nested JSON with keyword keys (type, where, or)"),
         check("get-json-param-10-levels", "GET", "/waf-fp/?" + urlencode({"state": j(nested_json())}, quote_via=quote),

@@ -64,7 +64,7 @@ custom_checks:
   # GraphQL JSON envelope declared as both graphql and json
   - name: 'custom:comma-list-graphql-json'
     method: POST
-    path: '/graphql'
+    path: '/waf-fp/graphql'
     expected_status: 200
     headers:
       X-WAF-FP-Case: 'comma-list-graphql-json'

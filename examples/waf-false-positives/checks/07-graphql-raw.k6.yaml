@@ -12,7 +12,7 @@ custom_checks:
   # raw application/graphql body over POST
   - name: 'custom:graphql-raw-post'
     method: POST
-    path: '/graphql'
+    path: '/waf-fp/graphql'
     expected_status: 200
     headers:
       X-WAF-FP-Case: 'graphql-raw-post'
@@ -31,7 +31,7 @@ custom_checks:
   # raw application/graphql body over PUT
   - name: 'custom:graphql-raw-put'
     method: PUT
-    path: '/graphql'
+    path: '/waf-fp/graphql'
     expected_status: 200
     headers:
       X-WAF-FP-Case: 'graphql-raw-put'
@@ -50,7 +50,7 @@ custom_checks:
   # raw application/graphql body over PATCH
   - name: 'custom:graphql-raw-patch'
     method: PATCH
-    path: '/graphql'
+    path: '/waf-fp/graphql'
     expected_status: 200
     headers:
       X-WAF-FP-Case: 'graphql-raw-patch'
