@@ -32,6 +32,7 @@
 
 pub mod answers;
 pub mod custom_fixture;
+pub mod external_refs;
 pub mod multi_spec;
 pub mod openapi_routes;
 pub mod request_fingerprint;

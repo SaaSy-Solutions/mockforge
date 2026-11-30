@@ -5,6 +5,7 @@
 //! It also supports Swagger 2.0 specifications by converting them
 //! to OpenAPI 3.0 format automatically.
 
+use crate::external_refs;
 use crate::swagger_convert;
 use mockforge_foundation::error::{Error, Result};
 use openapiv3::{OpenAPI, ReferenceOr, Schema};
@@ -190,11 +191,27 @@ pub struct OpenApiSpec {
     pub raw_document: Option<serde_json::Value>,
 }
 
+/// Take in what the spec's references to other files name, each read
+/// relative to the file it stands in, and say what became of them.
+fn take_references(document: &mut serde_json::Value, path: &Path) {
+    let taken = external_refs::bundle(document, path);
+    if let Some(summary) = taken.summary() {
+        tracing::info!("{summary}");
+    }
+    for left in &taken.unresolved {
+        tracing::warn!("{}", left.said());
+    }
+}
+
 impl OpenApiSpec {
     /// Load OpenAPI spec from a file path
     ///
     /// Supports both OpenAPI 3.x and Swagger 2.0 specifications.
     /// Swagger 2.0 specs are automatically converted to OpenAPI 3.0 format.
+    /// A `$ref` to another file is followed as the spec is read, relative to
+    /// the file's directory ([`external_refs`]): what it names is taken into
+    /// the spec's own components and the reference made local. One that
+    /// cannot be followed is left as it stands, and said in the log.
     pub async fn from_file<P: AsRef<Path>>(path: P) -> Result<Self> {
         let path_ref = path.as_ref();
         let content = fs::read_to_string(path_ref)
@@ -217,10 +234,11 @@ impl OpenApiSpec {
         // Check if this is a Swagger 2.0 spec and convert if necessary
         let (raw_document, spec) = if swagger_convert::is_swagger_2(&raw_json) {
             tracing::info!("Detected Swagger 2.0 specification, converting to OpenAPI 3.0");
-            let converted =
+            let mut converted =
                 swagger_convert::convert_swagger_to_openapi3(&raw_json).map_err(|e| {
                     Error::config(format!("Failed to convert Swagger 2.0 to OpenAPI 3.0: {}", e))
                 })?;
+            take_references(&mut converted, path_ref);
             let spec: OpenAPI = serde_json::from_value(converted.clone()).map_err(|e| {
                 Error::config(format!("Failed to parse converted OpenAPI spec: {}", e))
             })?;
@@ -228,6 +246,7 @@ impl OpenApiSpec {
         } else {
             let mut raw_json = raw_json;
             repair_spec_for_parsing(&mut raw_json, "OpenAPI spec");
+            take_references(&mut raw_json, path_ref);
             let spec: OpenAPI = serde_json::from_value(raw_json.clone()).map_err(|e| {
                 // Enhanced error reporting for debugging missing field errors
                 let error_str = format!("{}", e);
@@ -819,6 +838,48 @@ fn parameter_key(p_ref: &ReferenceOr<openapiv3::Parameter>) -> Option<(String, S
 mod tests {
     use super::*;
     use openapiv3::{SchemaKind, Type};
+
+    /// A spec in two files: `common.yaml` beside `spec.yaml`.
+    fn in_two_files(left: &str) -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("common.yaml"),
+            "components:\n  schemas:\n    Order:\n      type: object\n      properties:\n        id: { type: integer }\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join("spec.yaml"),
+            format!(
+                "openapi: 3.0.3\ninfo: {{ title: Orders, version: '1' }}\npaths:\n  /orders:\n    get:\n      responses:\n        \"200\":\n          description: ok\n          content:\n            application/json:\n              schema: {{ $ref: 'common.yaml#/components/schemas/Order' }}\ncomponents:\n  schemas:\n    Gone: {{ $ref: '{left}#/components/schemas/X' }}\n"
+            ),
+        )
+        .unwrap();
+        dir
+    }
+
+    #[tokio::test]
+    async fn a_reference_to_another_file_is_followed_as_the_spec_is_read() {
+        let dir = in_two_files("nowhere.yaml");
+        let spec = OpenApiSpec::from_file(dir.path().join("spec.yaml")).await.unwrap();
+        // What the other file named is among the spec's components now, and
+        // the reference to it is local.
+        let schema = spec.resolve_schema_ref("#/components/schemas/common.Order").unwrap();
+        let schema = serde_json::to_value(&schema).unwrap();
+        assert_eq!(schema["type"], "object");
+        assert_eq!(schema["properties"]["id"]["type"], "integer");
+        let raw = spec.raw_document.as_ref().unwrap();
+        assert_eq!(
+            raw["paths"]["/orders"]["get"]["responses"]["200"]["content"]["application/json"]
+                ["schema"],
+            serde_json::json!({ "$ref": "#/components/schemas/common.Order" })
+        );
+        // A reference that cannot be followed leaves the spec readable, and
+        // stands as written.
+        assert_eq!(
+            raw["components"]["schemas"]["Gone"]["$ref"],
+            "nowhere.yaml#/components/schemas/X"
+        );
+    }
 
     #[test]
     fn resolves_security_scheme_ref() {

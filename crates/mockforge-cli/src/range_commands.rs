@@ -1229,11 +1229,19 @@ fn new(args: NewArgs) -> Result<i32, String> {
 /// An OpenAPI document as one JSON value, from a file in JSON or in YAML.
 fn read_spec(path: &Path) -> Result<serde_json::Value, String> {
     let text = read_file(path)?;
-    serde_json::from_str(&text)
+    let mut document: serde_json::Value = serde_json::from_str(&text)
         .or_else(|_| serde_yaml::from_str(&text))
         .map_err(|error| {
             format!("{}: not an OpenAPI document in JSON or in YAML: {error}", path.display())
-        })
+        })?;
+    // A reference to another file is followed here, while the file it was
+    // read from is known: a pack holds one document, and its MCP tools are
+    // made from it.
+    let taken = mockforge_openapi::external_refs::bundle(&mut document, path);
+    for left in &taken.unresolved {
+        tracing::warn!("{}", left.said());
+    }
+    Ok(document)
 }
 
 fn write(args: WriteArgs) -> Result<i32, String> {

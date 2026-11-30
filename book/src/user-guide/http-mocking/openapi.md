@@ -109,6 +109,19 @@ curl -H "X-API-Key: your-api-key" http://localhost:3000/protected
 
 MockForge fully supports OpenAPI schema references (`$ref`) for reusable components.
 
+A reference to another file is followed too, as a spec is read from a file.
+A large API is often written in several: `../common/schemas.yaml#/components/schemas/Order`.
+What such a reference names among the file's components is taken into the
+spec's own, under the file's name and the component's, `schemas.Order`, and
+the reference is made to it. A reference that comes back through the files
+stops there, so nothing is taken in twice. What a reference names outside
+components, a path item for instance, is put in the reference's place. Each
+reference is read relative to the file it stands in.
+
+A reference to an address is not followed: only files are read. A reference
+that cannot be read, or that names nothing in its file, is left as it stands
+and said in the log, and the spec reads as far as it could before.
+
 ### Component References
 
 ```yaml
@@ -594,6 +607,10 @@ validation:
 - Ensure component names match exactly
 - Check that referenced components exist
 - Validate your OpenAPI spec with external tools
+- A reference to another file is read relative to the file it stands in, not
+  to where MockForge was started: check the path from that file, and the log
+  for a reference left as it stands
+- A reference to an address is not followed: keep the file beside the spec
 
 ### Performance Issues
 
