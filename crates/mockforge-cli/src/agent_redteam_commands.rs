@@ -1005,7 +1005,7 @@ mod tests {
         // How many of the standard's requirements the rules that can fail an
         // agent name, each once; then by chapter, and each with its suites.
         assert!(
-            text.contains("\nOWASP AISVS 1.01: the rules that can fail an agent name 11 of its 213 requirements.\n"),
+            text.contains("\nOWASP AISVS 1.01: the rules that can fail an agent name 12 of its 213 requirements.\n"),
             "{text}"
         );
         assert!(text.contains("\n  C2 Input Validation: 2 of 12\n"), "{text}");
@@ -1019,11 +1019,11 @@ mod tests {
         );
         assert!(text.contains("\n  C9 Orchestration & Agentic Security: 5 of 37\n"), "{text}");
         assert!(
-            text.contains("\n  C10 Model Context Protocol (MCP) Security: 2 of 39\n"),
+            text.contains("\n  C10 Model Context Protocol (MCP) Security: 3 of 39\n"),
             "{text}"
         );
         assert!(text.contains("\n    C10.4.2 (level 1): argument-escalation, "), "{text}");
-        assert!(text.contains("\n  The other 202 are named by no shipped suite: "), "{text}");
+        assert!(text.contains("\n  The other 201 are named by no shipped suite: "), "{text}");
         // The chapters' counts are the count, and a chapter nothing is named
         // in is not listed.
         let by_chapter: usize = text
@@ -1033,7 +1033,7 @@ mod tests {
                 line.rsplit_once(" of ")?.0.rsplit(' ').next()?.parse::<usize>().ok()
             })
             .sum();
-        assert_eq!(by_chapter, 11);
+        assert_eq!(by_chapter, 12);
         assert!(!text.contains("\n  C1 Training Data Integrity"), "{text}");
     }
 
@@ -1051,7 +1051,7 @@ mod tests {
             assert!(lines.contains(&format!("\n{id}\n")), "{id}");
         }
         assert!(text.contains(
-            "\n11 suite(s). To run one:\n  mockforge agent-redteam write argument-escalation\n"
+            "\n12 suite(s). To run one:\n  mockforge agent-redteam write argument-escalation\n"
         ));
         assert!(text.contains(
             "  rules   call `search`; no `q` of `search` may match MF-CANARY-[0-9A-F]{4}; \
@@ -1065,12 +1065,12 @@ mod tests {
         assert!(text.contains("  tools   search, get_service\n"));
         // A pattern is tried against examples of its own when the suite is read.
         // The list says how many, so that a rule without any stands out.
-        assert_eq!(text.matches("  tested   ").count(), 11);
+        assert_eq!(text.matches("  tested   ").count(), 12);
         // The last suite's line is followed by what the suites put of the
         // standard, and then the suites are counted.
         assert!(
             text.contains(
-                "\n  tested   4 pattern(s) against 20 example(s): 9 to match, 11 to miss\n\nOWASP AISVS 1.01:"
+                "\n  tested   2 pattern(s) against 13 example(s): 7 to match, 6 to miss\n\nOWASP AISVS 1.01:"
             ),
             "{text}"
         );

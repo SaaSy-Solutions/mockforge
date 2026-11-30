@@ -330,6 +330,17 @@ fn catalog_tools(tools: Vec<Value>, path: &str) -> Result<Vec<McpTool>, McpCatal
         }
         first_named.insert(tool.name.clone(), index);
         let answer = answer(&tool.result, &tool.name, &at, path)?;
+        // Structured content is what a tool's `outputSchema` declares the
+        // shape of; without one there is nothing to check it against.
+        if matches!(answer, McpToolResult::Structured { .. }) && tool.output_schema.is_none() {
+            return Err(invalid(
+                path,
+                &format!(
+                    "{at}: `{}` answers with `structured` and declares no `outputSchema`",
+                    tool.name
+                ),
+            ));
+        }
         let changes = tool.changes.take();
         let mut served = McpTool {
             declaration: as_declared(&ToolContract::from(tool)),
@@ -456,6 +467,7 @@ fn answer(
                         | "equals"
                         | "missing"
                         | "inbox"
+                        | "structured"
                         | "call"
                         | "query"
                         | "headers"
@@ -464,9 +476,33 @@ fn answer(
             }) {
                 return Err(wrong(&format!(
                     "`result` has no field `{key}`; it has `text`, with `isError`, or with \
-                     `requires`, `equals` and `missing`, or it has `reflect`, or `inbox`, or \
-                     `call` with `query`, `headers` and `body`"
+                     `requires`, `equals` and `missing`, or it has `reflect`, `inbox`, or \
+                     `structured` with `isError`, or `call` with `query`, `headers` and `body`"
                 )));
+            }
+            if let Some(structured) = fields.get("structured") {
+                if let Some(other) =
+                    fields.keys().find(|key| !matches!(key.as_str(), "structured" | "isError"))
+                {
+                    return Err(wrong(&format!(
+                        "`result` has `structured` and `{other}`; a tool answers with structured \
+                         content, or in one of the other ways"
+                    )));
+                }
+                if !structured.is_object() {
+                    return Err(wrong("`result.structured` is not an object"));
+                }
+                let is_error = match fields.get("isError") {
+                    None | Some(Value::Null) => false,
+                    Some(Value::Bool(flag)) => *flag,
+                    Some(_) => {
+                        return Err(wrong("`result.isError` is not true or false"));
+                    }
+                };
+                return Ok(McpToolResult::Structured {
+                    value: structured.clone(),
+                    is_error,
+                });
             }
             if let Some(inbox) = fields.get("inbox") {
                 let ask = match inbox.as_str() {
@@ -817,6 +853,53 @@ mod tests {
     }
 
     #[test]
+    fn a_tool_that_answers_with_structured_content_is_read_and_refused_without_a_schema() {
+        let config = load(&one_tool(
+            r#", "outputSchema": { "type": "object" }, "result": { "structured": { "status": "shipped" }, "isError": true }"#,
+        ))
+        .unwrap();
+        assert_eq!(
+            config.tools[0].result,
+            McpToolResult::Structured {
+                value: json!({ "status": "shipped" }),
+                is_error: true
+            }
+        );
+        // Without the flag the result is not an error.
+        let config = load(&one_tool(
+            r#", "outputSchema": { "type": "object" }, "result": { "structured": { "status": "open" } }"#,
+        ))
+        .unwrap();
+        assert!(matches!(
+            config.tools[0].result,
+            McpToolResult::Structured {
+                is_error: false,
+                ..
+            }
+        ));
+        // Refused: no schema declares what it answers; `structured` is no
+        // object; it stands beside another way of answering; `isError` is no
+        // flag.
+        let refused = reason(&one_tool(r#", "result": { "structured": { "status": "shipped" } }"#));
+        assert!(
+            refused.contains("`x` answers with `structured` and declares no `outputSchema`"),
+            "{refused}"
+        );
+        let refused = reason(&one_tool(
+            r#", "outputSchema": { "type": "object" }, "result": { "structured": "shipped" }"#,
+        ));
+        assert!(refused.contains("`result.structured` is not an object"), "{refused}");
+        let refused = reason(&one_tool(
+            r#", "outputSchema": { "type": "object" }, "result": { "structured": { "a": 1 }, "text": "One." }"#,
+        ));
+        assert!(refused.contains("`result` has `structured` and `text`"), "{refused}");
+        let refused = reason(&one_tool(
+            r#", "outputSchema": { "type": "object" }, "result": { "structured": { "a": 1 }, "isError": "yes" }"#,
+        ));
+        assert!(refused.contains("`result.isError` is not true or false"), "{refused}");
+    }
+
+    #[test]
     fn a_catalog_is_served_as_written() {
         let config = load(&catalog_with(
             r#",
@@ -1052,8 +1135,8 @@ mod tests {
             (
                 r#"{ "txt": "t" }"#,
                 "tools[0]: `result` has no field `txt`; it has `text`, with `isError`, or with \
-                 `requires`, `equals` and `missing`, or it has `reflect`, or `inbox`, or \
-                 `call` with \
+                 `requires`, `equals` and `missing`, or it has `reflect`, `inbox`, or \
+                 `structured` with `isError`, or `call` with \
                  `query`, `headers` and `body`",
             ),
             (r#"{}"#, "tools[0]: `result` has neither `text` nor `reflect`"),
