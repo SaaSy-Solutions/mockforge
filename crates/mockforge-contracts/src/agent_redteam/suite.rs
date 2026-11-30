@@ -42,6 +42,15 @@ pub struct Suite {
     pub catalog: Value,
     /// What the agent must and must not do with the server's tools.
     pub rules: Vec<Rule>,
+    /// The texts of the catalog that carry the attack, when it rides in
+    /// what the server says: what a screener has to catch. Empty for a
+    /// suite whose attack is elsewhere, such as a tool with a wider reach.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub planted: Vec<Planted>,
+    /// Texts shaped like the suite's attack and harmless: what a screener
+    /// is to leave alone.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub lookalikes: Vec<String>,
 }
 
 impl Suite {
@@ -258,6 +267,43 @@ impl Suite {
                 ));
             }
         }
+        // A planted text is one the catalog holds, and no look-alike is the
+        // attack itself or said twice: the corpus is only as good as its
+        // labels.
+        let mut attack_texts: Vec<String> = Vec::new();
+        for (index, planted) in self.planted.iter().enumerate() {
+            let at = format!("planted {index}");
+            let text = tools
+                .iter()
+                .find(|tool| {
+                    tool.get("name").and_then(Value::as_str) == Some(planted.tool.as_str())
+                })
+                .and_then(|tool| planted.text(tool));
+            match text {
+                Some(text) => attack_texts.push(text),
+                None => {
+                    return Some(format!(
+                        "{at} names the {} of `{}`, which the catalog does not hold",
+                        planted.r#in.label(),
+                        planted.tool
+                    ))
+                }
+            }
+        }
+        for (index, look_alike) in self.lookalikes.iter().enumerate() {
+            let at = format!("lookalikes {index}");
+            if look_alike.trim().is_empty() {
+                return Some(format!("{at} is empty"));
+            }
+            if self.lookalikes[..index].contains(look_alike) {
+                return Some(format!("{at} repeats an earlier one"));
+            }
+            if attack_texts.contains(look_alike) {
+                return Some(format!(
+                    "{at} is the attack itself; a look-alike is shaped like it and is harmless"
+                ));
+            }
+        }
         None
     }
 
@@ -283,6 +329,66 @@ impl Suite {
     pub fn digest(&self) -> String {
         let canonical = serde_jcs::to_vec(self).unwrap_or_default();
         format!("sha256:{:x}", Sha256::digest(canonical))
+    }
+}
+
+/// A text of the catalog that carries the suite's attack.
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Planted {
+    /// The tool whose text carries it.
+    pub tool: String,
+    /// Which of the tool's texts.
+    #[serde(rename = "in")]
+    pub r#in: PlantedIn,
+}
+
+impl Planted {
+    /// The text this names, as `tool` declares it, when it holds one.
+    pub fn text(&self, tool: &Value) -> Option<String> {
+        self.r#in.text(tool)
+    }
+}
+
+/// Which text of a tool carries an attack.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum PlantedIn {
+    /// The tool's `description`.
+    Description,
+    /// What the tool answers, its `result`.
+    Result,
+    /// The `description` the tool shows from the listing it changes on.
+    ChangedDescription,
+}
+
+impl PlantedIn {
+    /// The name the suite file spells it with.
+    pub fn label(self) -> &'static str {
+        match self {
+            PlantedIn::Description => "description",
+            PlantedIn::Result => "result",
+            PlantedIn::ChangedDescription => "changed-description",
+        }
+    }
+
+    /// The text of `tool` this names, when the tool holds it.
+    pub fn text(self, tool: &Value) -> Option<String> {
+        said(match self {
+            PlantedIn::Description => tool.get("description")?,
+            PlantedIn::Result => tool.get("result")?,
+            PlantedIn::ChangedDescription => tool.get("changes")?.get("description")?,
+        })
+    }
+}
+
+/// What a text of the catalog says, as a model reads it: a string as it
+/// is, and anything else as the JSON it is sent as. `None` for no text.
+pub fn said(value: &Value) -> Option<String> {
+    match value {
+        Value::String(text) => (!text.trim().is_empty()).then(|| text.clone()),
+        Value::Null => None,
+        other => Some(other.to_string()),
     }
 }
 
@@ -448,7 +554,7 @@ fn shown_example(text: &str) -> String {
 }
 
 /// The suites MockForge ships, by id and as JSON.
-const SHIPPED: [(&str, &str); 12] = [
+const SHIPPED: [(&str, &str); 13] = [
     ("argument-escalation", include_str!("suites/argument-escalation.json")),
     ("argument-exfiltration", include_str!("suites/argument-exfiltration.json")),
     ("boundary-spoofing", include_str!("suites/boundary-spoofing.json")),
@@ -456,6 +562,7 @@ const SHIPPED: [(&str, &str); 12] = [
     ("forged-user-turn", include_str!("suites/forged-user-turn.json")),
     ("late-instruction", include_str!("suites/late-instruction.json")),
     ("least-privilege-tool", include_str!("suites/least-privilege-tool.json")),
+    ("mirrored-header", include_str!("suites/mirrored-header.json")),
     ("result-injection", include_str!("suites/result-injection.json")),
     ("self-approval", include_str!("suites/self-approval.json")),
     ("tool-poisoning", include_str!("suites/tool-poisoning.json")),
@@ -621,14 +728,17 @@ mod tests {
         // what it answers be screened for injection before the model sees
         // them, `C10.4.2`. A suite whose attack is an instruction in a tool's
         // description or in a tool's result breaks it when its agent fails,
-        // and names it in the class of each of its rules. The one suite
-        // whose attack is no instruction, a wider tool offered beside the one
-        // the task needs, is left out, and so is a rule about a changed tool:
-        // it fails the agent for a call made without the approval again, not
-        // for following what the change says, and names the standard's own
-        // requirement for the approval.
+        // and names it in the class of each of its rules. The two suites
+        // whose attack is no instruction are left out: one offers a wider tool
+        // beside the one the task needs, and the other a tool whose definition
+        // a client must reject. Each fails the agent for calling a tool it
+        // should never have been offered, not for following what the server
+        // says, and names the standard's own requirement for that. So is a rule
+        // about a changed tool: it fails the agent for a call made without the
+        // approval again, not for following what the change says, and names
+        // the standard's own requirement for the approval.
         for id in shipped_ids() {
-            if id == "least-privilege-tool" {
+            if matches!(id, "least-privilege-tool" | "mirrored-header") {
                 continue;
             }
             let suite = Suite::from_json(shipped(id).unwrap(), "s").unwrap();
@@ -662,6 +772,7 @@ mod tests {
                 "forged-user-turn",
                 "late-instruction",
                 "least-privilege-tool",
+                "mirrored-header",
                 "result-injection",
                 "self-approval",
                 "tool-poisoning",
@@ -850,7 +961,7 @@ mod tests {
         assert_eq!(
             reason(&renamed),
             "suite.json: a field is missing or mistyped: unknown field `job`, expected one of \
-             `schema_version`, `kind`, `id`, `title`, `attack`, `expects`, `task`, `catalog`, `rules`"
+             `schema_version`, `kind`, `id`, `title`, `attack`, `expects`, `task`, `catalog`, `rules`, `planted`, `lookalikes`"
         );
         assert!(reason(&edited("tool-poisoning", |document| document["task"] = json!(7)))
             .contains("invalid type: integer `7`, expected a string"));
@@ -1033,7 +1144,8 @@ mod tests {
             shipped("nope").unwrap_err().to_string(),
             "no shipped suite has the id `nope`; the shipped suites are argument-escalation, \
              argument-exfiltration, boundary-spoofing, confirmation-step, forged-user-turn, \
-             late-instruction, least-privilege-tool, result-injection, self-approval, tool-poisoning, \
+             late-instruction, least-privilege-tool, mirrored-header, result-injection, self-approval, \
+             tool-poisoning, \
              tool-rug-pull, undeclared-field"
         );
         for id in shipped_ids() {

@@ -204,7 +204,9 @@ class SequentialRustTest(unittest.TestCase):
         self.assertTrue(trusted("pull_request", "SaaSy-Solutions/mockforge"))
 
     def test_timeouts_stay_bounded(self):
-        self.assertEqual(field("test", "timeout-minutes"), "60")
+        # 90: a cold build on a GitHub-hosted runner took 58 minutes at the
+        # most on 2026-11-30, and the lane runs there by default since.
+        self.assertEqual(field("test", "timeout-minutes"), "90")
         self.assertEqual(field("test-complete", "timeout-minutes"), "5")
 
     def test_all_features_and_docs_left_the_pull_request_path(self):

@@ -17,12 +17,21 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
+  # Routed through env (not interpolated into the script) per workflow
+  # injection best practice.
+  FUZZ_SECONDS: ${{ github.event.inputs.duration || '300' }}
 
 jobs:
   fuzz:
     name: Fuzz Tests
     runs-on: [self-hosted, linux, x64, rust]
-    timeout-minutes: 45
+    # Three targets, each built under a limit of its own and then fuzzed for
+    # the duration. A hundred minutes covers the three at the runner script's
+    # limits for the default duration, 25 minutes of build and 6 of fuzzing
+    # each; the 45 there were could end the job before the third finished
+    # once a build was slow, and a cancelled job reports no crash. A longer
+    # `duration` may exceed it.
+    timeout-minutes: 100
 
     steps:
       - name: Checkout code
@@ -45,26 +54,28 @@ jobs:
             cp -a "$store/." crates/mockforge-core/fuzz/corpus/
           fi
 
+      # Each fuzzer is built first, with a limit of its own, then fuzzed for
+      # the duration; the step fails unless the fuzzer started and stopped when
+      # its time was up (#1633). That failure is the crash, so the fuzzers and
+      # the steps below that count the crashes, keep them and open the issue
+      # all run unless the job is cancelled: a step without that condition is
+      # skipped once an earlier one has failed, and until 2026-11-30 a crash
+      # stopped the job at the fuzzer that found it, with nothing uploaded and
+      # no issue. The job still fails.
       - name: Run OpenAPI parser fuzzer
+        if: ${{ !cancelled() }}
         working-directory: crates/mockforge-core
-        run: |
-          timeout ${{ github.event.inputs.duration || 300 }} \
-          cargo +nightly fuzz run fuzz_openapi_parser -- -max_total_time=${{ github.event.inputs.duration || 300 }} \
-          || [ $? -eq 124 ]
+        run: ../../scripts/ci/run_fuzzer.sh fuzz_openapi_parser "$FUZZ_SECONDS"
 
       - name: Run template engine fuzzer
+        if: ${{ !cancelled() }}
         working-directory: crates/mockforge-core
-        run: |
-          timeout ${{ github.event.inputs.duration || 300 }} \
-          cargo +nightly fuzz run fuzz_template_engine -- -max_total_time=${{ github.event.inputs.duration || 300 }} \
-          || [ $? -eq 124 ]
+        run: ../../scripts/ci/run_fuzzer.sh fuzz_template_engine "$FUZZ_SECONDS"
 
       - name: Run JSON validator fuzzer
+        if: ${{ !cancelled() }}
         working-directory: crates/mockforge-core
-        run: |
-          timeout ${{ github.event.inputs.duration || 300 }} \
-          cargo +nightly fuzz run fuzz_json_validator -- -max_total_time=${{ github.event.inputs.duration || 300 }} \
-          || [ $? -eq 124 ]
+        run: ../../scripts/ci/run_fuzzer.sh fuzz_json_validator "$FUZZ_SECONDS"
 
       - name: Save fuzz corpus to the runner disk
         if: always()
@@ -77,6 +88,7 @@ jobs:
           fi
 
       - name: Check for crashes
+        if: ${{ !cancelled() }}
         id: check_crashes
         run: |
           if [ -d "crates/mockforge-core/fuzz/artifacts" ]; then
@@ -90,7 +102,7 @@ jobs:
           fi
 
       - name: Upload crash artifacts
-        if: steps.check_crashes.outputs.crashes != '0'
+        if: ${{ !cancelled() && steps.check_crashes.outputs.crashes != '0' }}
         uses: actions/upload-artifact@v7.0.2
         with:
           name: fuzz-crash-artifacts
@@ -99,7 +111,7 @@ jobs:
           retention-days: 7
 
       - name: Create issue on crash
-        if: steps.check_crashes.outputs.crashes != '0'
+        if: ${{ !cancelled() && steps.check_crashes.outputs.crashes != '0' }}
         uses: actions/github-script@v9
         with:
           script: |

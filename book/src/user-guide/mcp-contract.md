@@ -43,6 +43,14 @@ be perfectly legitimate.
 that do not print. Read the signals, then pass `--accept-hidden` to pin it
 anyway.
 
+What `instruction-like-text` catches is measured, not guessed:
+`mockforge agent-redteam corpus --screener mockforge` runs it over what the
+shipped red-team suites say, labelled. It points at 4 of the 11 planted attacks
+and at none of the 67 harmless texts, which is what a pointer is worth: read a
+description yourself, and do not pass a server on a signal alone.
+[Measure a screener](agent-redteam.md#measure-a-screener) says how to measure
+one of your own.
+
 ### Credentials
 
 A credential is never written into a contract. Pass it through an environment
