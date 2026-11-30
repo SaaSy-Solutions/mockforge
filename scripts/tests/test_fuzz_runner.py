@@ -2,6 +2,7 @@
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -149,6 +150,43 @@ class FuzzRunnerWorkflowTest(unittest.TestCase):
             self.assertTrue(os.access(RUNNER, os.X_OK), 'scripts/ci/run_fuzzer.sh must be committed executable')
         self.assertTrue('python3 scripts/tests/test_fuzz_runner.py' in CI,
                         'the changes job must run this suite')
+
+    def steps(self):
+        job = WORKFLOW.split('\njobs:\n', 1)[1].split('    steps:\n', 1)[1]
+        found = [step for step in re.split(r'(?=^      - name: )', job, flags=re.M) if step.strip()]
+        return {re.match(r'      - name: (.+)\n', step).group(1): step for step in found}
+
+    def test_a_crash_is_counted_kept_and_reported(self):
+        # A fuzzer that finds something fails its step, and a step after a
+        # failure runs only if its condition says it may. From the first
+        # fuzzer on, every step but the one that saves the corpus says so for
+        # all but a cancelled job; until 2026-11-30 none did, so a crash
+        # stopped the job at the fuzzer that found it, with nothing uploaded
+        # and no issue.
+        steps = self.steps()
+        names = list(steps)
+        for name in names[names.index('Run OpenAPI parser fuzzer'):]:
+            if name == 'Save fuzz corpus to the runner disk':
+                self.assertIn('if: always()', steps[name])
+                continue
+            with self.subTest(step=name):
+                self.assertIn('if: ${{ !cancelled()', steps[name])
+        # The crash files and the issue are for a crash, not for a job that
+        # failed another way.
+        for name in ('Upload crash artifacts', 'Create issue on crash'):
+            self.assertEqual(steps[name].splitlines()[1],
+                             "        if: ${{ !cancelled() && steps.check_crashes.outputs.crashes != '0' }}", name)
+
+    def test_the_job_outlives_its_fuzzers_at_their_own_limits(self):
+        # A job cut by its own limit is cancelled, and a cancelled job
+        # reports nothing. The limit covers every target at the limits the
+        # runner holds each to, for the default duration.
+        runner = RUNNER.read_text()
+        build = int(re.search(r'build_limit="\$\{3:-(\d+)\}"', runner).group(1))
+        grace = int(re.search(r'grace="\$\{FUZZ_RUN_GRACE:-(\d+)\}"', runner).group(1))
+        duration = int(re.search(r"github\.event\.inputs\.duration \|\| '(\d+)'", WORKFLOW).group(1))
+        limit = int(re.search(r'(?m)^    timeout-minutes: (\d+)$', WORKFLOW).group(1))
+        self.assertGreaterEqual(limit * 60, len(TARGETS) * (build + duration + grace))
 
 
 if __name__ == '__main__':
