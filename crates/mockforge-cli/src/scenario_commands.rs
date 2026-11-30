@@ -1577,11 +1577,10 @@ pub async fn handle_reality_profile_command(command: RealityProfileCommands) -> 
             };
 
             if let Some(manifest) = manifest {
-                // Save manifest to temp file and install
-                let temp_dir = std::env::temp_dir();
-                let temp_manifest = temp_dir.join(format!("{}.yaml", manifest.name));
-                manifest.to_file(&temp_manifest)?;
-                installer.install_from_manifest(&temp_manifest)?;
+                // Install from a manifest file of this run
+                let file = crate::scratch::File::reserved(&format!("{}.yaml", manifest.name))?;
+                manifest.to_file(file.path())?;
+                installer.install_from_manifest(file.path())?;
                 println!("✅ Reality profile pack installed: {}", manifest.name);
             } else {
                 anyhow::bail!("Pack not found: {}", pack_name);

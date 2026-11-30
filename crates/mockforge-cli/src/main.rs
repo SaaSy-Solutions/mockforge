@@ -65,6 +65,7 @@ mod recorder_commands;
 #[cfg(feature = "scenarios")]
 mod scenario_commands;
 mod schema;
+mod scratch;
 mod serve;
 mod shutdown;
 #[cfg(feature = "smtp")]
