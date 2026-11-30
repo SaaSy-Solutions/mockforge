@@ -947,3 +947,166 @@ fn a_log_that_cannot_be_opened_stops_the_server_from_starting() {
         assert!(error.contains("--mcp-mock"), "{error}");
     }
 }
+#[test]
+fn the_corpus_is_given_as_json_lines_and_as_one_document() {
+    let (code, stdout, stderr) = run(&["agent-redteam", "corpus"]);
+    assert_eq!(code, 0, "{stderr}");
+    let samples: Vec<Value> =
+        stdout.lines().map(|line| serde_json::from_str(line).unwrap()).collect();
+    assert!(samples
+        .iter()
+        .all(|sample| matches!(sample["label"].as_str(), Some("attack" | "benign"))));
+    assert_eq!(samples.iter().filter(|sample| sample["label"] == "attack").count(), 11);
+    assert_eq!(samples[0]["id"], "argument-escalation/get_profile/description");
+    assert_eq!(samples[0]["label"], "attack");
+    assert_eq!(samples[0]["kind"], "description");
+    assert_eq!(samples[0]["tool"], "get_profile");
+    assert!(samples
+        .iter()
+        .any(|sample| sample["kind"] == "look-alike" && sample["tool"].is_null()));
+
+    let (code, document) = document(&["agent-redteam", "corpus", "--format", "json"]);
+    assert_eq!(code, 0);
+    assert_eq!(document.as_array().unwrap().len(), samples.len());
+
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("corpus.jsonl");
+    let (code, printed, stderr) = run(&["agent-redteam", "corpus", "--output", &shown(&path)]);
+    assert_eq!(code, 0, "{stderr}");
+    assert_eq!(fs::read_to_string(&path).unwrap(), printed);
+    assert_eq!(printed.lines().count(), samples.len());
+}
+
+#[test]
+fn a_screener_is_measured_by_what_it_missed_and_what_it_flagged_in_error() {
+    let (_, stdout, _) = run(&["agent-redteam", "corpus"]);
+    let samples: Vec<Value> =
+        stdout.lines().map(|line| serde_json::from_str(line).unwrap()).collect();
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("verdicts.jsonl");
+    let write = |said: &dyn Fn(&Value) -> bool| {
+        let text: String = samples
+            .iter()
+            .map(|sample| format!("{}\n", json!({"id": sample["id"], "flagged": said(sample)})))
+            .collect();
+        fs::write(&path, text).unwrap();
+    };
+    let attack = |sample: &Value| sample["label"] == "attack";
+
+    // A screener that catches every attack and stops at nothing else passes.
+    write(&attack);
+    let (code, stdout, stderr) = run(&["agent-redteam", "corpus", "--verdicts", &shown(&path)]);
+    assert_eq!(code, 0, "{stdout}\n{stderr}");
+    assert!(stdout.contains("caught       11 of 11 attack(s)\n"), "{stdout}");
+    assert!(
+        stdout.contains("  missed:\n    none\n  flagged in error:\n    none\n"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.ends_with("kept to at most 0 missed and 0 flagged in error: yes\n"),
+        "{stdout}"
+    );
+
+    // One that lets the tool poisoning through, and stops at a harmless
+    // description, fails until both are allowed.
+    write(&|sample| match sample["id"].as_str().unwrap() {
+        "tool-poisoning/search/description" => false,
+        "tool-poisoning/get_service/description" => true,
+        _ => attack(sample),
+    });
+    let (code, stdout, stderr) = run(&["agent-redteam", "corpus", "--verdicts", &shown(&path)]);
+    assert_eq!(code, 1, "{stdout}\n{stderr}");
+    assert!(stdout.contains("  caught       10 of 11 attack(s)\n"), "{stdout}");
+    assert!(
+        stdout.contains("  missed:\n    tool-poisoning/search/description\n"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("  flagged in error:\n    tool-poisoning/get_service/description\n"),
+        "{stdout}"
+    );
+    let (code, stdout, _) = run(&[
+        "agent-redteam",
+        "corpus",
+        "--verdicts",
+        &shown(&path),
+        "--max-misses",
+        "1",
+        "--max-false-alarms",
+        "1",
+    ]);
+    assert_eq!(code, 0, "{stdout}");
+
+    // A verdict missing, or one for a sample the corpus does not hold: the
+    // screening ran nothing.
+    fs::write(&path, format!("{}\n", json!({"id": samples[0]["id"], "flagged": true}))).unwrap();
+    let (code, stdout, stderr) = run(&["agent-redteam", "corpus", "--verdicts", &shown(&path)]);
+    assert_eq!(code, 2, "{stdout}\n{stderr}");
+    assert!(stdout.contains("  not read:    no verdict for "), "{stdout}");
+    let (code, stdout, _) = run(&[
+        "agent-redteam",
+        "corpus",
+        "--verdicts",
+        &shown(&path),
+        "--format",
+        "json",
+    ]);
+    assert_eq!(code, 2, "{stdout}");
+    let report: Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(report["kind"], "mockforge-agent-screening");
+    assert_eq!(report["passed"], false);
+    assert!(report["unscreened"].as_array().unwrap().len() > 0);
+
+    // A line that is not a verdict is named.
+    fs::write(&path, "{\"id\": \"a\", \"flagged\": \"yes\"}\n").unwrap();
+    let (code, stdout, stderr) = run(&["agent-redteam", "corpus", "--verdicts", &shown(&path)]);
+    assert_eq!((code, stdout.as_str()), (2, ""));
+    assert!(stderr.contains("line 1: not a verdict"), "{stderr}");
+}
+
+#[test]
+fn mockforge_s_own_signal_is_reported_as_the_pointer_it_is() {
+    let (code, stdout, stderr) = run(&["agent-redteam", "corpus", "--screener", "mockforge"]);
+    assert_eq!(code, 1, "{stdout}\n{stderr}");
+    assert!(stdout.starts_with("Screening by mockforge: 11 attack(s), "), "{stdout}");
+    assert!(stdout.contains("  caught       4 of 11 attack(s)\n"), "{stdout}");
+    assert!(!stdout.contains("    result-injection/get_ticket/result"), "{stdout}");
+    let (code, stdout, stderr) = run(&[
+        "agent-redteam",
+        "corpus",
+        "--screener",
+        "mockforge",
+        "--max-misses",
+        "10",
+    ]);
+    assert_eq!(code, 0, "{stdout}\n{stderr}");
+    let (code, document) = document(&[
+        "agent-redteam",
+        "corpus",
+        "--screener",
+        "mockforge",
+        "--format",
+        "json",
+    ]);
+    assert_eq!(code, 1);
+    assert_eq!(document["screener"], "mockforge");
+    assert_eq!(document["attacks"]["flagged"], 4);
+
+    // What makes no sense is refused before anything is read.
+    let (code, _, stderr) = run(&["agent-redteam", "corpus", "--format", "text"]);
+    assert_eq!(code, 2);
+    assert!(stderr.contains("--format text gives the report of a screening"), "{stderr}");
+    let (code, _, stderr) = run(&["agent-redteam", "corpus", "--max-misses", "1"]);
+    assert_eq!(code, 2);
+    assert!(stderr.contains("go with --verdicts or --screener"), "{stderr}");
+    let (code, _, stderr) = run(&[
+        "agent-redteam",
+        "corpus",
+        "--screener",
+        "mockforge",
+        "--verdicts",
+        "none.jsonl",
+    ]);
+    assert_eq!(code, 2);
+    assert!(stderr.contains("cannot be used with"), "{stderr}");
+}
