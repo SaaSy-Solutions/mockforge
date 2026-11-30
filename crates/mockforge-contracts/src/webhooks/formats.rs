@@ -72,7 +72,7 @@ fn wrong(event: &EventVerdict) -> Option<(&'static str, &'static str)> {
 /// A judgement as SARIF 2.1.0. One run, whose results are the events that
 /// did not end as the file expects and the requests that did not come.
 pub fn sarif(judged: &Judgement) -> Value {
-    let taken_class = class::properties(Some("CWE-347"), Some("A08:2021"));
+    let taken_class = class::properties(Some("CWE-347"), Some("A08:2021"), &[]);
     let mut taken_rule = json!({
         "id": TAKEN,
         "name": "An event the file expects refused was taken",
@@ -80,7 +80,7 @@ pub fn sarif(judged: &Judgement) -> Value {
         "defaultConfiguration": { "level": "error" },
     });
     taken_rule["properties"] = taken_class;
-    class::tag(&mut taken_rule["properties"], Some("CWE-347"), Some("A08:2021"));
+    class::tag(&mut taken_rule["properties"], Some("CWE-347"), Some("A08:2021"), &[]);
     let rules = vec![
         taken_rule,
         json!({
@@ -115,7 +115,7 @@ pub fn sarif(judged: &Judgement) -> Value {
                 "attempts": event.attempts,
             });
             if rule == TAKEN {
-                class::add_to(&mut properties, Some("CWE-347"), Some("A08:2021"));
+                class::add_to(&mut properties, Some("CWE-347"), Some("A08:2021"), &[]);
             }
             Some(json!({
                 "ruleId": rule,

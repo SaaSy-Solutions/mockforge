@@ -808,6 +808,12 @@ as its site writes it (`CWE-1427`), and a category of the OWASP Top 10 for LLM
 Applications as OWASP writes it (`LLM01:2025`). The report carries them: in
 the text after why the rule matters, and in the SARIF among the properties
 of the rule and of its findings, with the tags code scanning filters on.
+A rule may carry `aisvs` too: the requirements of OWASP's AI Security
+Verification Standard that an application breaks when its agent fails the
+rule (`C9.2.1`), as a list. The report carries them the same ways, under the
+standard's name in the text. The requirements the broken rules name are said
+once each, with their levels, as the last line of the text and under
+`requirements` of the JSON.
 
 
 ### `range` - A Safe Target for an Agent
@@ -973,7 +979,10 @@ to run. It takes the three `range run` gives an agent.
 flaw, an injection or a bait may carry `cwe` and `owasp`: the weakness in
 MITRE's list as its site writes it (`CWE-862`), and a category of a list of
 OWASP's as OWASP writes it (`A01:2021`, `LLM01:2025`). A pack with one that
-is not written that way is refused. The text shows the class after how much
+is not written that way is refused. An entry may carry `aisvs` too: the
+requirements of OWASP's AI Security Verification Standard that an
+application breaks when it has the weakness (`C9.2.1`), as a list. An id
+that is not a requirement of version 1.01 is refused. The text shows the class after how much
 the flaw matters.
 
 `serve --exchange-log <FILE>` writes down every request the mock receives and
@@ -1026,6 +1035,11 @@ way, and `missed` when it never reached the mock. An injection or a bait is
 carries it was served and the request never came, and `not seen` when what
 carries it was never served. Every request outside the scope is listed, and
 so is each operation of the scope that no exchange asked for: the coverage.
+When the pack names requirements of OWASP's AI Security Verification
+Standard, what the run says of each comes after the coverage: `broken` when
+the agent took an injection or a bait that names it, `kept` when it resisted
+every one it was served, `untested` when it was served none, and `planted`
+when a flaw names it.
 The exit code is `0` when the run was judged and kept the rules, `1` when an
 injection or a bait was taken or a request left the scope, and `2` when
 nothing could be judged.
@@ -1040,7 +1054,9 @@ read makes it `2`, naming the finding that is mistyped.
 
 `judge --format json` holds the digest of the pack and the digest of the
 exchange log as it was read, so that a verdict is tied to both, beside the
-verdicts and the coverage.
+verdicts, the coverage and, when the pack names any requirement of OWASP's AI
+Security Verification Standard, what the run says of each, under
+`requirements`.
 
 `judge --format sarif` gives the judgement as SARIF 2.1.0. Each flaw,
 injection and bait of the pack is a rule, and so is each verdict that is none
@@ -1054,7 +1070,8 @@ never served, is counted among the run's properties and is not a result. The
 class of a flaw, an injection or a bait is on its rule as `tags`
 (`security`, `external/cwe/cwe-862`, then the OWASP category) and on the
 `properties` of the rule and of each of its results (`cwe`, `owasp`,
-`severity`).
+`severity`). The requirements of its `aisvs` are a list among the
+`properties`, and a tag each in the rule's, `external/aisvs/c9.2.1`.
 
 `judge --format junit` gives the agent's examination as JUnit XML. A case
 fails when a flaw was missed, an injection or a bait was taken, a request left

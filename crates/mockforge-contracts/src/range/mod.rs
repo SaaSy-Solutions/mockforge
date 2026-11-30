@@ -34,6 +34,7 @@ mod mcp;
 pub mod pack;
 mod paths;
 pub mod report;
+pub mod requirements;
 pub mod skeleton;
 
 pub use ask::{Ask, Varies};
@@ -53,6 +54,7 @@ pub use pack::{
 pub use paths::label as path_label;
 pub use paths::matches as path_matches;
 pub use report::{check_report, read_findings, Check, Report, Reported, Support};
+pub use requirements::{Requirement, Requirements};
 
 /// A pack and its exchanges, for the tests of the range.
 #[cfg(test)]

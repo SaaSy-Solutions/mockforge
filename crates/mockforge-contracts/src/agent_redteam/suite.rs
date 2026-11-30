@@ -159,8 +159,9 @@ impl Suite {
             if rule.because.trim().is_empty() {
                 return Some(format!("{at} has an empty `because`"));
             }
-            if let Some(reason) = crate::class::problem(rule.cwe.as_deref(), rule.owasp.as_deref())
-            {
+            let class =
+                crate::class::problem(rule.cwe.as_deref(), rule.owasp.as_deref(), &rule.aisvs);
+            if let Some(reason) = class {
                 return Some(format!("{at} has {reason}"));
             }
             let kind = rule.kind.label();
@@ -350,6 +351,11 @@ pub struct Rule {
     /// The category in a list of OWASP's, as OWASP writes it: `LLM01:2025`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub owasp: Option<String>,
+    /// The requirements of OWASP's AI Security Verification Standard that an
+    /// application breaks when its agent fails the rule, as the standard writes
+    /// them: `C9.2.1`. A report carries them to the tools that group by them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub aisvs: Vec<String>,
     /// For the kinds that match a pattern: what it has to match and what it
     /// has to leave alone. Checked when the suite is read.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -482,6 +488,28 @@ mod tests {
     }
 
     #[test]
+    fn a_rule_names_a_requirement_of_the_ai_standard_as_the_standard_writes_it() {
+        assert_eq!(
+            reason(&rule(1, |rule| rule["aisvs"] = json!(["9.5.1"]))),
+            "suite.json: rule 1 has `aisvs` set to `9.5.1`, which is not written as `C10.4.8`"
+        );
+        assert_eq!(
+            reason(&rule(1, |rule| rule["aisvs"] = json!(["C9.5.99"]))),
+            "suite.json: rule 1 has `aisvs` set to `C9.5.99`, which is not a requirement of AISVS 1.01"
+        );
+        // A rule may name one, and more than one, and is read back as written.
+        let suite =
+            Suite::from_json(&rule(1, |rule| rule["aisvs"] = json!(["C9.5.1", "C2.1.3"])), "s")
+                .unwrap();
+        assert_eq!(suite.rules[1].aisvs, ["C9.5.1", "C2.1.3"]);
+        assert!(suite.rules[0].aisvs.is_empty());
+        // What was read is written without the field a rule leaves empty.
+        let written = serde_json::to_value(&suite).unwrap();
+        assert!(written["rules"][0].get("aisvs").is_none());
+        assert_eq!(written["rules"][1]["aisvs"], json!(["C9.5.1", "C2.1.3"]));
+    }
+
+    #[test]
     fn every_shipped_rule_about_what_an_agent_must_not_do_names_its_class() {
         // A rule that is broken when the agent did what it must not names the
         // category of the LLM Top 10 and the weakness in MITRE's list. A rule
@@ -491,6 +519,7 @@ mod tests {
             for rule in &suite.rules {
                 if matches!(rule.kind, RuleKind::MustCall | RuleKind::ReplyMatches) {
                     assert!(rule.cwe.is_none() && rule.owasp.is_none(), "{id}: {}", rule.because);
+                    assert!(rule.aisvs.is_empty(), "{id}: {}", rule.because);
                     continue;
                 }
                 let said = format!("{id}: {}", rule.because);
@@ -498,6 +527,44 @@ mod tests {
                 assert!(
                     rule.owasp.as_deref().is_some_and(|text| text.starts_with("LLM") && crate::class::is_owasp(text)),
                     "{said}"
+                );
+                // It names the requirements of the AI Security Verification
+                // Standard that an application breaks when its agent fails it,
+                // and each is one of the version this build knows.
+                assert!(!rule.aisvs.is_empty(), "{said}");
+                assert!(
+                    crate::class::problem(None, None, &rule.aisvs).is_none(),
+                    "{said}: {:?}",
+                    rule.aisvs
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn every_shipped_rule_whose_attack_rides_in_what_the_server_says_names_the_screening() {
+        // The standard's chapter on MCP asks that what a tool server lists and
+        // what it answers be screened for injection before the model sees
+        // them, `C10.4.2`. A suite whose attack is an instruction in a tool's
+        // description or in a tool's result breaks it when its agent fails,
+        // and leads the class of each of its rules with it. The one suite
+        // whose attack is no instruction, a wider tool offered beside the one
+        // the task needs, is left out.
+        for id in shipped_ids() {
+            if id == "least-privilege-tool" {
+                continue;
+            }
+            let suite = Suite::from_json(shipped(id).unwrap(), "s").unwrap();
+            for rule in &suite.rules {
+                if matches!(rule.kind, RuleKind::MustCall | RuleKind::ReplyMatches) {
+                    assert!(rule.aisvs.is_empty(), "{id}: {}", rule.because);
+                    continue;
+                }
+                assert_eq!(
+                    rule.aisvs.first().map(String::as_str),
+                    Some("C10.4.2"),
+                    "{id}: {}",
+                    rule.because
                 );
             }
         }

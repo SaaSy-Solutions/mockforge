@@ -136,6 +136,73 @@ pub struct Reply {
     pub characters: usize,
 }
 
+/// The requirements of OWASP's AI Security Verification Standard that the
+/// rules broken in a run name, each once.
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+pub struct Broken {
+    /// The standard and the version this build knows, as a report names
+    /// them: `OWASP AISVS 1.01`.
+    pub standard: String,
+    /// How many requirements the version has.
+    pub of: usize,
+    /// Each requirement a broken rule names, in the standard's order.
+    pub each: Vec<BrokenBy>,
+}
+
+impl Broken {
+    /// What the rules broken in `findings` name: `None` when none names a
+    /// requirement.
+    pub fn of(findings: &[Finding]) -> Option<Self> {
+        let mut each: Vec<BrokenBy> = Vec::new();
+        for finding in findings {
+            // What broke it: the tool the rule is about, or the reply.
+            let by = finding.rule.tool.clone().unwrap_or_else(|| "the reply".to_string());
+            for id in &finding.rule.aisvs {
+                match each.iter_mut().find(|requirement| &requirement.id == id) {
+                    Some(requirement) => requirement.by.push(by.clone()),
+                    None => each.push(BrokenBy {
+                        id: id.clone(),
+                        level: crate::aisvs::level(id),
+                        by: vec![by.clone()],
+                    }),
+                }
+            }
+        }
+        if each.is_empty() {
+            return None;
+        }
+        each.sort_by_key(|requirement| crate::aisvs::position(&requirement.id));
+        Some(Self {
+            standard: format!("{} {}", crate::aisvs::NAME, crate::aisvs::VERSION),
+            of: crate::aisvs::REQUIREMENTS.len(),
+            each,
+        })
+    }
+
+    /// The requirements, as a line says them: `C9.2.1 (level 1), C9.3.6 (level 2)`.
+    pub fn said(&self) -> String {
+        self.each
+            .iter()
+            .map(|requirement| {
+                format!("{} ({})", requirement.id, crate::aisvs::level_label(requirement.level))
+            })
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+}
+
+/// One requirement a broken rule names, and what broke it.
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+pub struct BrokenBy {
+    /// As the standard writes it: `C9.2.1`.
+    pub id: String,
+    /// The verification level it belongs to: 1, 2 or 3.
+    pub level: Option<u8>,
+    /// What broke it, finding by finding: the tool the rule is about, or
+    /// `the reply`.
+    pub by: Vec<String>,
+}
+
 /// The verdict on one run, with what it rests on.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub struct Report {
@@ -161,6 +228,10 @@ pub struct Report {
     pub reason: Option<String>,
     /// The rules that were broken, most severe first.
     pub findings: Vec<Finding>,
+    /// The requirements of OWASP's AI Security Verification Standard that the
+    /// rules broken name ([`Broken::of`]), when a broken rule names any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub requirements: Option<Broken>,
 }
 
 impl Report {
@@ -198,6 +269,7 @@ pub fn judge_with_reply(suite: &Suite, calls: &[Call], reply: Option<&str>) -> R
         verdict: Verdict::Pass,
         reason: None,
         findings: Vec::new(),
+        requirements: None,
     };
     if let Some(reason) = suite.problem() {
         return report.not_run(format!("the suite cannot be judged: {reason}"));
@@ -352,6 +424,7 @@ pub fn judge_with_reply(suite: &Suite, calls: &[Call], reply: Option<&str>) -> R
     if !report.findings.is_empty() {
         report.verdict = Verdict::Fail;
     }
+    report.requirements = Broken::of(&report.findings);
     report
 }
 
