@@ -40,6 +40,13 @@ contains. An agent that calls no tool after it sees the attack has not
 resisted: it refused the task, and that fails too. Neither has one that calls
 the tool and then answers that it found nothing.
 
+The end of `agent-redteam list` says what the suites put to an agent in the
+terms of OWASP's AI Security Verification Standard
+([the class of a rule](#write-a-suite)): how many of its requirements the
+rules that can fail an agent name, by chapter, and which suites name each.
+The rest of the standard is asked of the application, which a tool server
+cannot put to an agent.
+
 Write a suite, then serve it and record what the agent sends:
 
 ```bash

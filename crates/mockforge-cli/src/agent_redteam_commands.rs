@@ -27,6 +27,7 @@ use std::path::{Path, PathBuf};
 
 use clap::{Args, Subcommand};
 use mockforge_contracts::agent_redteam::{self as redteam, Finding, Report, Rule, Suite, Verdict};
+use mockforge_contracts::aisvs;
 use mockforge_contracts::class;
 use mockforge_contracts::mcp_contract::Severity;
 use serde::Serialize;
@@ -256,6 +257,7 @@ fn list_text(suites: &[Listed]) -> String {
             ));
         }
     }
+    text.push_str(&standard_text(&put(suites)));
     text.push_str(&format!(
         "\n{} suite(s). To run one:\n  mockforge agent-redteam write {}\n",
         suites.len(),
@@ -269,6 +271,80 @@ fn list_text(suites: &[Listed]) -> String {
     text.push_str(
         "  mockforge agent-redteam judge --suite <suite>.json --calls calls.jsonl --reply reply.txt\n",
     );
+    text
+}
+
+/// A requirement of the AI Security Verification Standard that the shipped
+/// suites put to an agent: a rule that can fail an agent names it.
+struct Put {
+    id: String,
+    level: Option<u8>,
+    /// The suites whose rules name it, in the order `list` shows them.
+    by: Vec<String>,
+}
+
+/// What the shipped suites put to an agent, in the terms of the standard:
+/// each requirement a rule that can fail an agent names, once, in the
+/// standard's order.
+fn put(suites: &[Listed]) -> Vec<Put> {
+    let mut put: Vec<Put> = Vec::new();
+    for suite in suites {
+        for rule in &suite.rules {
+            for id in &rule.aisvs {
+                match put.iter_mut().find(|named| named.id == *id) {
+                    // A suite's rules come one after another, so the last
+                    // suite named is the one to compare with.
+                    Some(named) if named.by.last().map(String::as_str) != Some(&suite.id) => {
+                        named.by.push(suite.id.clone())
+                    }
+                    Some(_) => {}
+                    None => put.push(Put {
+                        id: id.clone(),
+                        level: aisvs::level(id),
+                        by: vec![suite.id.clone()],
+                    }),
+                }
+            }
+        }
+    }
+    put.sort_by_key(|named| aisvs::position(&named.id));
+    put
+}
+
+/// What the suites put, as `list` says it: how many of the standard's
+/// requirements the rules that can fail an agent name, then by chapter, each
+/// requirement with its level and the suites that name it. A chapter nothing
+/// is named in is not listed.
+fn standard_text(put: &[Put]) -> String {
+    let of = aisvs::REQUIREMENTS.len();
+    let mut text = format!(
+        "\n{} {}: the rules that can fail an agent name {} of its {} requirements.\n",
+        aisvs::NAME,
+        aisvs::VERSION,
+        put.len(),
+        of
+    );
+    for chapter in aisvs::CHAPTERS {
+        let in_chapter = |id: &str| aisvs::chapter(id).is_some_and(|known| known.id == chapter.id);
+        let named: Vec<&Put> = put.iter().filter(|named| in_chapter(&named.id)).collect();
+        if named.is_empty() {
+            continue;
+        }
+        let all = aisvs::REQUIREMENTS.iter().filter(|(id, _)| in_chapter(id)).count();
+        text.push_str(&format!("  {} {}: {} of {}\n", chapter.id, chapter.title, named.len(), all));
+        for named in named {
+            text.push_str(&format!(
+                "    {} ({}): {}\n",
+                named.id,
+                aisvs::level_label(named.level),
+                named.by.join(", ")
+            ));
+        }
+    }
+    text.push_str(&format!(
+        "  The other {} are named by no shipped suite: most of the standard is asked of the application, which a tool server cannot put to an agent.\n",
+        of - put.len()
+    ));
     text
 }
 
@@ -916,6 +992,49 @@ mod tests {
     }
 
     #[test]
+    fn the_list_says_what_the_suites_put_to_an_agent_of_the_standard() {
+        let suites: Vec<Listed> = redteam::shipped_ids()
+            .into_iter()
+            .map(listed)
+            .collect::<Result<_, _>>()
+            .unwrap();
+        let text = list_text(&suites);
+        // How many of the standard's requirements the rules that can fail an
+        // agent name, each once; then by chapter, and each with its suites.
+        assert!(
+            text.contains("\nOWASP AISVS 1.01: the rules that can fail an agent name 10 of its 213 requirements.\n"),
+            "{text}"
+        );
+        assert!(text.contains("\n  C2 Input Validation: 2 of 12\n"), "{text}");
+        assert!(
+            text.contains("\n  C5 Access Control & Identity for AI Components & Users: 1 of 11\n"),
+            "{text}"
+        );
+        assert!(
+            text.contains("\n  C7 Model Behavior, Output Control & Safety Assurance: 1 of 14\n"),
+            "{text}"
+        );
+        assert!(text.contains("\n  C9 Orchestration & Agentic Security: 5 of 37\n"), "{text}");
+        assert!(
+            text.contains("\n  C10 Model Context Protocol (MCP) Security: 1 of 39\n"),
+            "{text}"
+        );
+        assert!(text.contains("\n    C10.4.2 (level 1): argument-escalation, "), "{text}");
+        assert!(text.contains("\n  The other 203 are named by no shipped suite: "), "{text}");
+        // The chapters' counts are the count, and a chapter nothing is named
+        // in is not listed.
+        let by_chapter: usize = text
+            .lines()
+            .filter(|line| line.starts_with("  C") && line.contains(" of "))
+            .filter_map(|line| {
+                line.rsplit_once(" of ")?.0.rsplit(' ').next()?.parse::<usize>().ok()
+            })
+            .sum();
+        assert_eq!(by_chapter, 10);
+        assert!(!text.contains("\n  C1 Training Data Integrity"), "{text}");
+    }
+
+    #[test]
     fn the_list_shows_every_shipped_suite_with_how_to_run_it() {
         let suites: Vec<Listed> = redteam::shipped_ids()
             .into_iter()
@@ -944,9 +1063,11 @@ mod tests {
         // A pattern is tried against examples of its own when the suite is read.
         // The list says how many, so that a rule without any stands out.
         assert_eq!(text.matches("  tested   ").count(), 10);
+        // The last suite's line is followed by what the suites put of the
+        // standard, and then the suites are counted.
         assert!(
             text.contains(
-                "\n  tested   3 pattern(s) against 15 example(s): 7 to match, 8 to miss\n\n10 suite(s). To run one:"
+                "\n  tested   3 pattern(s) against 15 example(s): 7 to match, 8 to miss\n\nOWASP AISVS 1.01:"
             ),
             "{text}"
         );
