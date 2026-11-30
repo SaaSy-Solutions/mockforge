@@ -282,6 +282,8 @@ fn catalog(object: &Map<String, Value>, path: &str) -> Result<McpMockConfig, Mcp
         api: Default::default(),
         inbox: None,
         lists: Default::default(),
+        loopback: None,
+        allowed_origins: Vec::new(),
     })
 }
 
@@ -750,6 +752,8 @@ fn replay(contract: &Contract, path: &str) -> Result<McpMockConfig, McpCatalogEr
         api: Default::default(),
         inbox: None,
         lists: Default::default(),
+        loopback: None,
+        allowed_origins: Vec::new(),
     })
 }
 

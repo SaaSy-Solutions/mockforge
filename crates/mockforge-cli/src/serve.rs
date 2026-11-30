@@ -2381,6 +2381,18 @@ pub async fn handle_serve(
             // A tool that is an operation of the mock's own API asks the app once it
             // is whole, below.
             mcp_tools = Some(catalog.api.clone());
+            // A server on this machine answers the mock only under this
+            // machine's name and address, as the standard's chapter on MCP asks.
+            catalog.loopback = Some(mockforge_http::mcp_mock::is_this_machine(&config.http.host));
+            // The pages the server's CORS policy allows may reach the mock
+            // from wherever they are served.
+            catalog.allowed_origins = config
+                .http
+                .cors
+                .as_ref()
+                .filter(|cors| cors.enabled)
+                .map(|cors| cors.allowed_origins.clone())
+                .unwrap_or_default();
             http_app = http_app.merge(mockforge_http::mcp_mock::router(catalog.clone()));
             println!(
                 "✅ Mock MCP server available at POST /mcp (JSON-RPC: initialize, tools/list, tools/call, resources/list, prompts/list)"

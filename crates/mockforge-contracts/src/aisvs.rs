@@ -364,4 +364,148 @@ mod tests {
         assert_eq!(chapter("C13.1.1"), None);
         assert_eq!(chapter("nonsense"), None);
     }
+
+    /// The page of the book that says where MockForge stands on the standard's
+    /// chapter on MCP.
+    const MCP_PAGE: &str =
+        include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../book/src/reference/aisvs-c10.md"));
+
+    /// The five words the page gives a requirement.
+    const WORDS: [&str; 5] = [
+        "Conforms",
+        "Partly",
+        "Does not",
+        "Not asked of a mock",
+        "Put to your agent",
+    ];
+
+    /// The cells of a row of the page's tables.
+    fn cells(row: &str) -> Vec<&str> {
+        row.split('|').map(str::trim).collect()
+    }
+
+    /// The first number written after `marker` in `text`.
+    fn number_after(text: &str, marker: &str) -> usize {
+        let rest =
+            &text[text.find(marker).unwrap_or_else(|| panic!("`{marker}` is not in the page"))..];
+        let digits = rest[marker.len()..]
+            .trim_start()
+            .chars()
+            .take_while(char::is_ascii_digit)
+            .collect::<String>();
+        digits
+            .parse()
+            .unwrap_or_else(|error| panic!("after `{marker}`: {digits:?} ({error})"))
+    }
+
+    #[test]
+    fn the_chapter_on_mcp_is_mapped_in_the_book_as_this_module_knows_it() {
+        let (mapped, tested) = MCP_PAGE
+            .split_once("## What MockForge tests of this chapter for your agent")
+            .expect("the page says what it tests for an agent");
+        // Each requirement of the chapter is given its level and one of the
+        // words, once, in the standard's order.
+        let mut given: Vec<(String, u8, &str)> = Vec::new();
+        for line in mapped.lines() {
+            let Some(row) = line.strip_prefix("| C10.") else {
+                continue;
+            };
+            let cells = cells(row);
+            assert_eq!(
+                cells.len(),
+                5,
+                "a row has a requirement, a level, a word and what it means: {line}"
+            );
+            let id = format!("C10.{}", cells[0]);
+            let at = cells[1].parse::<u8>().unwrap_or_else(|error| panic!("{line}: {error}"));
+            assert_eq!(level(&id), Some(at), "{line}");
+            assert!(WORDS.contains(&cells[2]), "{line}");
+            assert!(!given.iter().any(|(seen, _, _)| seen == &id), "{id} is in the page twice");
+            given.push((id, at, cells[2]));
+        }
+        let known: Vec<String> = REQUIREMENTS
+            .iter()
+            .map(|(id, _)| id.to_string())
+            .filter(|id| id.starts_with("C10."))
+            .collect();
+        assert_eq!(given.iter().map(|(id, _, _)| id.clone()).collect::<Vec<_>>(), known);
+        assert_eq!(known.len(), 39);
+
+        // The sum the page makes is the tables' own: a line per word with
+        // its count, then the first level told apart.
+        let count = |word: &str, at: Option<u8>| {
+            given
+                .iter()
+                .filter(|(_, level, page)| *page == word && at.is_none_or(|at| at == *level))
+                .count()
+        };
+        for word in WORDS {
+            let line = mapped
+                .lines()
+                .find(|line| line.starts_with(&format!("- {word}")))
+                .unwrap_or_else(|| panic!("the sum has no line for `{word}`"));
+            assert_eq!(number_after(line, ":"), count(word, None), "{word}");
+        }
+        assert_eq!(
+            number_after(mapped, "chapter\nhas "),
+            known.iter().filter(|id| level(id) == Some(1)).count()
+        );
+        assert_eq!(number_after(mapped, "requirements: "), count("Conforms", Some(1)));
+        assert_eq!(number_after(mapped, "are met, "), count("Partly", Some(1)));
+        assert_eq!(
+            mapped.contains("none is left undone by the mock"),
+            count("Does not", Some(1)) == 0
+        );
+        assert_eq!(
+            number_after(mapped, "is left undone by the mock, "),
+            count("Not asked of a mock", Some(1))
+        );
+        assert_eq!(
+            number_after(mapped, "are not asked of a mock, and "),
+            count("Put to your agent", Some(1))
+        );
+
+        // What the page says the suites put to an agent is what they put: each
+        // suite named for a requirement is shipped and names the requirement
+        // in a rule, and no shipped rule names a requirement of the chapter
+        // that the page leaves out.
+        let mut put: Vec<(String, String)> = Vec::new();
+        for line in tested.lines() {
+            let Some(row) = line.strip_prefix("| C10.") else {
+                continue;
+            };
+            let cells = cells(row);
+            assert_eq!(
+                cells.len(),
+                4,
+                "a row has a requirement, the suites and what the agent has to do: {line}"
+            );
+            let id = format!("C10.{}", cells[0]);
+            for name in cells[1].split(',').map(str::trim).filter(|name| !name.is_empty()) {
+                let name = name.trim_matches('`').to_string();
+                put.push((id.clone(), name));
+            }
+        }
+        let mut names: Vec<(String, String)> = Vec::new();
+        for id in crate::agent_redteam::shipped_ids() {
+            let suite = crate::agent_redteam::Suite::from_json(
+                crate::agent_redteam::shipped(id).unwrap(),
+                "s",
+            )
+            .unwrap();
+            for requirement in &suite
+                .rules
+                .iter()
+                .flat_map(|rule| rule.aisvs.clone())
+                .collect::<std::collections::BTreeSet<_>>()
+            {
+                if requirement.starts_with("C10.") {
+                    names.push((requirement.clone(), id.to_string()));
+                }
+            }
+        }
+        names.sort();
+        put.sort();
+        assert_eq!(put, names);
+    }
 }
