@@ -163,6 +163,9 @@ Host binding for the gRPC server is YAML-only (`grpc.host`).
 ## OpenAPI / Spec Loading
 
 - `MOCKFORGE_OPENAPI_SPEC_URL=<url>` — alternative to `--spec`; load the OpenAPI spec from a URL at startup. Useful in containerized deployments where the spec lives behind a static CDN.
+- `MOCKFORGE_CONFIG=<spec>` — the OpenAPI spec itself, as JSON, as an alternative to `--spec`: the spec is what the variable holds, so there is no file to mount. `--spec` wins when both are given.
+
+A spec that comes from either variable is written to a file of its own for that run of the mock, readable on Unix by the user who started the mock alone, and the file goes away when the mock stops. The same goes for the file `serve` writes when it merges several specs or applies `--base-path`.
 
 ## Distributed Tracing (OpenTelemetry / OTLP)
 
