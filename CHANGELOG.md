@@ -67,6 +67,7 @@
 ### Changed
 
 - **[DevX]** A pull request waits less for the shared self-hosted runners. The security audit, the two jobs that detect what changed, and the `Test (1.96.0)` summary run on GitHub-hosted runners, which are free on a public repository. On 2026-11-25 the audit did 39 seconds of work after two hours in that queue. `Test (1.96.0)` is a required check: a pull request cannot merge when the Rust lane failed, was cancelled or never ran. The spell check and the changelog validation run GitHub-hosted too: each waited 34 minutes in that queue for ten seconds of work.
+- **[DevX]** Jobs that need no Rust build run on GitHub-hosted runners, free on this public repository, instead of waiting for the Hetzner pool: the CVE packs', the CVE monitor's, the issue reference tools' and the migration guard's. Per-CVE Rule Packs had waited from 16 to 96 minutes in that queue for 70 seconds of work. A pull request labelled `ci:hosted` runs its Rust jobs on GitHub-hosted runners too, to measure a cold build on a small runner against a warm one that waits in the queue; without the label nothing changes.
 
 ### Changed
 
