@@ -153,11 +153,39 @@ impl ConformanceConfig {
 /// Generates k6 scripts for OpenAPI 3.0.0 conformance testing
 pub struct ConformanceGenerator {
     config: ConformanceConfig,
+    /// #1788 — load plan; `None` keeps `vus: 1, iterations: 1` (#980).
+    load: Option<crate::conformance::load::LoadPlan>,
 }
 
 impl ConformanceGenerator {
     pub fn new(config: ConformanceConfig) -> Self {
-        Self { config }
+        Self { config, load: None }
+    }
+
+    /// #1788 — emit k6 scenarios for `--vus` / `-d` / `--rps` instead of the
+    /// single iteration. Only meaningful for custom-check-only scripts.
+    #[must_use]
+    pub fn with_load(mut self, plan: Option<crate::conformance::load::LoadPlan>) -> Self {
+        self.load = plan;
+        self
+    }
+
+    /// Requests one run of the default function sends for the custom checks:
+    /// sum of `repeat.count` over the (filtered) checks times `chain_iterations`.
+    fn custom_requests_per_iteration(&self) -> u64 {
+        let Some(path) = &self.config.custom_checks_file else {
+            return 1;
+        };
+        let Ok(mut cfg) = CustomConformanceConfig::from_file(path) else {
+            return 1;
+        };
+        if let Some(pattern) = &self.config.custom_filter {
+            if let Ok(re) = regex::Regex::new(pattern) {
+                cfg.custom_checks.retain(|c| re.is_match(&c.name) || re.is_match(&c.path));
+            }
+        }
+        let per_chain: u64 = cfg.custom_checks.iter().map(|c| c.repeat.count.max(1) as u64).sum();
+        (per_chain * cfg.chain_iterations.max(1) as u64).max(1)
     }
 
     /// Generate the conformance test k6 script
@@ -181,8 +209,15 @@ impl ConformanceGenerator {
 
         // Options: 1 VU, 1 iteration (functional test, not load test)
         script.push_str("export const options = {\n");
-        script.push_str("  vus: 1,\n");
-        script.push_str("  iterations: 1,\n");
+        match &self.load {
+            None => {
+                script.push_str("  vus: 1,\n");
+                script.push_str("  iterations: 1,\n");
+            }
+            Some(plan) => {
+                script.push_str(&plan.k6_options_js(self.custom_requests_per_iteration()));
+            }
+        }
         if self.config.skip_tls_verify {
             script.push_str("  insecureSkipTLSVerify: true,\n");
         }
@@ -219,8 +254,22 @@ impl ConformanceGenerator {
             }
         }
 
+        if self.load.is_some() {
+            script.push_str("const __mfFailSeen = {};\nlet __mfExported = 0;\n");
+        }
         // Failure detail collector — logs req/res info for failed checks via console.log
         script.push_str("function __captureFailure(checkName, res, expected) {\n");
+        if let Some(plan) = &self.load {
+            // Each VU is its own JS runtime, so the cap is per VU: a load run
+            // must not log one failure line per failed request.
+            let per_vu = crate::conformance::load::FAILURE_DETAILS_PER_CHECK
+                .div_ceil(plan.vus as usize)
+                .max(1);
+            script.push_str(&format!(
+                "  __mfFailSeen[checkName] = (__mfFailSeen[checkName] || 0) + 1;\n  if (__mfFailSeen[checkName] > {}) return;\n",
+                per_vu
+            ));
+        }
         script.push_str("  let bodyStr = '';\n");
         script.push_str("  try { if (res.body) { const __n = res.body.length; bodyStr = res.body.substring(0, 65536); if (__n > 65536) bodyStr = bodyStr + ' <truncated at 65536 bytes; full body was ' + __n + ' bytes>'; } else { bodyStr = ''; } } catch(e) { bodyStr = '<unreadable>'; }\n");
         script.push_str("  let reqHeaders = {};\n");
@@ -264,6 +313,15 @@ impl ConformanceGenerator {
         // entry from a clean one.
         if self.config.export_requests {
             script.push_str("function __captureExchange(checkName, res) {\n");
+            if let Some(plan) = &self.load {
+                if plan.export_cap > 0 {
+                    let per_vu = plan.export_cap.div_ceil(plan.vus as usize).max(1);
+                    script.push_str(&format!(
+                        "  if (__mfExported >= {}) return;\n  __mfExported++;\n",
+                        per_vu
+                    ));
+                }
+            }
             script.push_str("  try {\n");
             script.push_str("    let bodyStr = '';\n");
             script.push_str("    try { if (res.body) { const __n = res.body.length; bodyStr = res.body.substring(0, 65536); if (__n > 65536) bodyStr = bodyStr + ' <truncated at 65536 bytes; full body was ' + __n + ' bytes>'; } else { bodyStr = ''; } } catch(e) { bodyStr = '<unreadable>'; }\n");

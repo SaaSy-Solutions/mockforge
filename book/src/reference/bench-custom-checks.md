@@ -353,3 +353,80 @@ mockforge bench \
 `conformance-requests.json` so you can grep for what actually went on the
 wire. Without it, the bench still produces the standard
 `conformance-self-test.json` aggregate.
+
+## Load mode: `--vus`, `--rps` and `-d` (#1788)
+
+By default a `--conformance` run is one pass over the check list (#980). A
+custom-check file that has 8 checks sends 8 requests, however many `--vus`,
+`--rps` or `-d` you pass to a spec-driven or built-in conformance run (those
+flags are still ignored there, and the run says so).
+
+A **custom-check-only** run (`--conformance-custom` without `--spec`) is
+different: if you pass `--vus`, `--rps` or `-d` explicitly, it becomes a load
+run on both executors. Flags left at their clap defaults (10 VUs, 1m) never
+switch a run into load mode.
+
+```bash
+# 4 concurrent workers replay the list for 3 seconds
+mockforge bench --conformance --conformance-custom checks.yaml \
+  --target https://api.example.com --vus 4 -d 3s
+
+# at most 20 requests per second, for 3 seconds (60 requests)
+mockforge bench --conformance --conformance-custom checks.yaml \
+  --target https://api.example.com --rps 20 -d 3s
+
+# same, through k6
+mockforge bench --conformance --conformance-custom checks.yaml --use-k6 \
+  --target https://api.example.com --rps 20 -d 3s
+```
+
+| Flag | Native | `--use-k6` |
+|------|--------|------------|
+| `--vus N` | N workers, each looping over the whole list | `vus: N` with `duration` |
+| `-d 30s` | run length (default `1m` if only `--vus`/`--rps` is given) | same |
+| `--rps R` | cap on request starts per second across all workers | `constant-arrival-rate`; `--vus` is the VU pool. One iteration sends one pass of requests, so the rate is `R` requests per second, not iterations |
+| `--max-concurrency` | not used: it is the number of targets run in parallel with `--targets-file`. The per-target concurrency is `--vus` | same |
+
+Limits: `--vus` 1 to 1000 and `-d` 1s to 24h; anything else is an error. With
+`--rps` and no `--vus`, the pool is sized from the rate (one worker per request
+per second, between 10 and 200) so the clap default of 10 does not cap the rate;
+the run prints this, and warns when the achieved rate is under 90% of the cap.
+Checks that need exact wire bytes (header lists, `raw_path`) go out on the raw
+wire client, which opens a new connection for every request. Under load that
+also measures connection setup, and the run warns when such checks are present.
+Ctrl-C stops a native load run cleanly: in-flight requests finish, and the
+partial report and export are written with `load.interrupted: true`.
+
+With `--rps`, if `--vus` is too small to reach the rate (each worker waits for
+its response) the achieved rate is lower; `load.achieved_rps` in the report
+shows it. The last pass may be cut off when the duration ends. With
+`--targets-file`, each target runs its own load run in turn.
+
+How it composes with the YAML options:
+
+- `chain_iterations: N` and `repeat` happen inside one pass. A load run
+  repeats the whole pass, so `chain_iterations: 3` with 4 checks sends 12
+  requests per pass. Each pass starts with a fresh chain context (captured
+  cookies and variables do not leak between passes or workers).
+- `--rps` counts every request, including each member of a
+  `repeat: {mode: parallel}` burst. `--vus` does not bound a parallel burst:
+  a worker that reaches a check with `repeat: {count: 16, mode: parallel}`
+  sends 16 requests at once, so the requests in flight can reach
+  `--vus` times the largest parallel `count`. `load.peak_in_flight` in the
+  report shows what was reached.
+- Without `--vus`, `--rps` and `-d`, `chain_iterations` and `repeat` work as
+  before.
+
+Reporting under load:
+
+- `conformance-report.json` keeps the usual `checks` (passes and fails per check
+  name) and gains a `load` section. Native fills it per check: request count,
+  passes, fails, status distribution (`error` is a request with no response)
+  and latency (min, mean, p50, p95, p99, max in ms), plus `achieved_rps` and
+  `peak_in_flight`. Under k6 the per-check pass and fail counts are in the
+  report as usual and k6's own summary has the latency figures.
+- `--export-requests` is capped in a load run: the first 1000 exchanges are
+  kept (`--export-requests-cap N` changes it, `0` is unlimited), `load.export`
+  records how many were dropped. Failure details keep the first 5 per check
+  name, and wire-level network events the first 1000. Single-pass runs are not
+  capped.

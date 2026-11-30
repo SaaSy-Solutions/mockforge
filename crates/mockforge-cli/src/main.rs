@@ -2538,6 +2538,13 @@ enum Commands {
         #[arg(long)]
         export_requests: bool,
 
+        /// Cap on request/response pairs written by --export-requests when a
+        /// custom-check conformance run is a load run (--vus/--rps/-d with
+        /// --conformance-custom). Default 1000; 0 means unlimited. Single-pass
+        /// runs are never capped.
+        #[arg(long, value_name = "N")]
+        export_requests_cap: Option<usize>,
+
         /// Validate each request against the OpenAPI spec.
         ///
         /// Checks that request bodies match the spec's requestBody schema,
@@ -3078,7 +3085,18 @@ fn cli_command_name(cmd: &Commands) -> &'static str {
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    let cli = Cli::parse();
+    let matches = <Cli as CommandFactory>::command().get_matches();
+    let cli =
+        <Cli as clap::FromArgMatches>::from_arg_matches(&matches).unwrap_or_else(|e| e.exit());
+    // (vus, duration) typed on the command line, as opposed to clap defaults:
+    // conformance only switches to load mode for flags the user gave (#1788).
+    let bench_load_flags = {
+        let from_cli = |id: &str| {
+            matches.subcommand_matches("bench").and_then(|m| m.value_source(id))
+                == Some(clap::parser::ValueSource::CommandLine)
+        };
+        (from_cli("vus"), from_cli("duration"))
+    };
 
     // Read-only validation must precede telemetry and analytics initialization,
     // including when the caller inherited a configured analytics database.
@@ -3887,6 +3905,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
             use_k6,
             conformance_custom_filter,
             export_requests,
+            export_requests_cap,
             validate_requests,
             conformance_self_test,
             conformance_self_test_capture,
@@ -4026,6 +4045,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
                 use_k6,
                 conformance_custom_filter,
                 export_requests,
+                conformance_load: mockforge_bench::ConformanceLoadFlags {
+                    vus_explicit: bench_load_flags.0,
+                    duration_explicit: bench_load_flags.1,
+                    export_cap: export_requests_cap,
+                },
                 validate_requests,
                 conformance_self_test,
                 conformance_self_test_capture,
