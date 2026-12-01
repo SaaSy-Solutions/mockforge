@@ -37,11 +37,13 @@ async fn test_syntax_error_returns_errors_field() {
 
     let (status, body) = graphql_post(router, &json!({"query": "{ invalid {{"})).await;
 
-    // GraphQL spec says errors should still be 200
-    assert_eq!(status, StatusCode::OK);
+    // The GraphQL over HTTP specification: a document that does not parse is 400
+    assert_eq!(status, StatusCode::BAD_REQUEST);
     let errors = body.get("errors").expect("should have errors field");
     assert!(errors.is_array());
     assert!(!errors.as_array().unwrap().is_empty());
+    // Nothing was executed, so there is no data to send
+    assert!(body.get("data").is_none());
 }
 
 #[tokio::test]
@@ -52,7 +54,8 @@ async fn test_unknown_field_returns_error() {
     let (status, body) =
         graphql_post(router, &json!({"query": "{ nonExistentField { id } }"})).await;
 
-    assert_eq!(status, StatusCode::OK);
+    // The GraphQL over HTTP specification: a document that does not validate is 422
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
     let errors = body.get("errors").expect("should have errors field");
     assert!(!errors.as_array().unwrap().is_empty());
 
@@ -72,7 +75,7 @@ async fn test_missing_required_argument() {
     // The `user` field requires an `id` argument — omitting it should produce an error
     let (status, body) = graphql_post(router, &json!({"query": "{ user { id name } }"})).await;
 
-    assert_eq!(status, StatusCode::OK);
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
     let errors = body.get("errors");
     // async-graphql should report the missing required argument
     assert!(errors.is_some(), "missing required argument should produce errors");
@@ -84,7 +87,9 @@ async fn test_empty_query_string() {
 
     let (status, body) = graphql_post(router, &json!({"query": ""})).await;
 
-    assert_eq!(status, StatusCode::OK);
+    // The GraphQL over HTTP specification: a document that does not parse is
+    // 400, and an empty one parses as no document at all
+    assert_eq!(status, StatusCode::BAD_REQUEST);
     // An empty query should produce errors
     let errors = body.get("errors");
     assert!(errors.is_some(), "empty query should produce errors");
@@ -97,8 +102,9 @@ async fn test_missing_query_field_in_json() {
     // Send JSON without a "query" key — async-graphql treats the query as empty
     let (status, body) = graphql_post(router, &json!({"variables": {}})).await;
 
-    // async-graphql returns 200 with errors for a missing/empty query
-    assert_eq!(status, StatusCode::OK);
+    // The GraphQL over HTTP specification: the query is read as empty, and an
+    // empty document does not parse, which is 400
+    assert_eq!(status, StatusCode::BAD_REQUEST);
     let errors = body.get("errors");
     assert!(errors.is_some(), "missing query field should produce errors");
 }
@@ -130,15 +136,9 @@ async fn test_wrong_content_type() {
         .unwrap();
 
     let response = router.oneshot(request).await.unwrap();
-    // Should reject non-JSON content type
-    let status = response.status();
-    assert!(
-        status == StatusCode::BAD_REQUEST
-            || status == StatusCode::UNSUPPORTED_MEDIA_TYPE
-            || status == StatusCode::OK,
-        "unexpected status: {}",
-        status
-    );
+    // The GraphQL over HTTP specification: a content type the server does not
+    // read is 415
+    assert_eq!(response.status(), StatusCode::UNSUPPORTED_MEDIA_TYPE);
 }
 
 #[tokio::test]
@@ -149,7 +149,9 @@ async fn test_error_message_contains_location_info() {
     let (status, body) =
         graphql_post(router, &json!({"query": "query { users { id } invalid }"})).await;
 
-    assert_eq!(status, StatusCode::OK);
+    // The GraphQL over HTTP specification: a request error is refused, 400 for a
+    // document that does not parse and 422 for one that does not validate
+    assert!(status.is_client_error(), "unexpected status: {status}");
     if let Some(errors) = body.get("errors") {
         let first = &errors[0];
         // GraphQL errors should include location info

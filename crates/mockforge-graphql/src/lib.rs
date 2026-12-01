@@ -45,6 +45,23 @@
 //! # }
 //! ```
 //!
+//! ## Over HTTP
+//!
+//! The endpoint answers as the GraphQL over HTTP specification has it: `200 OK` for
+//! data, `294 Partial Success` for data with errors, `400` for a document that is
+//! not GraphQL, `422` for any other request error, and the media type the client's
+//! `Accept` header asks for. A mock of a server that answered from before the
+//! specification can answer as it did:
+//!
+//! ```rust,no_run
+//! use mockforge_graphql::{Wire, create_router_answering};
+//!
+//! # async fn example() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+//! let router = create_router_answering(None, Wire::Always200).await?;
+//! # Ok(())
+//! # }
+//! ```
+//!
 //! ## GraphQL Schema Example
 //!
 //! Define your GraphQL schema:
@@ -127,6 +144,7 @@
 //! ## Key Modules
 //!
 //! - [`executor`]: GraphQL query execution engine
+//! - [`over_http`]: the GraphQL over HTTP specification's rules for status codes and media types
 //! - [`schema`]: Schema parsing and validation
 //! - [`registry`]: Type and resolver registry
 //! - [`graphql_tracing`]: Distributed tracing integration
@@ -153,6 +171,8 @@ pub mod cache;
 pub mod executor;
 pub mod graphql_tracing;
 pub mod handlers;
+/// The GraphQL over HTTP specification's rules for what an answer puts on the wire
+pub mod over_http;
 /// Unified protocol server lifecycle implementation
 pub mod protocol_server;
 pub mod registry;
@@ -162,11 +182,15 @@ pub mod schema_watcher;
 pub mod subscriptions;
 
 pub use cache::{CacheConfig, CacheKey, CacheMiddleware, CacheStats, ResponseCache};
-pub use executor::{create_graphql_router, start_graphql_server, GraphQLExecutor};
+pub use executor::{
+    create_graphql_router, create_graphql_router_answering, start_graphql_server, GraphQLExecutor,
+    Wire,
+};
 pub use handlers::{
     GraphQLContext, GraphQLHandler, HandlerRegistry, HandlerResult, OperationType, VariableMatcher,
     VariablePattern,
 };
+pub use over_http::Client;
 pub use registry::GraphQLSchemaRegistry;
 pub use schema::GraphQLSchema;
 pub use schema_watcher::SchemaWatcher;
@@ -194,11 +218,21 @@ pub async fn start_with_latency(
     start_graphql_server(port, latency_profile).await
 }
 
-/// Create a GraphQL router with latency support
+/// Create a GraphQL router with latency support, answering as the GraphQL over
+/// HTTP specification has it
 pub async fn create_router(
     latency_profile: Option<LatencyProfile>,
 ) -> Result<axum::Router, Box<dyn std::error::Error + Send + Sync>> {
-    create_graphql_router(latency_profile).await
+    create_router_answering(latency_profile, Wire::Spec).await
+}
+
+/// Create a GraphQL router with latency support that puts its answers on the wire
+/// the given way
+pub async fn create_router_answering(
+    latency_profile: Option<LatencyProfile>,
+    wire: Wire,
+) -> Result<axum::Router, Box<dyn std::error::Error + Send + Sync>> {
+    create_graphql_router_answering(latency_profile, wire).await
 }
 
 #[cfg(test)]

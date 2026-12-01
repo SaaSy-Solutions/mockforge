@@ -78,6 +78,9 @@ pub(crate) struct ServeArgs {
     pub(crate) graphql: Option<PathBuf>,
     pub(crate) graphql_port: Option<u16>,
     pub(crate) graphql_upstream: Option<String>,
+    // Read where the GraphQL router is mounted, under the `graphql` feature.
+    #[cfg_attr(not(feature = "graphql"), allow(dead_code))]
+    pub(crate) graphql_always_200: bool,
     pub(crate) traffic_shaping: bool,
     pub(crate) bandwidth_limit: u64,
     pub(crate) burst_size: u64,
@@ -211,6 +214,7 @@ impl Default for ServeArgs {
             graphql: None,
             graphql_port: None,
             graphql_upstream: None,
+            graphql_always_200: false,
             traffic_shaping: false,
             bandwidth_limit: 0,
             burst_size: 0,
@@ -2230,10 +2234,17 @@ pub async fn handle_serve(
 
         // Mount the GraphQL router on the HTTP app at /graphql so it's reachable
         // on the same port as HTTP. Uses the library's default schema generator;
-        // the schema_path config hook is wired separately.
+        // the schema_path config hook is wired separately. The endpoint answers
+        // as the GraphQL over HTTP specification has it, unless the mock stands
+        // in for a server from before it.
         #[cfg(feature = "graphql")]
         {
-            match mockforge_graphql::create_router(None).await {
+            let wire = if serve_args.graphql_always_200 {
+                mockforge_graphql::Wire::Always200
+            } else {
+                mockforge_graphql::Wire::Spec
+            };
+            match mockforge_graphql::create_router_answering(None, wire).await {
                 Ok(gql_router) => {
                     http_app = http_app.merge(gql_router);
                     println!(

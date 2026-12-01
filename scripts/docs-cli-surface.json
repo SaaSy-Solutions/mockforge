@@ -4591,6 +4591,7 @@
       "--dry-run": 0,
       "--exchange-log": 1,
       "--graphql": 1,
+      "--graphql-always-200": 0,
       "--graphql-port": 1,
       "--graphql-upstream": 1,
       "--grpc-port": 1,
