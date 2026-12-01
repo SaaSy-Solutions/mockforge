@@ -114,7 +114,7 @@ data:
 ```yaml
 http:
   port: 3000                    # Server port
-  host: "0.0.0.0"              # Bind address (0.0.0.0 for all interfaces)
+  host: "0.0.0.0"              # Bind address (0.0.0.0 for all interfaces; 127.0.0.1 keeps the mock on this machine)
   cors_enabled: true           # Enable CORS headers
   request_timeout_secs: 30     # Request timeout in seconds
 ```

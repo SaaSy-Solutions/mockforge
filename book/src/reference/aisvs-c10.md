@@ -46,7 +46,7 @@ are not asked of a mock, and 3 are put to your agent.
 | --- | --- | --- | --- |
 | C10.1.1 | 1 | Conforms | The mock loads no MCP component: it is the one binary, built from a lock file that the security audit in CI reads on every change, and it fetches nothing at run time. A catalog is a file the operator names. |
 | C10.1.2 | 2 | Not asked of a mock | Which servers a client may talk to is the client's or the organisation's policy. MockForge's own client talks only to the server it is given. |
-| C10.1.3 | 2 | Does not | The mock and the stdio server run with the rights of whoever started them, in no sandbox of their own. Start the mock where it may write only its record log, and give a catalog you trust: a tool of a catalog can be an operation of the mock's own API. |
+| C10.1.3 | 2 | Does not | The mock and the stdio server run with the rights of whoever started them, in no sandbox of their own. The Docker image runs as a user of its own, `mockforge`, which keeps it from the host's files it was not given; a binary run by hand has whoever runs it. Start the mock where it may write only its record log, and give a catalog you trust: a tool of a catalog can be an operation of the mock's own API. |
 
 ## C10.2 Authentication and authorization
 
