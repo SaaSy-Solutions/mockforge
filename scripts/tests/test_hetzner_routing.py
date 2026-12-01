@@ -46,8 +46,16 @@ PLUGIN_MATRIX_ROUTE = '${{ matrix.os == \'ubuntu-latest\' && fromJSON(\'["self-h
 # GitHub-hosted for forks.
 TARGETS = {
     'ci.yml': ['test', 'ui-test', 'warning-gate', 'msrv'],
-    'registry-e2e.yml': ['registry-e2e', 'registry-e2e-rls'],
+    'registry-e2e.yml': [],
 }
+# Jobs that left the trusted route for the pooled one on 2026-12-01: hosted
+# for every event and every pull request but one of this repository labelled
+# `ci:pool`. The registry suite has steps for a hosted runner since a fork's
+# pull request ran it there (#1191); only the route changes. It was the last
+# check a merge needs that waited for the pool.
+POOLED_RUST_JOBS = {'registry-e2e.yml': ['registry-e2e', 'registry-e2e-rls']}
+# Every job that runs the Rust toolchain on the pool or hosted.
+RUST_JOBS = {**TARGETS, **POOLED_RUST_JOBS}
 # Jobs that took a slot in the shared pool to do seconds of work which every
 # pull request waits for. They run GitHub-hosted on every event, which is free
 # on this public repository, so that the two required checks and the
@@ -183,7 +191,7 @@ printf '%s %s (fixture)\n' "$probe" "$version"
 
 
 def rust_preflights():
-    for filename, ids in TARGETS.items():
+    for filename, ids in RUST_JOBS.items():
         # The audit keeps its Hetzner preflight beside the hosted steps.
         for job_id in ids + HOSTED[filename]:
             block = jobs(filename)[job_id]
@@ -249,6 +257,8 @@ class HetznerRoutingTest(unittest.TestCase):
         repository = 'SaaSy-Solutions/mockforge'
         self.assertEqual(route(jobs('integration-tests.yml')['integration-tests']), POOLED_ROUTE)
         self.assertEqual(route(jobs('source-install-smoke.yml')['smoke']), POOLED_ROUTE)
+        for job_id in POOLED_RUST_JOBS['registry-e2e.yml']:
+            self.assertEqual(route(jobs('registry-e2e.yml')[job_id]), POOLED_ROUTE)
         cases = [('pull_request', repository, [POOL_LABEL], LABELS),
                  ('pull_request', repository, [], 'ubuntu-latest'),
                  ('pull_request', 'someone/mockforge', [POOL_LABEL], 'ubuntu-latest'),
@@ -329,7 +339,7 @@ class HetznerRoutingTest(unittest.TestCase):
 
     def test_native_bootstrap_and_system_deletion_are_hosted_only(self):
         for filename in ('ci.yml', 'registry-e2e.yml'):
-            for job_id in TARGETS[filename] + HOSTED[filename]:
+            for job_id in RUST_JOBS[filename] + HOSTED[filename]:
                 block = jobs(filename)[job_id]
                 steps = re.split(r'(?=^\s+- (?:name|uses):)', block, flags=re.M)
                 for step in steps:
@@ -351,7 +361,7 @@ class HetznerRoutingTest(unittest.TestCase):
 
     def test_rust_jobs_isolate_cargo_home_by_existing_runner_identity(self):
         for filename in ('ci.yml', 'registry-e2e.yml'):
-            for job_id in TARGETS[filename] + HOSTED[filename]:
+            for job_id in RUST_JOBS[filename] + HOSTED[filename]:
                 block = jobs(filename)[job_id]
                 if 'uses: ./.github/actions/rust-toolchain' in block:
                     step = block.split('name: Set per-runner CARGO_HOME on Hetzner', 1)[1].split('- name:', 1)[0]
@@ -498,6 +508,8 @@ class HetznerRoutingTest(unittest.TestCase):
         exceptions = {('runner-health.yml', 'check'): 'ubuntu-latest',
                       ('integration-tests.yml', 'integration-tests'): POOLED_ROUTE,
                       ('source-install-smoke.yml', 'smoke'): POOLED_ROUTE,
+                      ('registry-e2e.yml', 'registry-e2e'): POOLED_ROUTE,
+                      ('registry-e2e.yml', 'registry-e2e-rls'): POOLED_ROUTE,
                       ('setup-action-smoke.yml', 'smoke'): 'ubuntu-latest',
                       ('advisory-watch.yml', 'audit'): 'ubuntu-latest',
                       ('docs-check.yml', 'docs'): 'ubuntu-latest',
@@ -556,10 +568,10 @@ class HetznerRoutingTest(unittest.TestCase):
                 with self.subTest(workflow=filename, job=job_id):
                     self.assertEqual(route(jobs(filename)[job_id]), trusted_route(filename))
 
-    def test_registry_service_jobs_use_trusted_route_and_read_only_preflight(self):
-        for job_id in ('registry-e2e', 'registry-e2e-rls'):
+    def test_registry_service_jobs_use_the_pooled_route_and_read_only_preflight(self):
+        for job_id in POOLED_RUST_JOBS['registry-e2e.yml']:
             block = jobs('registry-e2e.yml')[job_id]
-            self.assertEqual(route(block), ROUTE)
+            self.assertEqual(route(block), POOLED_ROUTE)
             preflight = block.split('name: Verify registry fixture capabilities on Hetzner', 1)[1].split('- name:', 1)[0]
             self.assertIn('docker info', preflight)
             self.assertIn('docker compose version', preflight)
@@ -569,9 +581,18 @@ class HetznerRoutingTest(unittest.TestCase):
             self.assertIn('libc.prctl', preflight)
             self.assertNotIn('sudo', preflight)
             self.assertNotIn('apt-get', preflight)
+            # A hosted runner builds with its four jobs, the pool with its two,
+            # and a cold build on a hosted runner has two hours.
+            width = block.split("name: Build at the runner's width", 1)[1].split('- name:', 1)[0]
+            self.assertIn("if: runner.environment == 'github-hosted'", width)
+            self.assertIn('echo "CARGO_BUILD_JOBS=4" >> "$GITHUB_ENV"', width)
+            self.assertLess(block.index('name: Use runner-persistent cargo target on Hetzner'),
+                            block.index("name: Build at the runner's width"))
+            self.assertRegex(block, r'(?m)^    timeout-minutes: 120$')
+        self.assertRegex(WORKFLOWS.joinpath('registry-e2e.yml').read_text(), r'(?m)^  CARGO_BUILD_JOBS: "2"$')
 
     def test_newly_moved_rust_actions_cannot_change_shared_defaults(self):
-        for filename, ids in TARGETS.items():
+        for filename, ids in RUST_JOBS.items():
             for job_id in ids + HOSTED[filename]:
                 block = jobs(filename)[job_id]
                 if 'uses: ./.github/actions/rust-toolchain' not in block:
