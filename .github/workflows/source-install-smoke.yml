@@ -22,9 +22,16 @@ concurrency:
 jobs:
   smoke:
     name: Install and Package Smoke (Rust 1.96)
-    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","linux","x64","rust"]') || 'ubuntu-latest' }}
-    # Two cold release builds at CARGO_BUILD_JOBS=2 on the shared Hetzner
-    # host overran 60 minutes on the first run after #1191.
+    # GitHub-hosted runners, free on this public repository, for every event
+    # and for every pull request but one of this repository labelled
+    # `ci:pool`: that one runs where its build directory stays warm between
+    # runs, the Hetzner pool. Until 2026-12-01 every run of a pull request of
+    # this repository waited for the pool, and its last two green runs then
+    # took 72 minutes each: two cold release builds at two cargo jobs. Its
+    # first hosted run took 19 minutes, sixteen and a half of them in the
+    # build and the install that reuses it.
+    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && contains(github.event.pull_request.labels.*.name, 'ci:pool')) && fromJSON('["self-hosted","linux","x64","rust"]') || 'ubuntu-latest' }}
+    # One cold release build, and an install that reuses what it built.
     timeout-minutes: 120
     env:
       RUSTUP_TOOLCHAIN: "1.96.0"
@@ -61,6 +68,18 @@ jobs:
         env:
           MOCKFORGE_RUNNER_TARGET_MAX_GB: ${{ vars.MOCKFORGE_RUNNER_TARGET_MAX_GB || '25' }}
         run: bash scripts/ci/guard-runner-cargo-targets.sh && bash scripts/ci/runner-cargo-target.sh source-install >> "$GITHUB_ENV"
+      - name: Build at the runner's width, and let the install reuse the first build
+        # Two cargo jobs is what the shared pool host needs. A hosted runner
+        # has four virtual processors, and builds with all of them. The fresh
+        # install builds into the same directory as the first build: Cargo keys
+        # its artifacts by feature set and resolves the installed package's
+        # features alone, so the install-path check is the same and the second
+        # build is a fraction of the first (`scripts/smoke-test-install.sh`).
+        run: |
+          if [ "$RUNNER_ENVIRONMENT" = "github-hosted" ]; then
+            echo "CARGO_BUILD_JOBS=4" >> "$GITHUB_ENV"
+          fi
+          echo "SMOKE_INSTALL_TARGET_DIR=${CARGO_TARGET_DIR:-target}" >> "$GITHUB_ENV"
       - name: Verify all Cargo-resolved workspace minimums
         run: |
           cargo metadata --locked --no-deps --format-version 1 > "$RUNNER_TEMP/msrv-metadata.json"
