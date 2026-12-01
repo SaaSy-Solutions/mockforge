@@ -105,13 +105,37 @@ fn is_catch_all(seg: &str) -> bool {
 /// by the pattern itself and does not count.
 const MOST_PARAMETERS: usize = 25;
 
-/// How many parameters a pattern in matchit's syntax has: each `{name}` one,
-/// a catch-all `{*rest}` apart.
-fn parameters(pattern: &str) -> usize {
-    pattern
-        .split('/')
-        .filter(|segment| segment.starts_with('{') && !is_catch_all(segment))
-        .count()
+/// Whether a pattern in matchit's syntax is one the trie is given: every
+/// brace belongs to a parameter that is a whole segment, `{name}`, or to a
+/// catch-all `{*rest}` that is the last segment; and there are no more
+/// parameters than matchit has letters for. Anything else, a brace inside a
+/// segment or text after a parameter, is matched by reading the pattern
+/// instead. matchit counts a parameter wherever a brace is: the first fix of
+/// #1821 counted the segments that start with one, and the fuzzer found a
+/// pattern with two more braces inside segments the same day.
+fn taken_by_the_trie(pattern: &str) -> bool {
+    let segments: Vec<&str> = pattern.split('/').collect();
+    let last = segments.len().saturating_sub(1);
+    let mut parameters = 0;
+    for (at, segment) in segments.iter().enumerate() {
+        if is_catch_all(segment) {
+            if at != last {
+                return false;
+            }
+        } else if let Some(name) = segment.strip_prefix('{').and_then(|name| name.strip_suffix('}'))
+        {
+            if name.is_empty()
+                || name.contains(['{', '}', '*', '/'])
+                || parameters == MOST_PARAMETERS
+            {
+                return false;
+            }
+            parameters += 1;
+        } else if segment.contains(['{', '}']) {
+            return false;
+        }
+    }
+    true
 }
 
 /// Per-method route index backed by [`matchit::Router`].
@@ -151,11 +175,10 @@ impl MethodIndex {
         let matchit_path = to_matchit_pattern(&route.path);
         self.routes.push(route);
 
-        // A pattern with more parameters than matchit has letters is never
-        // given to it: it would panic instead of refusing it.
-        let taken = if parameters(&matchit_path) > MOST_PARAMETERS {
-            false
-        } else {
+        // A pattern of a shape matchit is not given is matched by reading
+        // it: matchit counts a parameter wherever a brace is, and panics on
+        // the twenty-sixth instead of refusing the pattern.
+        let taken = if taken_by_the_trie(&matchit_path) {
             // Try to insert into the trie. If the pattern conflicts with an
             // existing entry (e.g. duplicate path), append to its index list.
             match self.router.insert(matchit_path.clone(), vec![idx]) {
@@ -168,6 +191,8 @@ impl MethodIndex {
                     Err(_) => false,
                 },
             }
+        } else {
+            false
         };
         self.indexed.push(taken);
     }
@@ -390,12 +415,9 @@ mod tests {
     }
 
     #[test]
-    fn test_parameters_are_counted_as_the_trie_names_them() {
-        assert_eq!(parameters("/a/{one}/b/{two}"), 2);
-        assert_eq!(parameters("/a/{*rest}"), 0);
-        // Each `*` of a MockForge pattern is one parameter to the trie.
+    fn test_each_star_is_one_parameter_to_the_trie() {
         assert_eq!(to_matchit_pattern("/*/*/*"), "/{w1}/{w2}/{w3}");
-        assert_eq!(parameters(&to_matchit_pattern("/*/*/*")), 3);
+        assert!(taken_by_the_trie(&to_matchit_pattern("/*/*/*")));
     }
 
     #[test]
@@ -411,6 +433,43 @@ mod tests {
         assert_eq!(registry.find_http_routes(&HttpMethod::GET, "/a/{x").len(), 1);
         assert!(registry.find_http_routes(&HttpMethod::GET, "/a").is_empty());
         assert!(registry.find_http_routes(&HttpMethod::GET, "/a/x/y").is_empty());
+    }
+
+    #[test]
+    fn test_a_brace_inside_a_segment_never_reaches_the_trie() {
+        // Found by fuzz_routing on main on 2026-12-01, after the first fix of
+        // #1821: two parameters hide inside segments that do not start with a
+        // brace, and matchit counted twenty-six where the segments showed
+        // twenty-four.
+        let pattern = "/*/*/*/*/**/*/*/{>}/}}{>}//*/*//*/*////*/*/*/$//**/*/*/{>}/}}{>}//*/*//*/*////*/*/*/$//&////}};//}/&////}};//}/";
+        let mut registry = RouteRegistry::new();
+        registry
+            .add_http_route(Route::new(HttpMethod::GET, pattern.to_string()))
+            .unwrap();
+        assert!(!registry.http_routes[&HttpMethod::GET].indexed[0]);
+        assert_eq!(registry.find_http_routes(&HttpMethod::GET, pattern).len(), 1);
+        assert!(registry.find_http_routes(&HttpMethod::GET, "/x/x").is_empty());
+    }
+
+    #[test]
+    fn test_the_shapes_the_trie_is_given() {
+        // Whole-segment parameters, as an OpenAPI path names them, and a
+        // catch-all last.
+        for pattern in ["/users/{id}/posts/{post_id}", "/files/{*rest}", "/a/*/b"] {
+            assert!(taken_by_the_trie(&to_matchit_pattern(pattern)), "{pattern}");
+        }
+        // A brace inside a segment, text after a parameter, a catch-all that
+        // is not last, and more parameters than matchit has letters.
+        let many = format!("/{}", vec!["*"; 26].join("/"));
+        for pattern in [
+            "/files/{id}.json",
+            "/a/{x",
+            "/{>}/}}{>}",
+            "/a/{*rest}/b",
+            many.as_str(),
+        ] {
+            assert!(!taken_by_the_trie(&to_matchit_pattern(pattern)), "{pattern}");
+        }
     }
 
     #[test]
