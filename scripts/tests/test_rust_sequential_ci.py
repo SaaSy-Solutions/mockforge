@@ -19,7 +19,12 @@ ROOT = Path(__file__).resolve().parents[2]
 WORKFLOW = ROOT / ".github/workflows/ci.yml"
 TRUSTED = "(github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)"
 FORK = "github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository"
-COMPLETE_IF = "${{ always() && " + TRUSTED + " && (needs.changes.result != 'success' || needs.changes.outputs.code != 'false') }}"
+# The job that reports the required context runs for every trusted event. It
+# cannot be skipped for a change to documentation alone: GitHub reports a
+# skipped job whose name is an expression under that expression, unevaluated,
+# so the context would never be reported (#1815). Its step says instead that
+# nothing was there to test.
+COMPLETE_IF = "${{ always() && " + TRUSTED + " }}"
 ALL_FEATURES = "cargo test --workspace --exclude mockforge-desktop --exclude mockforge-tui --all-features --verbose"
 DOCS = "cargo doc --workspace --exclude mockforge-desktop --no-deps"
 # Actual original check name: CI run38189713874/job114633625345.
@@ -47,7 +52,7 @@ def trusted(event, head, repository="SaaSy-Solutions/mockforge"):
 
 
 def aggregate_should_run(event, head, scope_result, code):
-    return trusted(event, head) and (scope_result != "success" or code != "false")
+    return trusted(event, head)
 
 
 def display_name(expression, event, head):
@@ -127,9 +132,13 @@ class SequentialRustTest(unittest.TestCase):
         self.assertEqual(field("test-complete", "if"), COMPLETE_IF)
         self.assertEqual(field("test-complete", "needs"), "[changes, test]")
         self.assertNotIn("cancelled()", COMPLETE_IF)
+        self.assertNotIn("outputs.code", COMPLETE_IF)
         for result, code in itertools.product(("success", "failure", "cancelled", "skipped", "", None), ("true", "false", "", None)):
             with self.subTest(result=result, code=code):
-                self.assertEqual(aggregate_should_run("pull_request", "SaaSy-Solutions/mockforge", result, code), not (result == "success" and code == "false"))
+                # For every trusted event, whatever the scope job said, and
+                # never for a fork.
+                self.assertTrue(aggregate_should_run("pull_request", "SaaSy-Solutions/mockforge", result, code))
+                self.assertFalse(aggregate_should_run("pull_request", "untrusted/fork", result, code))
 
     def test_gate_accepts_only_all_success_and_explicit_true_scope(self):
         states = ("success", "failure", "cancelled", "skipped", "", None)
@@ -139,10 +148,21 @@ class SequentialRustTest(unittest.TestCase):
                 self.assertEqual(result.returncode == 0, (scope, default) == ("success", "success"))
 
     def test_missing_or_invalid_scope_is_not_a_green_skip(self):
-        for code in ("", None, "false", "TRUE", "success", "true; exit 0"):
+        for code in ("", None, "TRUE", "success", "true; exit 0"):
             with self.subTest(code=code):
                 self.assertNotEqual(self.gate(code=code).returncode, 0)
         self.assertEqual(self.gate().returncode, 0)
+
+    def test_a_change_to_documentation_alone_passes_with_the_lane_skipped(self):
+        # The context cannot be a skip: a skipped job with an expression for
+        # a name is reported under that expression (#1815). So the job runs,
+        # and passes when the scope job succeeded and said no code changed.
+        result = self.gate(code="false", default="skipped")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("No code changed", result.stdout)
+        # A scope job that failed says nothing, whatever the lane did.
+        self.assertNotEqual(self.gate(scope="failure", code="false", default="skipped").returncode, 0)
+        self.assertNotEqual(self.gate(scope="cancelled", code="false", default="success").returncode, 0)
 
     def test_gate_environment_is_bound_to_all_three_dependency_fields(self):
         gate = block("test-complete")
@@ -169,9 +189,6 @@ class SequentialRustTest(unittest.TestCase):
                     self.assertEqual(names[owner], REQUIRED_CONTEXT)
                     self.assertNotEqual(names['test' if owner == 'test-complete' else 'test-complete'], REQUIRED_CONTEXT)
                     self.assertEqual(list(names.values()).count(REQUIRED_CONTEXT), 1)
-                    if scope_result == 'success' and code == 'false':
-                        # Docs-only preserves the existing accepted skipped context.
-                        self.assertFalse(aggregate_should_run(event, head, scope_result, code))
                     if not trusted(event, head):
                         self.assertFalse(aggregate_should_run(event, head, scope_result, code))
 
