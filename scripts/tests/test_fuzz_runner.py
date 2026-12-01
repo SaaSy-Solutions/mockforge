@@ -185,6 +185,16 @@ class FuzzRunnerWorkflowTest(unittest.TestCase):
             self.assertEqual(steps[name].splitlines()[1],
                              "        if: ${{ !cancelled() && steps.check_crashes.outputs.crashes != '0' }}", name)
 
+    def test_the_issue_step_runs_and_opens_one_issue_a_target(self):
+        # The action provides `core`; the script that declared it again was a
+        # syntax error, and the crash of 2026-12-01 on main got no issue.
+        script = self.steps()['Create issue on crash']
+        self.assertNotIn("require('@actions/core')", script)
+        self.assertIn('search.issuesAndPullRequests', script)
+        self.assertIn('is:issue is:open in:title "Fuzz testing discovered" in:title "${target}"', script)
+        self.assertIn('if (open.data.total_count > 0)', script)
+        self.assertIn('github.rest.issues.create({', script)
+
     def test_the_job_outlives_its_fuzzers_at_their_own_limits(self):
         # A job cut by its own limit is cancelled, and a cancelled job
         # reports nothing. The limit covers its one target at the limits the

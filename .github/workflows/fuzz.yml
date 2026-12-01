@@ -114,7 +114,8 @@ jobs:
         uses: actions/github-script@v9
         with:
           script: |
-            const core = require('@actions/core');
+            // `core` is the action's own: declaring it again is a syntax
+            // error, and on 2026-12-01 that error kept the issue of a crash.
             const crashes = ${{ steps.check_crashes.outputs.crashes }};
             const target = ${{ toJSON(matrix.target) }};
 
