@@ -181,6 +181,11 @@ Scrub specific JSON fields by path.
 ```
 
 Supports nested paths with dot notation (e.g., `"user.profile.email"`).
+A path crosses an array by naming each of its items: `visits.diagnosis` is
+every visit's diagnosis, in a body like `{"visits": [{"diagnosis": "…"},
+{"diagnosis": "…"}]}`, and a body that is an array at the top is walked the
+same way. (Until 2026-12-01 the walk stopped at an array, and a rule for a
+field inside one scrubbed nothing.)
 
 #### 7. Header Scrubbing
 

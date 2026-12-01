@@ -478,7 +478,7 @@ export MOCKFORGE_CAPTURE_SCRUB='{
 | Rule | Replaces |
 | --- | --- |
 | `header` | One header, by name, wherever it appears. |
-| `field` | One JSON field, by a path such as `user.email`, and a header of the same name. |
+| `field` | One JSON field, by a path such as `user.email`, and a header of the same name. A path crosses an array by naming each of its items: `visits.diagnosis` is every visit's diagnosis. |
 | `regex` | Every match of a pattern. |
 | `uuid`, `email`, `ip_address`, `credit_card` | Every value of that shape. |
 | `key` | Every key of a known shape, with a made-up key of the same shape. |
