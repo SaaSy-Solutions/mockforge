@@ -479,6 +479,20 @@ class HetznerRoutingTest(unittest.TestCase):
         for forbidden in ('self-hosted', 'contents: write', 'cargo '):
             self.assertNotIn(forbidden, workflow)
 
+    def test_fuzzing_runs_hosted_one_job_a_target(self):
+        # Nine targets were three in one job on the pool, behind every pull
+        # request, and the schedule was off for it. One job a target on a
+        # hosted runner, all nine at once, and nothing from the pool.
+        workflow = (WORKFLOWS / 'fuzz.yml').read_text()
+        self.assertEqual(route(jobs('fuzz.yml')['fuzz']), 'ubuntu-latest')
+        self.assertNotIn('self-hosted', workflow)
+        self.assertIn("- cron: '17 3 * * *'", workflow)
+        listed = re.findall(r'(?m)^          - (fuzz_\w+)$', workflow)
+        shipped = sorted(path.stem for path in
+                         (ROOT / 'crates/mockforge-core/fuzz/fuzz_targets').glob('*.rs'))
+        self.assertEqual(sorted(listed), shipped)
+        self.assertEqual(len(listed), 9)
+
     def test_every_job_selects_hetzner_or_an_audited_exception(self):
         allowed = {HETZNER, ROUTE, FROM_SCOPE}
         exceptions = {('runner-health.yml', 'check'): 'ubuntu-latest',
@@ -487,6 +501,7 @@ class HetznerRoutingTest(unittest.TestCase):
                       ('setup-action-smoke.yml', 'smoke'): 'ubuntu-latest',
                       ('advisory-watch.yml', 'audit'): 'ubuntu-latest',
                       ('docs-check.yml', 'docs'): 'ubuntu-latest',
+                      ('fuzz.yml', 'fuzz'): 'ubuntu-latest',
                       ('production-smoke.yml', 'smoke'): 'ubuntu-latest',
                       ('cve-lab-e2e.yml', 'packs'): 'ubuntu-latest',
                       ('cve-lab-e2e.yml', 'lab'): 'ubuntu-latest',
