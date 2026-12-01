@@ -119,8 +119,8 @@ async fn test_invalid_graphql_query() {
 
     let response = router.oneshot(request).await.unwrap();
 
-    // Should still return 200 but with GraphQL errors
-    assert_eq!(response.status(), StatusCode::OK);
+    // The GraphQL over HTTP specification: a document that does not parse is 400
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
 
     let body = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
     let response_json: Value = serde_json::from_slice(&body).unwrap();

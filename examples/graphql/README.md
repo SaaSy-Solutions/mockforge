@@ -103,6 +103,9 @@ graphql:
 
 # Upstream passthrough
 --graphql-upstream <url>      # Upstream GraphQL server URL
+
+# Answers over HTTP
+--graphql-always-200          # 200 OK whatever the body holds, as servers answered before the GraphQL over HTTP specification
 ```
 
 ## Handler System

@@ -543,6 +543,10 @@ struct ServeCliArgs {
     #[arg(long, help_heading = "Server Configuration")]
     pub graphql_upstream: Option<String>,
 
+    /// Answer every GraphQL request 200 OK, errors in the body, as GraphQL servers did before the GraphQL over HTTP specification
+    #[arg(long, help_heading = "Server Configuration")]
+    pub graphql_always_200: bool,
+
     /// Enable admin UI
     #[arg(long, help_heading = "Admin & UI")]
     pub admin: bool,
@@ -3358,6 +3362,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
                 graphql: args.graphql,
                 graphql_port: args.ports.graphql_port,
                 graphql_upstream: args.graphql_upstream,
+                graphql_always_200: args.graphql_always_200,
                 traffic_shaping: args.traffic.traffic_shaping,
                 bandwidth_limit: args.traffic.bandwidth_limit,
                 burst_size: args.traffic.burst_size,
