@@ -23,6 +23,42 @@ MAVEN_VERSION = "3.10.0"
 MAVEN_SHA512 = "908b1501bfb420bf7c8affb855534a9c407fd6099367bfb9f2f2dcb8e9799102bffb84518cde74c679bd76870247c6528683abdd620581bffa90f95d92d175aa"
 
 
+# What a package registry, or a socket, says when a download did not finish.
+# A phase whose log holds one of these is run once more: a runner that keeps
+# no cache downloads everything again on every run, and now and then one
+# download does not arrive.
+DOWNLOAD_DID_NOT_FINISH = (
+    "could not transfer",
+    "readtimeouterror",
+    "connectionerror",
+    "temporary failure in name resolution",
+    "i/o timeout",
+    "tls handshake timeout",
+    "connection reset",
+    "unexpected eof",
+    "etimedout",
+    "econnreset",
+    "eai_again",
+    "remote host terminated the handshake",
+)
+
+
+def download_did_not_finish(text):
+    """Whether a phase's output says a download did not finish."""
+    said = text.lower()
+    return any(mark in said for mark in DOWNLOAD_DID_NOT_FINISH)
+
+
+def outcome(attempt, exit_code, text):
+    """What the end of a phase means: `"passed"`; `"again"`, when the phase is
+    to run once more because a download did not finish; or `"failed"`."""
+    if exit_code == 0:
+        return "passed"
+    if attempt == 1 and download_did_not_finish(text):
+        return "again"
+    return "failed"
+
+
 def ensure_maven(explicit, temp, env):
     maven = str(explicit.resolve(strict=True)) if explicit else shutil.which("mvn", path=env["PATH"])
     if not maven:
@@ -38,6 +74,53 @@ def ensure_maven(explicit, temp, env):
             package.extractall(temp, filter="data")
         maven = str(temp / f"apache-maven-{MAVEN_VERSION}/bin/mvn")
     return maven
+
+
+def phases(logs, report, save, env):
+    """`run`, which runs one phase of the SDK check: its command under a time
+    limit, its output in `logs/<name>.log`, and what came of it in `report`.
+    A phase whose output says a download did not finish is run once more, and
+    its first log is kept beside the second's. A phase that fails ends the
+    check, naming its log."""
+    def run(name, command, cwd, child_env=None):
+        log = logs / f"{name}.log"
+        for attempt in (1, 2):
+            started = time.monotonic()
+            with log.open("w") as out:
+                process = subprocess.Popen(command, cwd=cwd, env=child_env or env, stdout=out, stderr=subprocess.STDOUT, start_new_session=True)
+                try:
+                    exit_code = process.wait(timeout=600)
+                except subprocess.TimeoutExpired:
+                    exit_code = 124
+                finally:
+                    # Only this phase's fresh process group: reap leaked fixture children.
+                    try:
+                        os.killpg(process.pid, signal.SIGTERM)
+                    except ProcessLookupError:
+                        pass
+                    try:
+                        process.wait(timeout=5)
+                    except subprocess.TimeoutExpired:
+                        os.killpg(process.pid, signal.SIGKILL)
+                        process.wait(timeout=5)
+            text = log.read_text()
+            phase = {"name": name, "attempt": attempt, "exit_code": exit_code, "seconds": round(time.monotonic() - started, 2), "log": str(log)}
+            said = outcome(attempt, exit_code, text)
+            if said == "again":
+                first = logs / f"{name}.first-attempt.log"
+                log.rename(first)
+                phase["log"] = str(first)
+                report["phases"].append(phase)
+                save()
+                print(f"{name}: a download did not finish; running the phase once more", flush=True)
+                continue
+            report["phases"].append(phase)
+            save()
+            print(f"{name}: {'passed' if said == 'passed' else 'failed'}", flush=True)
+            if said == "failed":
+                raise SystemExit(f"SDK phase failed; see {log}")
+            return text
+    return run
 
 
 def exercise_browser(run, browser, wrapper, env, server_cwd):
@@ -87,32 +170,7 @@ def main():
     def save():
         args.report.write_text(json.dumps(report, indent=2) + "\n")
 
-    def run(name, command, cwd, child_env=None):
-        log = logs / f"{name}.log"
-        started = time.monotonic()
-        with log.open("w") as out:
-            process = subprocess.Popen(command, cwd=cwd, env=child_env or env, stdout=out, stderr=subprocess.STDOUT, start_new_session=True)
-            try:
-                exit_code = process.wait(timeout=600)
-            except subprocess.TimeoutExpired:
-                exit_code = 124
-            finally:
-                # Only this phase's fresh process group: reap leaked fixture children.
-                try:
-                    os.killpg(process.pid, signal.SIGTERM)
-                except ProcessLookupError:
-                    pass
-                try:
-                    process.wait(timeout=5)
-                except subprocess.TimeoutExpired:
-                    os.killpg(process.pid, signal.SIGKILL)
-                    process.wait(timeout=5)
-        report["phases"].append({"name": name, "exit_code": exit_code, "seconds": round(time.monotonic() - started, 2), "log": str(log)})
-        save()
-        print(f"{name}: {'passed' if exit_code == 0 else 'failed'}", flush=True)
-        if exit_code:
-            raise SystemExit(f"SDK phase failed; see {log}")
-        return log.read_text()
+    run = phases(logs, report, save, env)
 
     if args.temp_root:
         args.temp_root.mkdir(parents=True, exist_ok=True)
