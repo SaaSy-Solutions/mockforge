@@ -1,4 +1,8 @@
-"""The coverage job reports what it measured and says what it sent.
+"""The coverage job runs when it cannot fill the pool, reports what it measured, and says what it sent.
+
+It ran for every push to main and filled the disk of the pool twice on
+2026-12-01; it runs once a night now and stops before it builds where the
+disk is short.
 
 Codecov takes no upload without a token, and from 2026-10-12 every upload of
 the coverage job and of the UI tests was refused while its step passed: it
@@ -20,6 +24,7 @@ ROOT = Path(__file__).resolve().parents[2]
 WORKFLOWS = ROOT / '.github/workflows'
 # Forward slashes: under Git for Windows bash reads a path of the other kind.
 SCRIPT = (ROOT / 'scripts/ci/coverage-summary.sh').as_posix()
+ROOM = (ROOT / 'scripts/ci/require-disk-room.sh').as_posix()
 WITH_TOKEN = "if: env.CODECOV_TOKEN != ''"
 WITHOUT_TOKEN = "if: env.CODECOV_TOKEN == ''"
 TOKEN = 'CODECOV_TOKEN: ${{ secrets.CODECOV_TOKEN }}'
@@ -59,13 +64,25 @@ class CoverageWorkflow(unittest.TestCase):
     def setUp(self):
         self.text = (WORKFLOWS / 'coverage.yml').read_text()
 
-    def test_runs_for_a_push_that_changes_what_it_measures(self):
+    def test_runs_once_a_night_and_by_hand(self):
+        # It ran for every push, and filled the disk of the pool twice on
+        # 2026-12-01: the largest build of the pool, from a reclaimed target
+        # directory, while the other runners built.
         header = re.search(r'^on:\n(.*?)(?=^\w|\Z)', self.text, flags=re.M | re.S).group(1)
-        paths = re.search(r'^    paths:\n((?:      .*\n)+)', header, flags=re.M).group(1)
-        for path in ('crates/**', 'Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml',
-                     '.github/workflows/coverage.yml'):
-            self.assertIn("'" + path + "'", paths)
-        self.assertEqual(len(re.findall(r'^      ', paths, flags=re.M)), 5)
+        self.assertEqual(set(re.findall(r'^  ([\w_]+):', header, flags=re.M)),
+                         {'schedule', 'workflow_dispatch'})
+        self.assertEqual(re.findall(r"cron: '([^']+)'", header), ['17 2 * * *'])
+
+    def test_stops_where_the_disk_cannot_hold_the_build(self):
+        stop = step(self.text, 'Stop where the disk cannot hold the build')
+        self.assertIn("COVERAGE_MIN_FREE_GB: ${{ vars.MOCKFORGE_COVERAGE_MIN_FREE_GB || '25' }}", stop)
+        self.assertIn('bash scripts/ci/require-disk-room.sh "${CARGO_TARGET_DIR:-.}" "$COVERAGE_MIN_FREE_GB"',
+                      stop)
+        # After the target directory is chosen, before anything is built.
+        self.assertLess(self.text.index('- name: Use runner-persistent cargo target on Hetzner'),
+                        self.text.index('- name: Stop where the disk cannot hold the build'))
+        self.assertLess(self.text.index('- name: Stop where the disk cannot hold the build'),
+                        self.text.index('- name: Install cargo-llvm-cov'))
 
     def test_has_the_time_a_run_from_an_empty_target_directory_takes(self):
         self.assertEqual(re.findall(r'^    timeout-minutes: (\d+)$', self.text, flags=re.M), ['75'])
@@ -144,6 +161,39 @@ class CoverageSummary(unittest.TestCase):
             ['bash', SCRIPT], capture_output=True, text=True)
         self.assertEqual(result.returncode, 2)
         self.assertIn('usage:', result.stderr)
+
+
+# Under Windows `bash` may be the launcher of a Linux subsystem, which reads
+# the paths of the other kind.
+@unittest.skipUnless(os.name != 'nt' and shutil.which('bash'), 'needs bash of the host')
+class DiskRoom(unittest.TestCase):
+
+    def ask(self, where, wanted):
+        return subprocess.run(['bash', ROOM, where, wanted], capture_output=True, text=True)
+
+    def test_stops_before_it_builds_where_there_is_no_room(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            result = self.ask(tmp, '999999999')
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn('::error::Not enough room:', result.stdout)
+        self.assertIn('999999999 wanted', result.stdout)
+
+    def test_goes_on_where_there_is_room_and_says_how_much(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            result = self.ask(tmp, '0')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn('GiB; this job wants 0.', result.stdout)
+        self.assertNotIn('::error::', result.stdout + result.stderr)
+
+    def test_says_so_when_it_cannot_read_the_free_space(self):
+        result = self.ask('/a-directory-that-is-not-' + 'x' * 40, '1')
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('could not read the free space', result.stderr)
+
+    def test_refuses_what_is_not_a_whole_number(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            result = self.ask(tmp, 'twenty')
+        self.assertEqual(result.returncode, 2)
 
 
 if __name__ == '__main__':

@@ -9,20 +9,16 @@ name: Code Coverage
 # the place of one that is still waiting. The job is the one that ran in
 # ci.yml, on the pool, where its instrumented build directory stays warm.
 #
-# It runs for a push that changes what it measures: the Rust sources, the
-# manifest and the lockfile, the toolchain, or this file. A push of
-# workflows, docs and scripts alone measures what the run before it did, and
-# holds a runner of the pool for half an hour to say so.
+# It runs once a night and by hand. It ran for every push to main, and on
+# 2026-12-01 it filled the disk of the pool twice in a day: each time it
+# found its target directory reclaimed, grew by the 19 GiB it builds while
+# the other runners built too, and the runner died with no log (08:37 and
+# 22:25 UTC). A run that finds the disk short stops before it builds, and
+# says so.
 
 on:
-  push:
-    branches: [main]
-    paths:
-      - 'crates/**'
-      - 'Cargo.toml'
-      - 'Cargo.lock'
-      - 'rust-toolchain.toml'
-      - '.github/workflows/coverage.yml'
+  schedule:
+    - cron: '17 2 * * *'
   workflow_dispatch:
 
 concurrency:
@@ -89,6 +85,15 @@ jobs:
       env:
         MOCKFORGE_RUNNER_TARGET_MAX_GB: ${{ vars.MOCKFORGE_RUNNER_TARGET_MAX_GB || '25' }}
       run: bash scripts/ci/guard-runner-cargo-targets.sh && bash scripts/ci/runner-cargo-target.sh ci-coverage >> "$GITHUB_ENV"
+
+    # From an empty target directory the job builds about 19 GiB. Started
+    # where less is left, it does not fail: the runner dies, with no log,
+    # and every job on the host with it. The guard above reclaims under
+    # 20 GiB free and then lets the job run; this stops it instead.
+    - name: Stop where the disk cannot hold the build
+      env:
+        COVERAGE_MIN_FREE_GB: ${{ vars.MOCKFORGE_COVERAGE_MIN_FREE_GB || '25' }}
+      run: bash scripts/ci/require-disk-room.sh "${CARGO_TARGET_DIR:-.}" "$COVERAGE_MIN_FREE_GB"
 
     - name: Install cargo-llvm-cov
       run: cargo install cargo-llvm-cov
