@@ -195,8 +195,28 @@ The release process will automatically validate that new changelog entries have 
 
 A pull request can merge only when CI has finished on its latest commit: the
 security audit, the registry end-to-end suite when the registry changed, and
-`Test (1.96.0)`, which passes only when the Rust lane (format, lint, build and
-tests) succeeded. A change to documentation alone has it skipped.
+the Rust lane's `Test (1.96.0)`, `Incremental Warning Gate` and `Minimum
+Supported Rust Version`. A change to documentation alone has the Rust lane
+skipped.
+
+### Where CI Jobs Run
+
+Every job a pull request needs in order to merge runs on GitHub-hosted
+runners, free on this public repository: the Rust lane, the integration
+tests, the image smoke, the source install smoke and the docs. The three
+runners of our own take what needs a warm build directory between runs, or
+something no hosted runner has: the registry end-to-end suite, the fuzzing,
+the benchmarks and main's coverage.
+
+A pull request of this repository labelled `ci:pool` sends the hosted jobs
+to those runners instead. That pays when a branch is on its tenth push of
+the day; it does not when it is on its first. On 2026-12-01 the integration
+tests took 33 minutes on a hosted runner, where they took from 31 to 78 on
+the runners after the wait, and the source install smoke took 19 minutes
+where it took 72.
+
+The route is an expression in each workflow, and
+`scripts/tests/test_hetzner_routing.py` reads every workflow for it.
 
 ## Code Style
 
