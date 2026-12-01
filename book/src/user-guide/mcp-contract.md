@@ -366,6 +366,17 @@ when the answer did not come from a modern server. A server that only offers
 the deprecated HTTP+SSE transport of revision 2024-11-05 cannot be read, and
 the command says so.
 
+A pin or a check made on a user's behalf can refuse that fallback. The
+handshake carries nothing on a request that can be checked against it, which
+is what OWASP AISVS asks a client that acts for a user to keep in mind
+(C10.3.4). With `--no-fallback`, a server that does not speak the
+per-request revision is refused: nothing is pinned, and a check reports
+nothing as unchanged.
+
+```bash
+mockforge mcp-contract check --contract contracts/acme-mcp.json --no-fallback
+```
+
 ## What a contract cannot see
 
 - **Behaviour.** A contract pins what a server *says*. It cannot see what the
