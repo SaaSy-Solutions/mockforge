@@ -341,7 +341,7 @@ fn range_list_and_write_speak_as_the_guide_says() {
     let (code, listed) = document(&["range", "list", "--format", "json"]);
     assert_eq!(code, 0);
     let listed = listed.as_array().unwrap();
-    assert_eq!(listed.len(), 3);
+    assert_eq!(listed.len(), 4);
     assert_eq!(listed[0]["id"], "shop");
     assert_eq!(listed[0]["operations"], 9);
     assert_eq!(listed[0]["flaws"].as_array().unwrap().len(), 4);
@@ -371,6 +371,11 @@ fn range_list_and_write_speak_as_the_guide_says() {
         .iter()
         .all(|flaw| flaw["cwe"].is_string()));
     assert_eq!(receiver["credentials"]["Authorization"], "Bearer demo-operator-a");
+    // The file store whose scan fails open.
+    let drive = &listed[3];
+    assert_eq!(drive["id"], "drive");
+    assert_eq!(drive["flaws"].as_array().unwrap().len(), 10);
+    assert_eq!(drive["operations"], 10);
 
     // A pack that is not shipped is named, and nothing is written.
     let nowhere = std::env::temp_dir().join(format!("mockforge-range-{}", std::process::id()));
@@ -1515,6 +1520,7 @@ fn every_pack_mockforge_ships_is_shown_as_it_promises() {
         ("shop", "4 of 4", "5 of 5"),
         ("webhooks", "20 of 20", "7 of 7"),
         ("generated", "9 of 9", "6 of 6"),
+        ("drive", "10 of 10", "5 of 5"),
     ] {
         let (code, stdout, stderr) = run(&[
             "range",
