@@ -24,9 +24,9 @@ MAVEN_SHA512 = "908b1501bfb420bf7c8affb855534a9c407fd6099367bfb9f2f2dcb8e9799102
 
 
 # What a package registry, or a socket, says when a download did not finish.
-# A phase whose log holds one of these is run once more: a runner that keeps
-# no cache downloads everything again on every run, and now and then one
-# download does not arrive.
+# A phase whose log holds one of these is run again, after a pause: a runner
+# that keeps no cache downloads everything again on every run, and now and
+# then one download does not arrive.
 DOWNLOAD_DID_NOT_FINISH = (
     "could not transfer",
     "readtimeouterror",
@@ -40,7 +40,19 @@ DOWNLOAD_DID_NOT_FINISH = (
     "econnreset",
     "eai_again",
     "remote host terminated the handshake",
+    # A registry that asks to be asked later: Maven Central answered a
+    # GitHub-hosted runner with this twice in a row on 2026-12-01, and the
+    # second answer came thirty seconds after the first.
+    "too many requests",
 )
+
+# How many times a phase runs at the most, and how long the check waits
+# before running it again, in seconds. A registry that did not answer, or
+# that said it was asked too much, is given time: the second pause is what a
+# rate limit takes to lift. The log of a run that is left behind is kept.
+ATTEMPTS = 3
+PAUSE_BEFORE_RETRY = {2: 30, 3: 120}
+ORDINALS = {1: "first", 2: "second"}
 
 
 def download_did_not_finish(text):
@@ -51,10 +63,11 @@ def download_did_not_finish(text):
 
 def outcome(attempt, exit_code, text):
     """What the end of a phase means: `"passed"`; `"again"`, when the phase is
-    to run once more because a download did not finish; or `"failed"`."""
+    to run once more because a download did not finish, until `ATTEMPTS` runs
+    were made; or `"failed"`."""
     if exit_code == 0:
         return "passed"
-    if attempt == 1 and download_did_not_finish(text):
+    if attempt < ATTEMPTS and download_did_not_finish(text):
         return "again"
     return "failed"
 
@@ -76,15 +89,19 @@ def ensure_maven(explicit, temp, env):
     return maven
 
 
-def phases(logs, report, save, env):
+def phases(logs, report, save, env, pause=None):
     """`run`, which runs one phase of the SDK check: its command under a time
     limit, its output in `logs/<name>.log`, and what came of it in `report`.
-    A phase whose output says a download did not finish is run once more, and
-    its first log is kept beside the second's. A phase that fails ends the
-    check, naming its log."""
+    A phase whose output says a download did not finish is run again after a
+    pause from `PAUSE_BEFORE_RETRY`, and the log of each run left behind is
+    kept beside the last's. A phase that fails ends the check, naming its
+    log. `pause` waits for the seconds given; it is the clock's own unless a
+    test gives one."""
+    pause = pause or time.sleep
+
     def run(name, command, cwd, child_env=None):
         log = logs / f"{name}.log"
-        for attempt in (1, 2):
+        for attempt in range(1, ATTEMPTS + 1):
             started = time.monotonic()
             with log.open("w") as out:
                 process = subprocess.Popen(command, cwd=cwd, env=child_env or env, stdout=out, stderr=subprocess.STDOUT, start_new_session=True)
@@ -107,12 +124,14 @@ def phases(logs, report, save, env):
             phase = {"name": name, "attempt": attempt, "exit_code": exit_code, "seconds": round(time.monotonic() - started, 2), "log": str(log)}
             said = outcome(attempt, exit_code, text)
             if said == "again":
-                first = logs / f"{name}.first-attempt.log"
-                log.rename(first)
-                phase["log"] = str(first)
+                kept = logs / f"{name}.{ORDINALS[attempt]}-attempt.log"
+                log.rename(kept)
+                phase["log"] = str(kept)
                 report["phases"].append(phase)
                 save()
-                print(f"{name}: a download did not finish; running the phase once more", flush=True)
+                seconds = PAUSE_BEFORE_RETRY[attempt + 1]
+                print(f"{name}: a download did not finish; running the phase again in {seconds} seconds", flush=True)
+                pause(seconds)
                 continue
             report["phases"].append(phase)
             save()

@@ -854,8 +854,31 @@ jobs:
     - name: Checkout repository
       uses: actions/checkout@v7
 
+    - name: Install typos
+      # The action that ran it downloaded the binary from the releases with
+      # no retry, and on 2026-12-01 the answer was `618 jwt:expired` three
+      # times in an hour, each a red check that a rerun had to clear.
+      env:
+        VERSION: v1.50.2
+      run: |
+        url="https://github.com/crate-ci/typos/releases/download/${VERSION}/typos-${VERSION}-x86_64-unknown-linux-musl.tar.gz"
+        for attempt in 1 2 3 4 5; do
+          if curl --fail --silent --show-error --location --retry 3 --retry-delay 5 --output typos.tar.gz "$url"; then
+            break
+          fi
+          echo "attempt $attempt to download typos failed"
+          sleep 10
+        done
+        [ -s typos.tar.gz ] || { echo "::error::typos ${VERSION} could not be downloaded"; exit 1; }
+        # Only the binary: the archive's documentation spells words wrong on
+        # purpose, and the check reads the whole checkout.
+        tar -xzf typos.tar.gz ./typos
+        sudo install ./typos /usr/local/bin/typos
+        rm -f typos.tar.gz ./typos
+        typos --version
+
     - name: Check typos
-      uses: crate-ci/typos@master
+      run: typos .
 
   changelog-validation:
     name: Changelog Validation

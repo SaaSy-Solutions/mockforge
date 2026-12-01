@@ -205,7 +205,7 @@ Every job a pull request needs in order to merge runs on GitHub-hosted
 runners, free on this public repository: the Rust lane, the integration
 tests, the image smoke, the source install smoke and the docs. The three
 runners of our own take what needs a warm build directory between runs, or
-something no hosted runner has: the registry end-to-end suite, the fuzzing,
+something no hosted runner has: the registry end-to-end suite,
 the benchmarks and main's coverage.
 
 A pull request of this repository labelled `ci:pool` sends the hosted jobs

@@ -1,6 +1,5 @@
 name: Fuzz Testing
 
-# Cron disabled — runner queue contention; manual workflow_dispatch still works.
 on:
   workflow_dispatch:
     inputs:
@@ -8,9 +7,14 @@ on:
         description: 'Fuzzing duration in seconds'
         required: false
         default: '300'
+  schedule:
+    # Nightly. The schedule was switched off while the one job there was
+    # waited behind every pull request on the runners of the pool. It runs on
+    # GitHub-hosted runners now, which queue behind nothing.
+    - cron: '17 3 * * *'
 
-# If a cron tick fires while the previous tick is still running, supersede the
-# older one — the input is just "latest main", no value in running both.
+# If a tick fires while the previous one is still running, supersede the older
+# one: the input is just "latest main", no value in running both.
 concurrency:
   group: ${{ github.workflow }}
   cancel-in-progress: true
@@ -23,19 +27,43 @@ env:
 
 jobs:
   fuzz:
-    name: Fuzz Tests
-    runs-on: [self-hosted, linux, x64, rust]
-    # Three targets, each built under a limit of its own and then fuzzed for
-    # the duration. A hundred minutes covers the three at the runner script's
-    # limits for the default duration, 25 minutes of build and 6 of fuzzing
-    # each; the 45 there were could end the job before the third finished
-    # once a build was slow, and a cancelled job reports no crash. A longer
-    # `duration` may exceed it.
-    timeout-minutes: 100
+    name: Fuzz ${{ matrix.target }}
+    # GitHub-hosted runners, free on this public repository: one job a target,
+    # all nine at once, where the pool ran three of them one after the other
+    # in a single job. The corpus each target starts from is the one in the
+    # repository; a hosted runner keeps nothing between runs.
+    runs-on: ubuntu-latest
+    strategy:
+      # A target that finds a crash is no reason to stop the others.
+      fail-fast: false
+      matrix:
+        target:
+          - fuzz_conditions
+          - fuzz_graphql_query
+          - fuzz_json_validator
+          - fuzz_openapi_import
+          - fuzz_openapi_parser
+          - fuzz_protobuf
+          - fuzz_routing
+          - fuzz_schema_generation
+          - fuzz_template_engine
+    # One target, built under a limit of its own and then fuzzed for the
+    # duration: 25 minutes of build, 5 of fuzzing and a minute of grace for the
+    # default duration, besides the toolchain, cargo-fuzz and the dependencies.
+    # A job cut by its own limit is cancelled, and a cancelled job reports no
+    # crash. A longer `duration` may exceed it.
+    timeout-minutes: 50
 
     steps:
       - name: Checkout code
         uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Install native build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y protobuf-compiler pkg-config libssl-dev
 
       - name: Install Rust nightly
         uses: dtolnay/rust-toolchain@nightly
@@ -43,49 +71,20 @@ jobs:
       - name: Install cargo-fuzz
         run: cargo install cargo-fuzz
 
-      # The corpus used to live in actions/cache, which is billed GitHub
-      # storage. Keep it on this runner's disk instead. It is small (inputs,
-      # not build output) and per-runner, so concurrent runs never share it.
-      - name: Restore fuzz corpus from the runner disk
-        run: |
-          store="/tmp/mockforge-fuzz-corpus-${RUNNER_NAME:?}"
-          mkdir -p crates/mockforge-core/fuzz/corpus
-          if [ -d "$store" ] && [ ! -L "$store" ]; then
-            cp -a "$store/." crates/mockforge-core/fuzz/corpus/
-          fi
-
-      # Each fuzzer is built first, with a limit of its own, then fuzzed for
-      # the duration; the step fails unless the fuzzer started and stopped when
-      # its time was up (#1633). That failure is the crash, so the fuzzers and
-      # the steps below that count the crashes, keep them and open the issue
-      # all run unless the job is cancelled: a step without that condition is
+      # The fuzzer is built first, with a limit of its own, then fuzzed for the
+      # duration; the step fails unless the fuzzer started and stopped when its
+      # time was up (#1633). That failure is the crash, so the fuzzer and the
+      # steps below that count the crashes, keep them and open the issue all
+      # run unless the job is cancelled: a step without that condition is
       # skipped once an earlier one has failed, and until 2026-11-30 a crash
       # stopped the job at the fuzzer that found it, with nothing uploaded and
       # no issue. The job still fails.
-      - name: Run OpenAPI parser fuzzer
+      - name: Run fuzzer
         if: ${{ !cancelled() }}
         working-directory: crates/mockforge-core
-        run: ../../scripts/ci/run_fuzzer.sh fuzz_openapi_parser "$FUZZ_SECONDS"
-
-      - name: Run template engine fuzzer
-        if: ${{ !cancelled() }}
-        working-directory: crates/mockforge-core
-        run: ../../scripts/ci/run_fuzzer.sh fuzz_template_engine "$FUZZ_SECONDS"
-
-      - name: Run JSON validator fuzzer
-        if: ${{ !cancelled() }}
-        working-directory: crates/mockforge-core
-        run: ../../scripts/ci/run_fuzzer.sh fuzz_json_validator "$FUZZ_SECONDS"
-
-      - name: Save fuzz corpus to the runner disk
-        if: always()
-        run: |
-          store="/tmp/mockforge-fuzz-corpus-${RUNNER_NAME:?}"
-          [ ! -L "$store" ] || { echo "::warning::$store is a symlink; not saving corpus"; exit 0; }
-          mkdir -p "$store"
-          if [ -d crates/mockforge-core/fuzz/corpus ]; then
-            cp -a crates/mockforge-core/fuzz/corpus/. "$store/"
-          fi
+        env:
+          TARGET: ${{ matrix.target }}
+        run: ../../scripts/ci/run_fuzzer.sh "$TARGET" "$FUZZ_SECONDS"
 
       - name: Check for crashes
         if: ${{ !cancelled() }}
@@ -105,7 +104,7 @@ jobs:
         if: ${{ !cancelled() && steps.check_crashes.outputs.crashes != '0' }}
         uses: actions/upload-artifact@v7.0.2
         with:
-          name: fuzz-crash-artifacts
+          name: fuzz-crash-artifacts-${{ matrix.target }}
           path: crates/mockforge-core/fuzz/artifacts/
           # Crash reproducers are tiny and needed for triage of the issue below.
           retention-days: 7
@@ -115,13 +114,26 @@ jobs:
         uses: actions/github-script@v9
         with:
           script: |
+            const core = require('@actions/core');
             const crashes = ${{ steps.check_crashes.outputs.crashes }};
+            const target = ${{ toJSON(matrix.target) }};
+
+            // One issue a target while one is open. A crash found again is
+            // the crash already reported, and that night's reproducer is
+            // with that night's run.
+            const open = await github.rest.search.issuesAndPullRequests({
+              q: `repo:${context.repo.owner}/${context.repo.repo} is:issue is:open in:title "Fuzz testing discovered" in:title "${target}"`,
+            });
+            if (open.data.total_count > 0) {
+              core.info(`An issue is already open: ${open.data.items[0].html_url}`);
+              return;
+            }
 
             github.rest.issues.create({
               owner: context.repo.owner,
               repo: context.repo.repo,
-              title: `🐛 Fuzz testing discovered ${crashes} crash(es)`,
-              body: `Automated fuzz testing has discovered ${crashes} crash(es).\n\n` +
+              title: `🐛 Fuzz testing discovered ${crashes} crash(es) in ${target}`,
+              body: `Automated fuzz testing has discovered ${crashes} crash(es) in ${target}.\n\n` +
                     `Please review the crash artifacts and fix the underlying issues.\n\n` +
                     `**Workflow Run:** https://github.com/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`,
               labels: ['bug', 'fuzzing', 'security']
