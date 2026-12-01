@@ -135,9 +135,23 @@ pub struct ConformanceReport {
     check_results: HashMap<String, (u64, u64)>,
     /// Detailed failure information
     failure_details: Vec<FailureDetail>,
+    /// #1788 — per-check load statistics, present only for load runs.
+    load: Option<serde_json::Value>,
 }
 
 impl ConformanceReport {
+    /// Attach the load-run statistics (`load` key in the JSON report).
+    #[must_use]
+    pub fn with_load(mut self, load: serde_json::Value) -> Self {
+        self.load = Some(load);
+        self
+    }
+
+    /// Load-run statistics, if this was a load run.
+    pub fn load(&self) -> Option<&serde_json::Value> {
+        self.load.as_ref()
+    }
+
     /// Construct a report directly from check results and failure details.
     /// Used by `NativeConformanceExecutor` to build a report without k6.
     pub fn from_results(
@@ -147,6 +161,7 @@ impl ConformanceReport {
         Self {
             check_results,
             failure_details,
+            load: None,
         }
     }
 
@@ -222,6 +237,9 @@ impl ConformanceReport {
             result["failure_details"] = serde_json::to_value(&self.failure_details)
                 .unwrap_or(serde_json::Value::Array(Vec::new()));
         }
+        if let Some(load) = &self.load {
+            result["load"] = load.clone();
+        }
         result
     }
 
@@ -291,6 +309,7 @@ impl ConformanceReport {
         Ok(Self {
             check_results,
             failure_details: Vec::new(),
+            load: json.get("load").cloned(),
         })
     }
 

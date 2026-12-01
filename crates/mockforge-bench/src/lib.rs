@@ -38,7 +38,7 @@ pub use cloud_api::{
     CloudBenchInputs, CloudConformanceInputs, CloudCrudFlowInputs, CloudOwaspInputs,
     CloudRunArtifacts, CloudSecurityInputs, CloudWafBenchInputs, SpecFormat,
 };
-pub use command::BenchCommand;
+pub use command::{BenchCommand, ConformanceLoadFlags};
 pub use crud_flow::{CrudFlow, CrudFlowConfig, CrudFlowDetector, FlowStep};
 pub use data_driven::{
     DataDistribution, DataDrivenConfig, DataDrivenGenerator, DataMapping, PerUriColumns,

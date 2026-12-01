@@ -67,7 +67,7 @@ tempfile = { workspace = true }
 # Matches the scheme used by the registry's UserPublicKey +
 # verify_sbom_attestation so trust roots can be shared once the
 # registry-fetch path lands.
-ed25519-dalek = { version = "2", default-features = false, features = ["std"] }
+ed25519-dalek = { version = "3", default-features = false }
 
 # Platform signing-root rotation verifier (issue #568). The host
 # never *mints* signatures — it only verifies incoming rotation

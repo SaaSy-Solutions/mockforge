@@ -102,20 +102,12 @@ impl ConformanceConfig {
 
         // Apply regex filter if provided
         if let Some(ref pattern) = self.custom_filter {
-            let re = regex::Regex::new(pattern).map_err(|e| {
-                BenchError::Other(format!("Invalid --conformance-custom-filter regex: {}", e))
-            })?;
-            let total = config.custom_checks.len();
-            config.custom_checks.retain(|c| re.is_match(&c.name) || re.is_match(&c.path));
-            tracing::info!(
-                "Custom check filter: {}/{} checks matched pattern",
-                config.custom_checks.len(),
-                total
-            );
-            if config.custom_checks.is_empty() {
-                return Ok(None);
-            }
+            config.retain_matching(pattern)?;
         }
+
+        // #1767: refuse what k6 cannot send (repeated header lines, raw
+        // non-ASCII request-target bytes) instead of mangling it.
+        config.validate_for_k6()?;
 
         Ok(Some(config.emit_k6_with_options(
             "BASE_URL",
@@ -149,11 +141,40 @@ impl ConformanceConfig {
 /// Generates k6 scripts for OpenAPI 3.0.0 conformance testing
 pub struct ConformanceGenerator {
     config: ConformanceConfig,
+    /// #1788 — load plan; `None` keeps `vus: 1, iterations: 1` (#980).
+    load: Option<crate::conformance::load::LoadPlan>,
 }
 
 impl ConformanceGenerator {
     pub fn new(config: ConformanceConfig) -> Self {
-        Self { config }
+        Self { config, load: None }
+    }
+
+    /// #1788 — emit k6 scenarios for `--vus` / `-d` / `--rps` instead of the
+    /// single iteration. Only meaningful for custom-check-only scripts.
+    #[must_use]
+    pub fn with_load(mut self, plan: Option<crate::conformance::load::LoadPlan>) -> Self {
+        self.load = plan;
+        self
+    }
+
+    /// Requests one run of the default function sends for the custom checks:
+    /// sum of `repeat.count` over the (filtered) checks times `chain_iterations`.
+    fn custom_requests_per_iteration(&self) -> u64 {
+        let Some(path) = &self.config.custom_checks_file else {
+            return 1;
+        };
+        let Ok(mut cfg) = CustomConformanceConfig::from_file(path) else {
+            return 1;
+        };
+        if let Some(pattern) = &self.config.custom_filter {
+            // An invalid or empty filter fails `generate_custom_group`.
+            if cfg.retain_matching(pattern).is_err() {
+                return 1;
+            }
+        }
+        let per_chain: u64 = cfg.custom_checks.iter().map(|c| c.repeat.count.max(1) as u64).sum();
+        (per_chain * cfg.chain_iterations.max(1) as u64).max(1)
     }
 
     /// Generate the conformance test k6 script
@@ -177,8 +198,15 @@ impl ConformanceGenerator {
 
         // Options: 1 VU, 1 iteration (functional test, not load test)
         script.push_str("export const options = {\n");
-        script.push_str("  vus: 1,\n");
-        script.push_str("  iterations: 1,\n");
+        match &self.load {
+            None => {
+                script.push_str("  vus: 1,\n");
+                script.push_str("  iterations: 1,\n");
+            }
+            Some(plan) => {
+                script.push_str(&plan.k6_options_js(self.custom_requests_per_iteration()));
+            }
+        }
         if self.config.skip_tls_verify {
             script.push_str("  insecureSkipTLSVerify: true,\n");
         }
@@ -215,8 +243,22 @@ impl ConformanceGenerator {
             }
         }
 
+        if self.load.is_some() {
+            script.push_str("const __mfFailSeen = {};\nlet __mfExported = 0;\n");
+        }
         // Failure detail collector — logs req/res info for failed checks via console.log
         script.push_str("function __captureFailure(checkName, res, expected) {\n");
+        if let Some(plan) = &self.load {
+            // Each VU is its own JS runtime, so the cap is per VU: a load run
+            // must not log one failure line per failed request.
+            let per_vu = crate::conformance::load::FAILURE_DETAILS_PER_CHECK
+                .div_ceil(plan.vus as usize)
+                .max(1);
+            script.push_str(&format!(
+                "  __mfFailSeen[checkName] = (__mfFailSeen[checkName] || 0) + 1;\n  if (__mfFailSeen[checkName] > {}) return;\n",
+                per_vu
+            ));
+        }
         script.push_str("  let bodyStr = '';\n");
         script.push_str("  try { if (res.body) { const __n = res.body.length; bodyStr = res.body.substring(0, 65536); if (__n > 65536) bodyStr = bodyStr + ' <truncated at 65536 bytes; full body was ' + __n + ' bytes>'; } else { bodyStr = ''; } } catch(e) { bodyStr = '<unreadable>'; }\n");
         script.push_str("  let reqHeaders = {};\n");
@@ -260,6 +302,15 @@ impl ConformanceGenerator {
         // entry from a clean one.
         if self.config.export_requests {
             script.push_str("function __captureExchange(checkName, res) {\n");
+            if let Some(plan) = &self.load {
+                if plan.export_cap > 0 {
+                    let per_vu = plan.export_cap.div_ceil(plan.vus as usize).max(1);
+                    script.push_str(&format!(
+                        "  if (__mfExported >= {}) return;\n  __mfExported++;\n",
+                        per_vu
+                    ));
+                }
+            }
             script.push_str("  try {\n");
             script.push_str("    let bodyStr = '';\n");
             script.push_str("    try { if (res.body) { const __n = res.body.length; bodyStr = res.body.substring(0, 65536); if (__n > 65536) bodyStr = bodyStr + ' <truncated at 65536 bytes; full body was ' + __n + ' bytes>'; } else { bodyStr = ''; } } catch(e) { bodyStr = '<unreadable>'; }\n");
@@ -1518,5 +1569,53 @@ mod tests {
                 );
             }
         }
+    }
+
+    fn k6_filter_config(dir: &Path, filter: &str) -> ConformanceConfig {
+        let yaml = dir.join("checks.yaml");
+        std::fs::write(
+            &yaml,
+            r#"
+custom_checks:
+  - name: "custom:form-256-pairs"
+    path: /waf-fp/form/256
+    method: POST
+    expected_status: 200
+  - name: "custom:form-all-six"
+    path: /waf-fp/form/all
+    method: POST
+    expected_status: 200
+"#,
+        )
+        .unwrap();
+        ConformanceConfig {
+            target_url: "http://localhost:3000".to_string(),
+            categories: Some(vec![]),
+            custom_checks_file: Some(yaml),
+            custom_filter: Some(filter.to_string()),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn k6_custom_filter_keeps_only_the_named_check() {
+        let dir = tempfile::tempdir().unwrap();
+        let script =
+            ConformanceGenerator::new(k6_filter_config(dir.path(), "^custom:form-256-pairs$"))
+                .generate()
+                .unwrap();
+        assert!(script.contains("/waf-fp/form/256"), "{script}");
+        assert!(!script.contains("/waf-fp/form/all"), "{script}");
+    }
+
+    #[test]
+    fn k6_custom_filter_matching_nothing_is_an_error() {
+        // #79: a mistyped name used to generate a script with no custom checks.
+        let dir = tempfile::tempdir().unwrap();
+        let err = ConformanceGenerator::new(k6_filter_config(dir.path(), "form-265-pairs"))
+            .generate()
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("matches none of the 2 custom checks"), "{err}");
     }
 }

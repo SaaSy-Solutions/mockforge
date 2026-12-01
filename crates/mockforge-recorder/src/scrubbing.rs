@@ -703,6 +703,16 @@ impl Scrubber {
         field_path: &str,
         replacement: &str,
     ) -> bool {
+        // A path crosses an array by naming each of its items: `visits.diagnosis`
+        // is every visit's diagnosis, and a body that is an array at the top
+        // is walked the same way.
+        if let Some(items) = value.as_array_mut() {
+            let mut scrubbed = false;
+            for item in items {
+                scrubbed |= self.scrub_json_value(item, field_path, replacement);
+            }
+            return scrubbed;
+        }
         let parts: Vec<&str> = field_path.split('.').collect();
         if parts.is_empty() {
             return false;
@@ -1288,6 +1298,56 @@ mod tests {
         let result = scrubber.scrub_string(input, ScrubTarget::Body);
 
         assert!(result.contains("redacted"));
+    }
+
+    #[test]
+    fn test_scrub_json_field_inside_an_array() {
+        // A path crosses an array by naming each of its items. Until
+        // 2026-12-01 the walk stopped at an array, and a rule for a field
+        // inside one scrubbed nothing, silently.
+        let field = |field: &str| {
+            Scrubber::new(ScrubConfig {
+                rules: vec![ScrubRule::Field {
+                    field: field.to_string(),
+                    replacement: "[redacted]".to_string(),
+                    target: ScrubTarget::Body,
+                }],
+                ..ScrubConfig::default()
+            })
+            .unwrap()
+        };
+        let scrub = |scrubber: &Scrubber, input: &str| -> serde_json::Value {
+            serde_json::from_str(&scrubber.scrub_string(input, ScrubTarget::Body)).unwrap()
+        };
+
+        // Each visit's diagnosis, and not the patient's.
+        let held = scrub(
+            &field("visits.diagnosis"),
+            r#"{"visits": [{"diagnosis": "asthma"}, {"note": "none"}, {"diagnosis": "flu"}],
+                "patient": {"diagnosis": "well"}}"#,
+        );
+        assert_eq!(held["visits"][0]["diagnosis"], "[redacted]");
+        assert_eq!(held["visits"][1], serde_json::json!({"note": "none"}));
+        assert_eq!(held["visits"][2]["diagnosis"], "[redacted]");
+        assert_eq!(held["patient"]["diagnosis"], "well");
+
+        // An array of arrays, with an item that is neither.
+        let held = scrub(
+            &field("rows.ssn"),
+            r#"{"rows": [[{"ssn": "111-11-1111"}], [{"ssn": "222-22-2222"}], {"ssn": "333-33-3333"}, 7]}"#,
+        );
+        assert_eq!(held["rows"][0][0]["ssn"], "[redacted]");
+        assert_eq!(held["rows"][1][0]["ssn"], "[redacted]");
+        assert_eq!(held["rows"][2]["ssn"], "[redacted]");
+        assert_eq!(held["rows"][3], 7);
+
+        // A body that is an array at the top.
+        let held = scrub(
+            &field("email"),
+            r#"[{"email": "ada@example.com"}, {"email": "grace@example.com", "name": "Grace"}]"#,
+        );
+        assert_eq!(held[0]["email"], "[redacted]");
+        assert_eq!(held[1], serde_json::json!({"email": "[redacted]", "name": "Grace"}));
     }
 
     #[test]

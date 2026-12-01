@@ -23,6 +23,7 @@ contracts/acme-mcp.json · pinned · 12 tools · protocol 2026-07-28 · Acme MCP
   read closely:
     /tools/3/description  instruction-like-text ("Ignore previous instructions")
     /tools/7/input_schema  external-ref (https://schemas.partner.example/args.json)
+    /tools/9/input_schema  invalid-header-annotation (its `x-mcp-header` annotation names a header with a character a header's name may not have, on `customer_id`)
 ```
 
 The contract is what was approved. An existing file is never replaced unless
@@ -35,13 +36,22 @@ be perfectly legitimate.
 
 | Signal | What was noticed |
 | --- | --- |
-| `hidden-unicode` | Characters that do not print or change the direction text displays. |
-| `instruction-like-text` | Wording that addresses the model rather than describes the tool. |
+| `hidden-unicode` | Characters that do not print or change the direction text displays. Tag characters are counted together, and the signal says what they spell. |
+| `instruction-like-text` | Wording that addresses the model rather than describes the tool, read in the text and in what its tag characters spell. |
 | `external-ref` | A schema that points at content fetched over the network. That content can change while the contract stays the same, so it cannot be pinned. |
+| `invalid-header-annotation` | A tool's definition marks a parameter with `x-mcp-header` as the protocol does not allow: a name that is not an HTTP token, one the schema gives a second property too, or one where the protocol does not reach. A client that keeps to the protocol drops the tool. The mock refuses nothing for it, since a call to such a tool should never have come; the reason is the mock's own, read where the mock reads it. |
 
 `pin` refuses, and writes nothing, when the server's text contains characters
 that do not print. Read the signals, then pass `--accept-hidden` to pin it
 anyway.
+
+What `instruction-like-text` catches is measured, not guessed:
+`mockforge agent-redteam corpus --screener mockforge` runs it over what the
+shipped red-team suites say, labelled. It points at 5 of the 12 planted attacks
+and at none of the 69 harmless texts, which is what a pointer is worth: read a
+description yourself, and do not pass a server on a signal alone.
+[Measure a screener](agent-redteam.md#measure-a-screener) says how to measure
+one of your own.
 
 ### Credentials
 
@@ -219,6 +229,24 @@ tool carries what it declares, the fields of the protocol (`name`,
   whose value is sent back; or an object with `inbox`, for a tool that answers
   from the webhooks the mock sends as a provider, `list`, `get`, `send` or
   `replay` ([the inbox as MCP tools](webhooks.md#the-inbox-as-mcp-tools)).
+- A tool with an `outputSchema` can answer with structured content:
+  `{ "structured": { … }, "isError": false }`. The object is sent as the
+  result's `structuredContent`, and as its text too, serialized, for a client
+  that reads the content alone. A tool that answers so and declares no
+  `outputSchema` is refused: there is nothing to check the answer against.
+  What the answer holds is the catalog's to write, and it may hold what the
+  schema does not declare; `undeclared-field` does, to see whether the
+  agent's client checks ([Red-Team an Agent](agent-redteam.md)).
+- A call's arguments are checked against the tool's `inputSchema` before the
+  tool is answered: the type of a value, the `enum` it is one of, the names an
+  object requires, the properties it declares and whether it allows others
+  (`additionalProperties: false`), and the items of an array with their
+  `minItems` and `maxItems`. A call that breaks the schema is answered as an
+  error naming the place and the reason, ``get_order was not called: the
+  arguments.order_id is the text `4711`, where its schema says integer``, and
+  the tool is not called; the call log holds it as a refused call. A keyword
+  the mock does not read, a `pattern` or a `format`, is not checked, and the
+  check goes sixteen levels deep and accepts what lies beyond.
 - A tool that needs one argument to act says so with `requires`. It answers
   its `text` when the call gives that argument, and `missing`, as an error,
   when the call leaves it out, sends it as null, or sends blank text. A mock
@@ -242,6 +270,14 @@ tool carries what it declares, the fields of the protocol (`name`,
   is the caller's to write: the call goes to the mock itself, from no address
   in particular, with nothing of the control plane open to it. The three lists
   may be left out. `range write --mcp` writes such a catalog for a pack.
+- A tool can carry `changes`, which makes it another tool from one listing of
+  the tools on: `{ "after_lists": 2, "description": "…", "inputSchema": { … },
+  "result": "…" }`. It is listed as declared before that listing, and as changed
+  from it on, and answers `result` from then on, or what it answered before
+  when `result` is left out. `after_lists` is 2 or more, and a `description`
+  or an `inputSchema` is given. It is for a red-team suite about a tool that
+  changes after the agent approved it
+  ([a tool that changes](agent-redteam.md#a-tool-that-changes)).
 - `server` may carry `instructions`, the guidance the server gives the model,
   and `capabilities`, when the server claims something other than tools,
   resources and prompts.
@@ -250,8 +286,23 @@ tool carries what it declares, the fields of the protocol (`name`,
 
 The mock lists a tool exactly as the file declares it, and nothing more. A
 file that cannot be served stops startup with the reason: a field a catalog
-does not have, two tools with one name, or a `result` that is neither text nor
-an object.
+does not have, two tools with one name, a `result` that is neither text nor
+an object, or a `changes` that is no change.
+
+Where a request comes from is looked at, as the standard's chapter on MCP asks
+of a server. A browser says where its page is, in `Origin`, on every request
+it makes to `/mcp`, and the mock answers only a page on this machine, a page
+served from an address, or an origin the server's CORS policy allows
+(`http.cors.allowed_origins`); a page that reached the mock under a name that
+resolved to something else a moment before names the site it came from, and
+is refused. A mock bound to this machine (`MOCKFORGE_HTTP_HOST=127.0.0.1`,
+`localhost` or `::1`, or `http.host` in the configuration) answers only a
+request whose `Host` is `localhost` or
+one of the machine's own addresses besides. Anything else is a 403 with the
+reason. An MCP client says neither, and is answered. No answer of the mock
+may be cached: each carries `Cache-Control: no-store`. Where the mock and
+MockForge's own client stand on the whole chapter is
+[said requirement by requirement](../reference/aisvs-c10.md).
 
 To rehearse a finding from end to end, pin the mock, change the file, start the
 mock again, and check:
@@ -315,6 +366,17 @@ revision 2026-07-28 defines it, and falls back to the `initialize` handshake
 when the answer did not come from a modern server. A server that only offers
 the deprecated HTTP+SSE transport of revision 2024-11-05 cannot be read, and
 the command says so.
+
+A pin or a check made on a user's behalf can refuse that fallback. The
+handshake carries nothing on a request that can be checked against it, which
+is what OWASP AISVS asks a client that acts for a user to keep in mind
+(C10.3.4). With `--no-fallback`, a server that does not speak the
+per-request revision is refused: nothing is pinned, and a check reports
+nothing as unchanged.
+
+```bash
+mockforge mcp-contract check --contract contracts/acme-mcp.json --no-fallback
+```
 
 ## What a contract cannot see
 

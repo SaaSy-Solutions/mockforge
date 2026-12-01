@@ -175,10 +175,19 @@ def emit_block(key, text, indent):
     return "\n".join(out)
 
 
-def check(name, method, path, body=None, ctype=None, headers=None, uploads=None, comment=None, expected=200):
+def check(name, method, path, body=None, ctype=None, headers=None, uploads=None, comment=None, expected=200,
+          body_file=None, header_list=None, raw_path=None):
+    """One custom check.
+
+    body_file:   file under bodies/ whose exact bytes are the body (resolved against the YAML).
+    header_list: ordered [(name, value), ...] sent in order with repeats preserved; replaces
+                 `headers` and `ctype`. The case header is added first.
+    raw_path:    request target with `\\xHH` byte escapes (single-quoted in the YAML).
+    """
     return {
         "name": name, "method": method, "path": path, "body": body, "ctype": ctype,
         "headers": headers or {}, "uploads": uploads or [], "comment": comment, "expected": expected,
+        "body_file": body_file, "header_list": header_list, "raw_path": raw_path,
     }
 
 
@@ -195,16 +204,25 @@ def render(header_comment, checks):
         out.append(f"  - name: {sq('custom:' + c['name'])}")
         out.append(f"    method: {c['method']}")
         out.append(f"    path: {sq(c['path'])}")
+        if c["raw_path"]:
+            out.append(f"    raw_path: {sq(c['raw_path'])}")
         out.append(f"    expected_status: {c['expected']}")
-        hdrs = {"X-WAF-FP-Case": c["name"]}
-        if c["ctype"]:
-            hdrs["Content-Type"] = c["ctype"]
-        hdrs.update(c["headers"])
         out.append("    headers:")
-        for k, v in hdrs.items():
-            out.append(f"      {k}: {sq(v)}")
+        if c["header_list"]:
+            out.append(f"      - [{sq('X-WAF-FP-Case')}, {sq(c['name'])}]")
+            for k, v in c["header_list"]:
+                out.append(f"      - [{sq(k)}, {sq(v)}]")
+        else:
+            hdrs = {"X-WAF-FP-Case": c["name"]}
+            if c["ctype"]:
+                hdrs["Content-Type"] = c["ctype"]
+            hdrs.update(c["headers"])
+            for k, v in hdrs.items():
+                out.append(f"      {k}: {sq(v)}")
         if c["body"] is not None:
             out.append(emit_block("body", c["body"], 4))
+        if c["body_file"]:
+            out.append(f"    body_file: {sq('../bodies/' + c['body_file'])}")
         if c["uploads"]:
             out.append("    uploads:")
             for u in c["uploads"]:
@@ -225,17 +243,22 @@ NATIVE_NOTE = """Run with the default (native) executor, from the pack directory
 expected_status 200 means "the backend accepted it". A WAF block (403, 406,
 a challenge page...) on any of these is a false positive."""
 
-K6_NOTE = """Run with the k6 executor (--use-k6). The native executor currently
-drops non-JSON bodies (#1766), so these raw XML / form / YAML / GraphQL bodies
-need the k6 path:
-  mockforge bench --conformance --use-k6 --conformance-custom checks/{f} \\
+K6_NOTE = """Raw XML / form / YAML / GraphQL bodies, sent as written by both executors. Run
+with the default (native) executor, or with k6 by adding --use-k6:
+  mockforge bench --conformance --conformance-custom checks/{f} \\
     --target https://your-waf.example.com --export-requests --output results/{stem}
-expected_status 200 means "the backend accepted it". A WAF block on any of
-these is a false positive."""
+expected_status 200 means "the backend accepted it". A WAF block (403, 406,
+a challenge page...) on any of these is a false positive."""
+
+NATIVE_ONLY_NOTE = """Native executor only (the default). {why}
+  mockforge bench --conformance --conformance-custom checks/{f} \\
+    --target https://your-waf.example.com --export-requests --output results/{stem}
+expected_status 200 means "the backend accepted it". A WAF block (403, 406,
+a challenge page...) on any of these is a false positive."""
 
 
-def note(tmpl, f):
-    return tmpl.format(f=f, stem=f.rsplit(".", 2)[0])
+def note(tmpl, f, why=""):
+    return tmpl.format(f=f, stem=f.rsplit(".", 2)[0], why=why)
 
 
 # --------------------------------------------------------------------------
@@ -271,10 +294,10 @@ def main():
     for fname, content, _, _ in part_specs:
         with open(os.path.join(PARTS, fname), "w", encoding="utf-8", newline="") as f:
             f.write(content)
-    # A raw multipart body (CRLF) for curl workarounds.
+    # A raw multipart body (CRLF), sent byte for byte through body_file.
     with open(os.path.join(PARTS, "raw-multipart-body.txt"), "w", encoding="utf-8", newline="") as f:
         f.write(multipart_text(crlf=True))
-    uploads_all = [{"path": f"bodies/{f}", "content_type": ct, "field_name": field} for f, _, ct, field in part_specs]
+    uploads_all = [{"path": f"../bodies/{f}", "content_type": ct, "field_name": field} for f, _, ct, field in part_specs]
 
     # --------------------------------------------- 01 JSON with six embedded
     f = "01-json-embedded.native.yaml"
@@ -303,8 +326,7 @@ def main():
               comment="all six in one body"),
     ]
     write(f, "JSON bodies whose values embed the six payload kinds (POST).\n\n" + note(NATIVE_NOTE, f) +
-          "\n\nNote: the native executor re-serializes JSON (compact, keys sorted). The\n"
-          "content is identical; only whitespace and key order change.", checks)
+          "\n\nBodies go out exactly as written (no re-serialization) on both executors.", checks)
 
     # ---------------------------------------- 02 urlencoded with six embedded
     f = "02-urlencoded-embedded.k6.yaml"
@@ -349,15 +371,15 @@ def main():
     checks = []
     for fname, _, ct, field in part_specs:
         checks.append(check(f"multipart-part-{field}", "POST", f"/waf-fp/multipart/{field}",
-                            uploads=[{"path": f"bodies/{fname}", "content_type": ct, "field_name": field}],
+                            uploads=[{"path": f"../bodies/{fname}", "content_type": ct, "field_name": field}],
                             comment=f"one part: bodies/{fname} ({ct})"))
     for m in ["POST", "PUT", "PATCH", "DELETE"]:
         checks.append(check(f"multipart-all-six-{m.lower()}", m, f"/waf-fp/multipart/all-{m.lower()}", uploads=uploads_all,
                             comment=f"all six parts in one multipart/form-data {m}"))
     write(f, "multipart/form-data bodies whose parts are the six payload kinds.\n"
-             "Part files live in bodies/; paths are relative, so run from the pack directory.\n"
-             "The native executor honours the method (PUT/PATCH/DELETE too). The k6 path\n"
-             "always sends uploads as POST and needs absolute paths (#1766).\n\n" + note(NATIVE_NOTE, f), checks)
+             "Part files live in bodies/; paths are relative to this file.\n"
+             "Both executors honour the method (PUT/PATCH/DELETE too); the k6 path needs\n"
+             "absolute paths.\n\n" + note(NATIVE_NOTE, f), checks)
 
     # ------------------------------------------------ 05 YAML with six embedded
     f = "05-yaml-embedded.k6.yaml"
@@ -392,46 +414,86 @@ def main():
     f = "06-graphql.native.yaml"
     gql_vars = {"id": "42", "note": PHRASES[0], "filter": nested_json(), "xml": six["xml"], "form": six["urlencoded"], "yaml": six["yaml"]}
     checks = [
-        check("graphql-json-query", "POST", "/graphql", jp({"operationName": "SelectOrders", "query": GRAPHQL_QUERY, "variables": {"type": "alert", "first": 10}}),
+        check("graphql-json-query", "POST", "/waf-fp/graphql", jp({"operationName": "SelectOrders", "query": GRAPHQL_QUERY, "variables": {"type": "alert", "first": 10}}),
               "application/json", comment="a query named SelectOrders with a where: argument"),
-        check("graphql-json-mutation-embedded-vars", "POST", "/graphql",
+        check("graphql-json-mutation-embedded-vars", "POST", "/waf-fp/graphql",
               jp({"operationName": "UpdateNote", "query": GRAPHQL_MUTATION, "variables": gql_vars}), "application/json",
               comment="mutation whose variables embed nested JSON, XML, 256 pairs and YAML"),
-        check("graphql-over-get", "GET", "/graphql?" + urlencode({"query": GRAPHQL_QUERY, "variables": j({"type": "alert", "first": 10})}, quote_via=quote),
+        check("graphql-over-get", "GET", "/waf-fp/graphql?" + urlencode({"query": GRAPHQL_QUERY, "variables": j({"type": "alert", "first": 10})}, quote_via=quote),
               comment="GraphQL over GET: the query and a JSON variables object, URL-encoded in the query string"),
-        check("graphql-batch", "POST", "/graphql", jp([{"query": GRAPHQL_QUERY}, {"query": GRAPHQL_MUTATION, "variables": {"id": "7", "note": PHRASES[1]}}]),
+        check("graphql-batch", "POST", "/waf-fp/graphql", jp([{"query": GRAPHQL_QUERY}, {"query": GRAPHQL_MUTATION, "variables": {"id": "7", "note": PHRASES[1]}}]),
               "application/json", comment="a batched request (JSON array of operations)"),
     ]
     write(f, "GraphQL over the standard JSON envelope and over GET.\n\n" + note(NATIVE_NOTE, f), checks)
 
     f = "07-graphql-raw.k6.yaml"
-    checks = [check(f"graphql-raw-{m.lower()}", m, "/graphql", GRAPHQL_QUERY, "application/graphql",
+    checks = [check(f"graphql-raw-{m.lower()}", m, "/waf-fp/graphql", GRAPHQL_QUERY, "application/graphql",
                     comment=f"raw application/graphql body over {m}") for m in ["POST", "PUT", "PATCH"]]
     write(f, "Raw application/graphql bodies.\n\n" + note(K6_NOTE, f), checks)
 
     # -------------------------------------------- 08/09 multiple content types
     f = "08-multiple-content-types.native.yaml"
     checks = [
-        check("two-content-type-lines-json", "POST", "/waf-fp/multi-ct/two-lines-json", jp({"note": PHRASES[0]}), None,
-              headers={"Content-Type": "application/json", "content-type": "application/xml"},
-              comment="Two separate Content-Type header lines (application/json and application/xml),\n"
-                      "JSON payload. This works because the two keys differ only in case and the\n"
-                      "native executor sends both. Undocumented, and the order of the two lines is\n"
-                      "not fixed; #1767 asks for proper repeated-header support."),
+        check("two-content-type-lines-json", "POST", "/waf-fp/multi-ct/two-lines-json", jp({"note": PHRASES[0]}),
+              header_list=[("Content-Type", "application/json"), ("Content-Type", "application/xml")],
+              comment="Two separate Content-Type header lines (application/json then application/xml),\n"
+                      "JSON payload. `headers` as an ordered list keeps both lines, in this order."),
         check("two-content-type-lines-multipart", "PUT", "/waf-fp/multi-ct/two-lines-multipart", None, None,
               headers={"Content-Type": "application/json"},
-              uploads=[{"path": "bodies/nested.json", "content_type": "application/json", "field_name": "doc"}],
+              uploads=[{"path": "../bodies/nested.json", "content_type": "application/json", "field_name": "doc"}],
               comment="An upload plus an explicit Content-Type header: the wire carries\n"
                       "Content-Type: application/json AND Content-Type: multipart/form-data; boundary=...\n"
-                      "The body is multipart, matching the second one."),
+                      "The body is multipart, matching the second one. (For a non-JSON body under two\n"
+                      "Content-Type lines, see 18-duplicate-content-type-lines.native.yaml.)"),
         check("comma-list-json-first", "POST", "/waf-fp/multi-ct/list-json", jp({"note": PHRASES[1]}), "application/json, application/xml",
               comment="one header, a comma-separated list of two types; JSON payload"),
         check("comma-list-json-second", "POST", "/waf-fp/multi-ct/list-json-second", jp({"note": PHRASES[2]}), "text/plain, application/json",
               comment="JSON payload matching the second type in the list"),
-        check("comma-list-graphql-json", "POST", "/graphql", jp({"query": GRAPHQL_QUERY}), "application/graphql, application/json",
+        check("comma-list-graphql-json", "POST", "/waf-fp/graphql", jp({"query": GRAPHQL_QUERY}), "application/graphql, application/json",
               comment="GraphQL JSON envelope declared as both graphql and json"),
     ]
     write(f, "Requests that declare more than one Content-Type, with the payload matching one.\n\n" + note(NATIVE_NOTE, f), checks)
+
+    f = "18-duplicate-content-type-lines.native.yaml"
+    mp_ct = "multipart/form-data; boundary=fp-boundary-79"
+    checks = [
+        check("dup-ct-json-then-xml", "POST", "/waf-fp/multi-ct/dup-xml", body_file="order.xml",
+              header_list=[("Content-Type", "application/json"), ("Content-Type", "application/xml")],
+              comment="XML body under two Content-Type lines, the second one matching"),
+        check("dup-ct-xml-then-form", "POST", "/waf-fp/multi-ct/dup-form", body_file="form.txt",
+              header_list=[("Content-Type", "application/xml"), ("Content-Type", form_ct)],
+              comment="256-pair form body under two Content-Type lines"),
+        check("dup-ct-yaml", "POST", "/waf-fp/multi-ct/dup-yaml", body_file="config.yaml",
+              header_list=[("Content-Type", "text/plain"), ("Content-Type", yaml_ct)],
+              comment="YAML body under text/plain then application/yaml"),
+        check("dup-ct-multipart", "POST", "/waf-fp/multi-ct/dup-multipart", body_file="raw-multipart-body.txt",
+              header_list=[("Content-Type", "application/json"), ("Content-Type", mp_ct)],
+              comment="a raw multipart body (CRLF line endings, sent from a file) under two Content-Type lines"),
+    ]
+    write(f, "Two separate Content-Type header lines with a non-JSON payload matching one.\n"
+             "`headers` is an ordered list, so both lines are sent, in order; `body_file`\n"
+             "sends the file's exact bytes (CRLF intact).\n\n" +
+          note(NATIVE_ONLY_NOTE, f, "Repeated header lines need the native executor: k6 joins repeats."), checks)
+
+    f = "19-raw-bytes-in-request-target.native.yaml"
+    checks = [
+        check("raw-latin1-byte", "GET", "/waf-fp/encoding", raw_path="/waf-fp/encoding?city=Montr\\xE9al",
+              comment="a lone 0xE9 (Latin-1 e acute) in the query, not percent-encoded: invalid UTF-8"),
+        check("raw-overlong-slash", "GET", "/waf-fp/encoding", raw_path="/waf-fp/encoding?sep=\\xC0\\xAF",
+              comment="the overlong two-byte encoding of '/' (C0 AF), unencoded"),
+        check("raw-latin1-key", "GET", "/waf-fp/encoding", raw_path="/waf-fp/encoding?r\\xE9sum\\xE9=yes",
+              comment="raw Latin-1 bytes in a query KEY"),
+        check("raw-latin1-path", "GET", "/waf-fp/encoding", raw_path="/waf-fp/encoding/r\\xE9sum",
+              comment="a raw 0xE9 in the PATH"),
+        check("raw-quotes-in-json-query", "GET", "/waf-fp/json-raw", raw_path='/waf-fp/json-raw?parameter={"bar":42}',
+              comment="raw double quotes in the query, as a browser-less client sends them\n"
+                      "(a normal `path` would be sent as {%22bar%22:42})"),
+        check("raw-quotes-in-select-alert", "GET", "/waf-fp/json-raw", raw_path='/waf-fp/json-raw?parameter={"type1":"select","type2":"alert()"}',
+              comment="raw quotes around keyword values"),
+    ]
+    write(f, "Raw (not percent-encoded) bytes in the request target. `raw_path` is sent byte\n"
+             "for byte; `\\xHH` is one byte, so '\\xE9' is the single byte 0xE9.\n\n" +
+          note(NATIVE_ONLY_NOTE, f, "k6 URLs are UTF-8 strings, so --use-k6 refuses a raw_path with such bytes."), checks)
 
     f = "09-multiple-content-types.k6.yaml"
     checks = [
@@ -443,12 +505,12 @@ def main():
               comment="256-pair form payload matching the second type"),
         check("comma-list-yaml", "POST", "/waf-fp/multi-ct/list-yaml", YAML_DOC, "text/plain, application/yaml",
               comment="YAML payload"),
-        check("comma-list-graphql-raw", "POST", "/graphql", GRAPHQL_QUERY, "application/json, application/graphql",
+        check("comma-list-graphql-raw", "POST", "/waf-fp/graphql", GRAPHQL_QUERY, "application/json, application/graphql",
               comment="raw GraphQL payload matching the second type"),
     ]
-    write(f, "Comma-separated Content-Type lists with non-JSON payloads (one header line;\n"
-             "the k6 path cannot repeat a header). For two separate lines with a non-JSON\n"
-             "body, see workarounds.sh.\n\n" + note(K6_NOTE, f), checks)
+    write(f, "Comma-separated Content-Type lists with non-JSON payloads (one header line).\n"
+             "For two separate lines with a non-JSON body, see\n"
+             "18-duplicate-content-type-lines.native.yaml.\n\n" + note(K6_NOTE, f), checks)
 
     # ----------------------------------------------- 10/11 custom content types
     customs = ["foo/test.abc.xyz", "abc.xyz/xyz.abc"]
@@ -464,9 +526,9 @@ def main():
             checks.append(check(f"custom-ct-json-{slug}-{m.lower()}", m, f"/waf-fp/custom-ct/{slug}/json", jp({"note": PHRASES[3], "nested": nested_json()}), ct,
                                 comment=f"JSON as {ct} over {m}"))
         checks.append(check(f"custom-ct-multipart-part-{slug}", "POST", f"/waf-fp/custom-ct/{slug}/multipart",
-                            uploads=[{"path": "bodies/nested.json", "content_type": ct, "field_name": "doc"},
-                                     {"path": "bodies/order.xml", "content_type": ct, "field_name": "order"}],
-                            comment=f"multipart/form-data whose parts are typed {ct}\n(for a multipart body under a custom top-level type, see workarounds.sh)"))
+                            uploads=[{"path": "../bodies/nested.json", "content_type": ct, "field_name": "doc"},
+                                     {"path": "../bodies/order.xml", "content_type": ct, "field_name": "order"}],
+                            comment=f"multipart/form-data whose parts are typed {ct}\n(for a multipart body under a custom top-level type, see 11-custom-content-types.k6.yaml)"))
     write(f, "Custom (unregistered) content types carrying JSON payloads.\n\n" + note(NATIVE_NOTE, f), checks)
 
     f = "11-custom-content-types.k6.yaml"
@@ -477,7 +539,13 @@ def main():
             for m in ["POST", "PUT", "PATCH"]:
                 checks.append(check(f"custom-ct-{kind}-{slug}-{m.lower()}", m, f"/waf-fp/custom-ct/{slug}/{kind}", body, ct,
                                     comment=f"{kind} payload declared as {ct} over {m}"))
-    write(f, "Custom (unregistered) content types carrying XML, form, YAML and raw GraphQL.\n\n" + note(K6_NOTE, f), checks)
+    for ct in customs:
+        slug = ct.replace("/", "_")
+        checks.append(check(f"custom-ct-multipart-body-{slug}", "POST", f"/waf-fp/custom-ct/{slug}/multipart-body",
+                            body_file="raw-multipart-body.txt", ctype=f"{ct}; boundary=fp-boundary-79",
+                            comment=f"a raw multipart body (CRLF, from a file) under the custom top-level type {ct}"))
+    write(f, "Custom (unregistered) content types carrying XML, form, YAML and raw GraphQL,\n"
+             "plus a raw multipart body under a custom top-level type.\n\n" + note(K6_NOTE, f), checks)
 
     # --------------------------------------------- 12 GET keyword lookalikes
     f = "12-get-sqli-xss-lookalike.native.yaml"
@@ -536,8 +604,8 @@ def main():
         checks.append(check(f"{m.lower()}-latin1-and-overlong", m, "/waf-fp/encoding?city=Montr%E9al&sep=%C0%AF",
                             comment=f"same query bytes over {m}"))
     write(f, "GET (and other methods) with non-UTF-8 bytes in the query, percent-encoded.\n"
-             "Percent-encoded bytes are sent unchanged by both executors. Raw (unencoded)\n"
-             "bytes cannot be written in YAML; see workarounds.sh for curl.\n"
+             "Percent-encoded bytes are sent unchanged by both executors. For raw (unencoded)\n"
+             "bytes, see 19-raw-bytes-in-request-target.native.yaml.\n"
              "Some frameworks reject invalid UTF-8 themselves with 400: if your backend does,\n"
              "a WAF block on these is not a false positive for that backend.\n\n" + note(NATIVE_NOTE, f), checks)
 
@@ -549,6 +617,12 @@ def main():
         check("get-json-param-browser-form", "GET", '/waf-fp/?parameter={"bar":42}',
               comment="written raw; the native executor sends ?parameter={%22bar%22:42} (quotes encoded,\n"
                       "braces kept, which is what browsers do). The k6 path sends the quotes raw."),
+        check("get-json-param-keywords-encoded", "GET", "/waf-fp/?" + urlencode({"parameter": '{"type1":"select", "type2":"alert()"}'}, quote_via=quote),
+              comment="?parameter={\"type1\":\"select\", \"type2\":\"alert()\"}, fully percent-encoded.\n"
+                      "Plain strings that look like SQL (select) and XSS (alert()) inside the JSON value"),
+        check("get-json-param-keywords-browser-form", "GET", '/waf-fp/?parameter={"type1":"select", "type2":"alert()"}',
+              comment="same value written raw, as typed (the native executor encodes the quotes and the space;\n"
+                      "k6 cannot send a URL with a literal space, so this one fails under --use-k6)"),
         check("get-json-param-nested", "GET", "/waf-fp/?" + urlencode({"filter": j({"type": "alert", "where": {"status": "open", "or": ["new", "union"]}})}, quote_via=quote),
               comment="nested JSON with keyword keys (type, where, or)"),
         check("get-json-param-10-levels", "GET", "/waf-fp/?" + urlencode({"state": j(nested_json())}, quote_via=quote),
@@ -578,19 +652,23 @@ def main():
         checks.append(check(f"{m.lower()}-keyword-query", m, f"/waf-fp/methods/{m.lower()}?" + urlencode(many, quote_via=quote_plus),
                             comment=f"keyword-named query params over {m}"))
     write(f, "The JSON, GraphQL and query-string cases over PUT, PATCH, DELETE, HEAD and OPTIONS.\n"
-             "The native executor sends bodies on every method (the k6 path drops them on\n"
-             "DELETE/HEAD/OPTIONS, #1766).\n\n" + note(NATIVE_NOTE, f), checks)
+             "Both executors send bodies on every method.\n\n" + note(NATIVE_NOTE, f), checks)
 
     # ------------------------------------------------ 16 method matrix (raw)
     f = "16-methods-raw.k6.yaml"
     checks = []
-    for m in ["PUT", "PATCH"]:
+    for m in ["PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"]:
+        extra = "\nHEAD and OPTIONS bodies are unusual: many servers and proxies ignore or reject them,\nso a non-200 here may come from the server, not the WAF." if m in ("HEAD", "OPTIONS") else ""
         for kind, body, ct in [("xml", XML_DECL + "\n" + nested_xml(), "application/xml"),
                                ("form", six["urlencoded"], form_ct),
-                               ("yaml", YAML_DOC, yaml_ct)]:
-            checks.append(check(f"{m.lower()}-{kind}", m, f"/waf-fp/methods/{m.lower()}/{kind}", body, ct, comment=f"{kind} body over {m}"))
-    write(f, "XML, form and YAML bodies over PUT and PATCH. For these bodies over DELETE,\n"
-             "HEAD or OPTIONS use workarounds.sh (neither executor sends them today, #1766).\n\n" + note(K6_NOTE, f), checks)
+                               ("yaml", YAML_DOC, yaml_ct),
+                               ("graphql", GRAPHQL_QUERY, "application/graphql")]:
+            checks.append(check(f"{m.lower()}-{kind}", m, f"/waf-fp/methods/{m.lower()}/{kind}", body, ct, comment=f"{kind} body over {m}{extra}"))
+        checks.append(check(f"{m.lower()}-multipart", m, f"/waf-fp/methods/{m.lower()}/multipart", body_file="raw-multipart-body.txt",
+                            ctype="multipart/form-data; boundary=fp-boundary-79",
+                            comment=f"a raw multipart body (CRLF, from a file) over {m}{extra}"))
+    write(f, "XML, form, YAML, GraphQL and raw multipart bodies over PUT, PATCH, DELETE, HEAD\n"
+             "and OPTIONS.\n\n" + note(K6_NOTE, f), checks)
 
     # ------------------------------------------------------ 17 other ideas
     f = "17-other-ideas.native.yaml"

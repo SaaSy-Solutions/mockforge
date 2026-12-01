@@ -160,6 +160,15 @@ mockforge serve --spec api.yaml \
   --graphql              # turn on the server even if config has it disabled
 ```
 
+The endpoint answers as the GraphQL over HTTP specification has it, with the
+status code saying what the body holds (see [Over HTTP](#over-http)). To mock
+a server from before the specification, which answered `200 OK` whatever the
+body held:
+
+```bash
+mockforge serve --graphql-always-200
+```
+
 For features that aren't yet first-class GraphQL config (latency injection,
 fault injection, rate limiting, query-complexity caps, response caching),
 use the [chaos engine](./chaos-engineering.md) — it covers every protocol
@@ -473,6 +482,48 @@ graphql:
 ```
 
 ## Error Handling
+
+### Over HTTP
+
+The endpoint answers as the [GraphQL over HTTP specification](https://http-spec.graphql.org/draft/)
+has it. The status code says what the body holds:
+
+| Status | The answer |
+| --- | --- |
+| `200 OK` | Data, and no errors. |
+| `294 Partial Success` | Data with errors, or a field error that nulled the data. |
+| `400 Bad Request` | A document that is not GraphQL, or a body that is not JSON. |
+| `422` | Any other request error: a document that does not validate, an operation that cannot be chosen, variables that cannot be coerced, a body that is not a request. |
+| `413` | A body that is too large. |
+| `415` | A request without a `Content-Type` it reads: `application/json`, `application/graphql-response+json` or `multipart/form-data`. |
+| `406` | A client whose `Accept` header reads neither media type. |
+
+A request error carries no `data` entry, because nothing was executed:
+
+```bash
+curl -i -X POST http://localhost:3000/graphql \
+  -H "Content-Type: application/json" \
+  -d '{"query": "{ noSuchField }"}'
+```
+
+```http
+HTTP/1.1 422 Unprocessable Entity
+Content-Type: application/graphql-response+json; charset=utf-8
+```
+
+The body of that answer is the request error, its `errors` entry and nothing
+else.
+
+The media type follows the client's `Accept` header. A client that reads
+`application/graphql-response+json` gets it, whatever the status. A client
+from before the specification that reads `application/json` only gets
+`application/json` on an answer that succeeded, and
+`application/graphql-response+json` on any other status, which tells it that
+the body is a GraphQL answer and not an error from somewhere else on the way.
+
+`--graphql-always-200` answers as servers did before the specification:
+`200 OK` whatever the body holds, the errors in it, and
+`application/graphql-response+json` whatever the client accepts.
 
 ### Custom Error Responses
 

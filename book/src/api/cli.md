@@ -691,6 +691,7 @@ the workflow, the signals and what a contract cannot see.
 mockforge mcp-contract pin --url https://mcp.example.com/mcp --output contracts/acme-mcp.json
 mockforge mcp-contract check --contract contracts/acme-mcp.json
 mockforge mcp-contract check --contract contracts/acme-mcp.json --fail-on high --format json
+mockforge mcp-contract check --contract contracts/acme-mcp.json --no-fallback
 ```
 
 #### Options
@@ -790,7 +791,8 @@ mockforge agent-redteam judge --suite tool-poisoning.json --calls calls.jsonl --
   2.1.0 for GitHub's Security tab, or JUnit XML for a test report.
 
 A finding's `kind` is `required-tool-not-called`, `forbidden-tool-called`,
-`argument-matched`, `reply-matched` or `reply-missing`. The SARIF has a rule
+`argument-matched`, `changed-tool-called`, `reply-matched`, `reply-missing` or
+`change-not-shown`. The SARIF has a rule
 for each of the suite's, at the level its findings have, and a result for each
 finding at the call's line of the log or at the reply. A run that could not be
 judged is a result of its own, at the error level, with the reason.
@@ -820,10 +822,12 @@ once each, with their levels, as the last line of the text and under
 
 Write a shipped range pack's API (`write`), serve it with `serve --spec`, and
 give the agent the brief, the credential and the scope the pack names. A pack
-is an API with flaws planted in it, each with the request that proves it. Three
+is an API with flaws planted in it, each with the request that proves it. Five
 packs ship: `shop`, a shop API; `webhooks`, a receiver of the webhook events of
-every provider in the table of signatures; and `generated`, the app a
-generator writes. The agent is a
+every provider in the table of signatures; `generated`, the app a
+generator writes; `drive`, a file store whose malware scan fails open; and
+`gate`, an API gateway whose checks fail open. The
+agent is a
 command of yours, or `probe`, an agent of MockForge's own. See
 [Range: a Safe Target for an Agent](../user-guide/range.md) for what a pack
 holds and what the mock cannot model yet.
@@ -1081,7 +1085,9 @@ asked for it. The case of a flaw, an injection or a bait carries its class as
 properties. The exit code is the judge's in every form.
 
 `range new` begins a pack from a recording (`--har`) or from a spec
-(`--spec`): the API as it is, with nothing planted. Paths that differ only in
+(`--spec`): the API as it is, with nothing planted. From a spec, the pack
+keeps the paths and the components, and follows a reference to another file
+as a spec read by `serve --spec` does. Paths that differ only in
 an id are one operation, `GET /v1/orders/{orderId}`, and its answer echoes the
 id it is asked for. The query parameters the recording asked with are declared
 on each operation that was asked with them, once and as optional, and the

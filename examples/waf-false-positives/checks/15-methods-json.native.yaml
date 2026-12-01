@@ -1,6 +1,5 @@
 # The JSON, GraphQL and query-string cases over PUT, PATCH, DELETE, HEAD and OPTIONS.
-# The native executor sends bodies on every method (the k6 path drops them on
-# DELETE/HEAD/OPTIONS, #1766).
+# Both executors send bodies on every method.
 #
 # Run with the default (native) executor, from the pack directory:
 #   mockforge bench --conformance --conformance-custom checks/15-methods-json.native.yaml \

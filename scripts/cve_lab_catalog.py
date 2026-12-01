@@ -898,6 +898,13 @@ http.createServer((req, res) => {
             # Every path answers 503 while the application is starting, so
             # readiness is the login page's 200.
             "readiness": {"path": "/login.html", "status": 200},
+            # Reviewed after a run on a cold CI runner that had just pulled
+            # the image: the control was answered in time, and the baseline's
+            # one request was not answered within the default five seconds,
+            # so the run said the baseline did not reproduce. That was the
+            # host's coldness and not the pack's: the recorder and the
+            # scanner are given thirty seconds for one answer.
+            "answer_seconds": 30,
         },
         "controls": {
             "benign_path": "/login.html?__mockforge_cve={token}",

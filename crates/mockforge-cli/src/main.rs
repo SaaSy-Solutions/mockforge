@@ -543,6 +543,10 @@ struct ServeCliArgs {
     #[arg(long, help_heading = "Server Configuration")]
     pub graphql_upstream: Option<String>,
 
+    /// Answer every GraphQL request 200 OK, errors in the body, as GraphQL servers did before the GraphQL over HTTP specification
+    #[arg(long, help_heading = "Server Configuration")]
+    pub graphql_always_200: bool,
+
     /// Enable admin UI
     #[arg(long, help_heading = "Admin & UI")]
     pub admin: bool,
@@ -2520,9 +2524,11 @@ enum Commands {
         /// Regex filter for custom conformance checks.
         ///
         /// Only custom checks whose name or path matches the regex pattern
-        /// are included. All spec-driven checks still run.
+        /// are included. All spec-driven checks still run. A pattern that
+        /// matches no custom check is an error that lists the check names.
         ///
         /// Examples:
+        ///   --conformance-custom-filter '^custom:form-256-pairs$'   (one check)
         ///   --conformance-custom-filter "wafcrs|ssl"
         ///   --conformance-custom-filter "GET"
         ///   --conformance-custom-filter "/api/users"
@@ -2537,6 +2543,13 @@ enum Commands {
         /// expected behavior.
         #[arg(long)]
         export_requests: bool,
+
+        /// Cap on request/response pairs written by --export-requests when a
+        /// custom-check conformance run is a load run (--vus/--rps/-d with
+        /// --conformance-custom). Default 1000; 0 means unlimited. Single-pass
+        /// runs are never capped.
+        #[arg(long, value_name = "N")]
+        export_requests_cap: Option<usize>,
 
         /// Validate each request against the OpenAPI spec.
         ///
@@ -3078,7 +3091,18 @@ fn cli_command_name(cmd: &Commands) -> &'static str {
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    let cli = Cli::parse();
+    let matches = <Cli as CommandFactory>::command().get_matches();
+    let cli =
+        <Cli as clap::FromArgMatches>::from_arg_matches(&matches).unwrap_or_else(|e| e.exit());
+    // (vus, duration) typed on the command line, as opposed to clap defaults:
+    // conformance only switches to load mode for flags the user gave (#1788).
+    let bench_load_flags = {
+        let from_cli = |id: &str| {
+            matches.subcommand_matches("bench").and_then(|m| m.value_source(id))
+                == Some(clap::parser::ValueSource::CommandLine)
+        };
+        (from_cli("vus"), from_cli("duration"))
+    };
 
     // Read-only validation must precede telemetry and analytics initialization,
     // including when the caller inherited a configured analytics database.
@@ -3106,6 +3130,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     // A webhooks judge prints a verdict, and needs no service.
     if let Commands::Webhooks(args) = cli.command {
         webhooks_commands::handle_webhooks_command(args)?;
+        return Ok(());
+    }
+    // A recorder scan prints a report, and a conversion prints a summary, and
+    // neither needs a service: with no logging started, the standard output
+    // holds only what the command prints.
+    #[cfg(feature = "recorder")]
+    if let Commands::Recorder { recorder_command } = cli.command {
+        recorder_commands::handle_recorder_command(recorder_command).await?;
         return Ok(());
     }
     if let Commands::Cve { args } = cli.command {
@@ -3332,6 +3364,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
                 graphql: args.graphql,
                 graphql_port: args.ports.graphql_port,
                 graphql_upstream: args.graphql_upstream,
+                graphql_always_200: args.graphql_always_200,
                 traffic_shaping: args.traffic.traffic_shaping,
                 bandwidth_limit: args.traffic.bandwidth_limit,
                 burst_size: args.traffic.burst_size,
@@ -3576,9 +3609,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
             plugin_commands::handle_plugin_command(plugin_command).await?;
         }
         #[cfg(feature = "recorder")]
-        Commands::Recorder { recorder_command } => {
-            recorder_commands::handle_recorder_command(recorder_command).await?;
-        }
+        Commands::Recorder { .. } => unreachable!("recorder handled before service initialization"),
         Commands::Flow { flow_command } => {
             flow_commands::handle_flow_command(flow_command).await?;
         }
@@ -3887,6 +3918,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
             use_k6,
             conformance_custom_filter,
             export_requests,
+            export_requests_cap,
             validate_requests,
             conformance_self_test,
             conformance_self_test_capture,
@@ -4026,6 +4058,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
                 use_k6,
                 conformance_custom_filter,
                 export_requests,
+                conformance_load: mockforge_bench::ConformanceLoadFlags {
+                    vus_explicit: bench_load_flags.0,
+                    duration_explicit: bench_load_flags.1,
+                    export_cap: export_requests_cap,
+                },
                 validate_requests,
                 conformance_self_test,
                 conformance_self_test_capture,

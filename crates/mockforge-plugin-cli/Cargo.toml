@@ -33,7 +33,7 @@ uuid = { version = "1", features = ["v4"] }
 # `publish --sign` commands. We use the library's own PKCS#8 encoder
 # so generated keys load cleanly into `openssl`, `ssh-keygen`, and any
 # other tool that reads PKCS#8.
-ed25519-dalek = { version = "2", default-features = false, features = ["std", "rand_core", "pkcs8", "pem"] }
+ed25519-dalek = { version = "3", default-features = false, features = ["pkcs8", "pem"] }
 rand = { workspace = true }
 
 # RFC 8785 (JCS) canonical JSON. Pulled from the workspace so the CLI

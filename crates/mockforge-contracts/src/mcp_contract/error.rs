@@ -82,6 +82,21 @@ pub enum McpContractError {
         legacy: String,
     },
 
+    /// The server does not speak the per-request protocol, and the client was
+    /// asked not to begin the earlier handshake with it.
+    #[error(
+        "{url} does not speak MCP {modern}: {detail}. The earlier handshake was not begun, \
+         as this client was asked (--no-fallback)"
+    )]
+    HandshakeRefused {
+        /// The endpoint that was called.
+        url: String,
+        /// The per-request revision this client speaks.
+        modern: String,
+        /// What the modern request received.
+        detail: String,
+    },
+
     /// The endpoint did not answer as an MCP server.
     #[error("{url} is not an MCP endpoint this version of MockForge can read: {detail}")]
     NotMcp {

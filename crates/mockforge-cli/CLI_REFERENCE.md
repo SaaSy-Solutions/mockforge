@@ -56,6 +56,7 @@ mockforge serve [OPTIONS]
 - `--graphql <PATH>`: GraphQL schema file
 - `--graphql-port <PORT>`: GraphQL server port (default: 4000)
 - `--graphql-upstream <URL>`: Upstream GraphQL server URL
+- `--graphql-always-200`: Answer every GraphQL request `200 OK`, errors in the body, as GraphQL servers did before the GraphQL over HTTP specification
 
 #### Admin UI Options
 

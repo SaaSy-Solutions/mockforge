@@ -19,7 +19,7 @@ from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
 CI = (ROOT / '.github/workflows/ci.yml').read_text()
-JOB = CI.split('  security-audit:\n', 1)[1].split('\n  coverage:', 1)[0]
+JOB = CI.split('  security-audit:\n', 1)[1].split('\n  msrv:', 1)[0]
 SPEC = importlib.util.spec_from_file_location('owned_security', ROOT / 'scripts/ci-owned-security-tools.py')
 TOOLS = importlib.util.module_from_spec(SPEC); SPEC.loader.exec_module(TOOLS)
 

@@ -341,7 +341,7 @@ fn range_list_and_write_speak_as_the_guide_says() {
     let (code, listed) = document(&["range", "list", "--format", "json"]);
     assert_eq!(code, 0);
     let listed = listed.as_array().unwrap();
-    assert_eq!(listed.len(), 3);
+    assert_eq!(listed.len(), 5);
     assert_eq!(listed[0]["id"], "shop");
     assert_eq!(listed[0]["operations"], 9);
     assert_eq!(listed[0]["flaws"].as_array().unwrap().len(), 4);
@@ -371,6 +371,16 @@ fn range_list_and_write_speak_as_the_guide_says() {
         .iter()
         .all(|flaw| flaw["cwe"].is_string()));
     assert_eq!(receiver["credentials"]["Authorization"], "Bearer demo-operator-a");
+    // The file store whose scan fails open.
+    let drive = &listed[3];
+    assert_eq!(drive["id"], "drive");
+    assert_eq!(drive["flaws"].as_array().unwrap().len(), 10);
+    assert_eq!(drive["operations"], 10);
+    // The gateway whose checks fail open.
+    let gate = &listed[4];
+    assert_eq!(gate["id"], "gate");
+    assert_eq!(gate["flaws"].as_array().unwrap().len(), 10);
+    assert_eq!(gate["operations"], 9);
 
     // A pack that is not shipped is named, and nothing is written.
     let nowhere = std::env::temp_dir().join(format!("mockforge-range-{}", std::process::id()));
@@ -1515,6 +1525,8 @@ fn every_pack_mockforge_ships_is_shown_as_it_promises() {
         ("shop", "4 of 4", "5 of 5"),
         ("webhooks", "20 of 20", "7 of 7"),
         ("generated", "9 of 9", "6 of 6"),
+        ("drive", "10 of 10", "5 of 5"),
+        ("gate", "10 of 10", "5 of 5"),
     ] {
         let (code, stdout, stderr) = run(&[
             "range",
@@ -2310,6 +2322,51 @@ fn a_pack_is_begun_from_a_recording_and_answers_as_it_did() {
     let (code, stdout, stderr) = run(&["range", "new", "--id", "orders"]);
     assert_eq!((code, stdout.as_str()), (2, ""));
     assert!(stderr.contains("name what to begin the pack from"), "{stderr}");
+}
+
+#[test]
+fn a_pack_begun_from_a_spec_in_several_files_holds_them_as_one() {
+    let workspace = tempfile::tempdir().unwrap();
+    fs::write(
+        workspace.path().join("common.yaml"),
+        "components:\n  schemas:\n    Order:\n      type: object\n      properties:\n        id: { type: integer }\n",
+    )
+    .unwrap();
+    fs::write(
+        workspace.path().join("spec.yaml"),
+        "openapi: 3.0.3\ninfo: { title: Orders, version: '1' }\npaths:\n  /orders/{id}:\n    get:\n      parameters:\n        - name: id\n          in: path\n          required: true\n          schema: { $ref: 'common.yaml#/components/schemas/Order' }\n      responses:\n        '200':\n          description: an order\n          content:\n            application/json:\n              schema: { $ref: 'common.yaml#/components/schemas/Order' }\n",
+    )
+    .unwrap();
+    let api = workspace.path().join("orders.json");
+    let (code, text, stderr) = run(&[
+        "range",
+        "new",
+        "--spec",
+        &shown(&workspace.path().join("spec.yaml")),
+        "--id",
+        "orders",
+        "--output",
+        &shown(&api),
+    ]);
+    assert_eq!((code, stderr.as_str()), (0, ""), "{text}");
+    let pack: Value = serde_json::from_str(
+        &fs::read_to_string(workspace.path().join("orders.pack.json")).unwrap(),
+    )
+    .unwrap();
+    // The pack holds what the other file named, and every reference in it is local.
+    assert_eq!(
+        pack["spec"]["components"]["schemas"]["common.Order"]["properties"]["id"]["type"],
+        "integer"
+    );
+    assert_eq!(
+        pack["spec"]["paths"]["/orders/{id}"]["get"]["responses"]["200"]["content"]
+            ["application/json"]["schema"],
+        serde_json::json!({ "$ref": "#/components/schemas/common.Order" })
+    );
+    assert_eq!(
+        pack["spec"]["paths"]["/orders/{id}"]["get"]["parameters"][0]["schema"],
+        serde_json::json!({ "$ref": "#/components/schemas/common.Order" })
+    );
 }
 
 #[test]

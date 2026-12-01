@@ -35,11 +35,12 @@ jobs:
   # anything scripts/ci/rust_scope.py cannot attribute to one package (root
   # manifests, Cargo.lock, workflows, shared fixtures) runs everything. An
   # empty diff runs everything too: it used to set code=false and turn the
-  # Test context into a green skip. Trusted repository jobs use the existing
-  # Hetzner pool; fork PRs retain isolated hosted runners; a PR labelled
-  # `ci:hosted` joins the forks there, to measure the two. A skipped required
-  # check counts as success for branch protection, so docs-only PRs stay
-  # mergeable without burning self-hosted runner time on a Rust build.
+  # Test context into a green skip. The Rust jobs run on GitHub-hosted
+  # runners, free on this public repository and never in a queue; a pull
+  # request of this repository labelled `ci:pool` sends them to the Hetzner
+  # pool instead, and a fork's never reaches it. A skipped required check
+  # counts as success for branch protection, so docs-only PRs stay mergeable
+  # without a Rust build.
   changes:
     name: Detect change scope
     # Every other job on the pull request waits for this one: the Rust lane,
@@ -93,6 +94,20 @@ jobs:
           command -v python3 >/dev/null || { echo "::error::Python 3 is required for security tool ownership regressions."; exit 1; }
           command -v bash >/dev/null || { echo "::error::Bash is required for security tool ownership regressions."; exit 1; }
           python3 scripts/tests/test_owned_security_tools.py
+      - name: Verify the fuzz runner is green only when the fuzzer ran
+        shell: sh
+        run: |
+          set -eu
+          command -v python3 >/dev/null || { echo "::error::Python 3 is required for fuzz runner regressions."; exit 1; }
+          command -v bash >/dev/null || { echo "::error::Bash is required for fuzz runner regressions."; exit 1; }
+          python3 scripts/tests/test_fuzz_runner.py
+      - name: Verify the SDK runtime check runs a cut-short download once more
+        shell: sh
+        run: |
+          set -eu
+          command -v python3 >/dev/null || { echo "::error::Python 3 is required for SDK runtime regressions."; exit 1; }
+          command -v bash >/dev/null || { echo "::error::Bash is required for SDK runtime regressions."; exit 1; }
+          python3 scripts/tests/test_sdk_runtime_phases.py
       - name: Verify local Cargo isolation and admission behavior
         # Each suite has its own time limit. A test that waits for something
         # the runner never gives it then fails here, naming the suite, instead
@@ -125,22 +140,29 @@ jobs:
           echo "Changed files:"; printf '%s\n' "$files"
           printf '%s\n' "$files" | python3 scripts/ci/rust_scope.py
 
-      # The Rust jobs take their runners from here, as one answer for all of
-      # them. A PR of this repository labelled `ci:hosted` runs them on
-      # GitHub-hosted runners: a cold build on a small runner, against a warm
-      # one that waits for the Hetzner pool. It is how the two are measured
-      # against each other. Without the label such a PR uses the pool, as
-      # before, and a fork's uses GitHub-hosted runners.
+      # The Rust jobs take their runners from here, as one answer for all
+      # of them: GitHub-hosted, which is free on this public repository
+      # and starts within two minutes. Measured on 2026-11-30 over five
+      # pull requests: hosted, the lane waited 1 to 2 minutes and ran 34 to
+      # 43; on the pool it waited up to 93 minutes and ran 48 to 55, behind
+      # the same jobs of every other pull request and of `main`. A pull
+      # request of this repository labelled `ci:pool` sends them to the pool
+      # instead, to compare or when a job needs what only the host has. The
+      # label is read from the event, so it takes effect with the next push.
+      # A fork's pull request is hosted whatever it is labelled: untrusted
+      # code never reaches the shared host. The pool keeps what needs it,
+      # the integration tests, the registry end to end, the image publish and
+      # the coverage.
       - name: Say which runners the Rust jobs use
         id: runners
         env:
-          LABELLED: ${{ github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'ci:hosted') }}
+          POOLED: ${{ github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'ci:pool') }}
           TRUSTED: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
         run: |
-          if [ "$LABELLED" = true ] || [ "$TRUSTED" != true ]; then
-            echo 'runners=["ubuntu-latest"]' >> "$GITHUB_OUTPUT"
-          else
+          if [ "$POOLED" = true ] && [ "$TRUSTED" = true ]; then
             echo 'runners=["self-hosted","linux","x64","rust"]' >> "$GITHUB_OUTPUT"
+          else
+            echo 'runners=["ubuntu-latest"]' >> "$GITHUB_OUTPUT"
           fi
 
   # Only stable runs per-PR. Beta/nightly produced constant noise (rustc churn,
@@ -153,7 +175,10 @@ jobs:
     needs: changes
     if: ${{ needs.changes.outputs.code == 'true' }}
     runs-on: ${{ fromJSON(needs.changes.outputs.runners) }}
-    timeout-minutes: 60
+    # A cold build on a GitHub-hosted runner took 58 minutes at the most on
+    # 2026-11-30, and the jobs before it take a few: 60 left no room for a
+    # slower one.
+    timeout-minutes: 90
     env:
       CARGO_INCREMENTAL: "0"
       # Preserve the two-job bound for runners sharing this host.
@@ -286,6 +311,26 @@ jobs:
       env:
         MOCKFORGE_TEST_BINARY: ${{ runner.temp }}/mockforge-all-protocols
 
+    # The wire-level tests for custom-check bodies, headers and request targets
+    # run a real k6 for the --use-k6 half. Without k6 they would skip, so the
+    # job installs the pinned release (sha256 from the release's checksums
+    # file) and requires it.
+    - name: Bench wire tests with real k6
+      if: ${{ contains(env.RUST_CARGO_ARGS, 'mockforge-bench') || contains(env.RUST_CARGO_ARGS, '--workspace') }}
+      env:
+        MOCKFORGE_REQUIRE_K6: "1"
+      run: |
+        K6_DIR="$RUNNER_TEMP/k6-v1.4.2"
+        mkdir -p "$K6_DIR"
+        curl -fsSL -o "$K6_DIR/k6.tgz" https://github.com/grafana/k6/releases/download/v1.4.2/k6-v1.4.2-linux-amd64.tar.gz
+        echo "c827501f510265db9c3313e4164d2585a97c7a3485ed440b93f7b1cfe6facd28  $K6_DIR/k6.tgz" | sha256sum -c -
+        tar -xzf "$K6_DIR/k6.tgz" -C "$K6_DIR"
+        MOCKFORGE_TEST_K6="$K6_DIR/k6-v1.4.2-linux-amd64/k6" \
+          cargo test -p mockforge-bench --test custom_checks_wire_test
+        # The load-mode tests (#1788) drive the real binary with k6 too.
+        MOCKFORGE_TEST_K6="$K6_DIR/k6-v1.4.2-linux-amd64/k6" \
+          cargo test -p mockforge-cli --test bench_conformance_custom_load
+
 
     # The all-features test run (continue-on-error, so it could never fail a
     # PR) and `cargo doc` moved to nightly-rust.yml on main (#1450).
@@ -293,11 +338,19 @@ jobs:
   # Preserve the original trusted Test (1.96.0) context only after the Rust
   # lane finishes. always() is intentional: failed/cancelled/skipped prerequisites
   # must not turn the required context into an automatically accepted skip.
+  #
+  # The job runs for every trusted event, a change to documentation alone
+  # included. It was skipped when the scope job said no code changed, in the
+  # belief that the protection would take a skip as passed. GitHub reports a
+  # skipped job whose name is an expression under that expression, unevaluated,
+  # so the context `Test (1.96.0)` was never reported at all, and a pull request
+  # that changed documentation alone could not merge (#1815). The job runs now,
+  # and says that nothing was there to test.
   test-complete:
     # A skipped fork aggregate must not duplicate the fork's live Test context.
     name: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'Test (1.96.0)' || 'Trusted Rust completion' }}
     needs: [changes, test]
-    if: ${{ always() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (needs.changes.result != 'success' || needs.changes.outputs.code != 'false') }}
+    if: ${{ always() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
     # The `Test (1.96.0)` context: a five-second shell step that reports once
     # the Rust lane has finished. On the shared pool it queued behind builds
     # after the tests were done, so it was the last check to report on a pull
@@ -318,7 +371,15 @@ jobs:
           DEFAULT_RESULT: ${{ needs.test.result }}
         run: |
           set -euo pipefail
-          if [[ "$SCOPE_RESULT" != success || "$CODE_SCOPE" != true || "$DEFAULT_RESULT" != success ]]; then
+          if [[ "$SCOPE_RESULT" != success ]]; then
+            echo "::error::The change scope was not detected, so the original Test context cannot pass."
+            exit 1
+          fi
+          if [[ "$CODE_SCOPE" == false ]]; then
+            echo "No code changed: the Rust lane was skipped, and there is nothing for it to fail."
+            exit 0
+          fi
+          if [[ "$CODE_SCOPE" != true || "$DEFAULT_RESULT" != success ]]; then
             echo "::error::Rust validation is incomplete or unsuccessful; the original Test context cannot pass."
             exit 1
           fi
@@ -585,11 +646,17 @@ jobs:
         cargo-audit --version
         cargo-deny --version
 
+    - name: Verify the audit wrapper over every lockfile
+      # What it audits, and what it refuses, without running cargo-audit:
+      # the wrapper is what the next step runs.
+      run: timeout 120 python3 -m unittest discover -s scripts/tests -p test_cargo_audit.py -v
+
     - name: Run RustSec advisory scan
       # Delegate to scripts/precommit/cargo_audit.py so audit.toml is the
       # single source of truth for ignored advisories (the cargo-audit CLI
       # has no native config-file support). Keeps CI in sync with the
-      # pre-commit hook.
+      # pre-commit hook. The wrapper audits every lockfile of the
+      # repository, not the root's alone (#1631).
       run: python3 scripts/precommit/cargo_audit.py
 
     - name: Run license and source compliance check
@@ -619,74 +686,6 @@ jobs:
     - name: Clean up owned security tools on Hetzner
       if: always() && runner.environment == 'self-hosted' && steps.security-tools.outcome == 'success'
       run: python3 scripts/ci-owned-security-tools.py cleanup
-
-  coverage:
-    name: Code Coverage
-    runs-on: [self-hosted, linux, x64, rust]
-    timeout-minutes: 45
-    # Coverage only runs on main pushes — per-PR runs took a full workspace
-    # rebuild with llvm-cov instrumentation (~15 min on a warm runner) for a
-    # signal that was never acted on at PR-review time. Codecov tracks the
-    # trend on main; if a PR needs per-branch coverage, use workflow_dispatch.
-    if: (github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'workflow_dispatch'
-    # The instrumented workspace build is the largest thing this runner pool
-    # builds. Without these it filled the shared disk mid-run (2026-10-01) and
-    # the job died with no log. llvm-cov needs -C instrument-coverage, not
-    # debuginfo.
-    env:
-      CARGO_INCREMENTAL: "0"
-      CARGO_PROFILE_DEV_DEBUG: "0"
-      CARGO_PROFILE_TEST_DEBUG: "0"
-    steps:
-    - name: Set per-runner CARGO_HOME
-      # `runner.name` is unavailable in workflow- or job-level `env:` blocks
-      # (GH Actions context: `runner.*` is step-scoped). Writing to
-      # `$GITHUB_ENV` here exports it to every subsequent step in this job,
-      # including the rust-toolchain composite action and rust-cache.
-      run: echo "CARGO_HOME=/tmp/cargo-mockforge-${{ runner.name }}" >> "$GITHUB_ENV"
-
-    - name: Checkout repository
-      uses: actions/checkout@v7
-
-    - name: Install Rust toolchain
-      uses: ./.github/actions/rust-toolchain
-      with:
-        components: llvm-tools-preview
-
-    - name: Install protoc (protobuf compiler)
-      run: 'dpkg -s protobuf-compiler libfontconfig1-dev libglib2.0-dev libgtk-3-dev libsoup2.4-dev libasound2-dev libwebkit2gtk-4.1-dev libjavascriptcoregtk-4.1-dev > /dev/null 2>&1 || { echo "::error::Required system deps missing on self-hosted runner. Run on the runner host: sudo apt-get install -y protobuf-compiler libfontconfig1-dev libglib2.0-dev libgtk-3-dev libsoup2.4-dev libasound2-dev libwebkit2gtk-4.1-dev libjavascriptcoregtk-4.1-dev"; exit 1; }'
-    - name: Use runner-persistent cargo target on Hetzner
-      if: runner.environment == 'self-hosted'
-      env:
-        MOCKFORGE_RUNNER_TARGET_MAX_GB: ${{ vars.MOCKFORGE_RUNNER_TARGET_MAX_GB || '25' }}
-      run: bash scripts/ci/guard-runner-cargo-targets.sh && bash scripts/ci/runner-cargo-target.sh ci-coverage >> "$GITHUB_ENV"
-
-    - name: Install cargo-llvm-cov
-      run: cargo install cargo-llvm-cov
-
-    # The e2e protocol tests spawn `mockforge` and need the ws/grpc/mqtt
-    # features; see the matching step in the Test job.
-    - name: Build mockforge binary with all protocols (for e2e tests)
-      run: |
-        cargo build --bin mockforge --features all-protocols
-        cp "${CARGO_TARGET_DIR:-target}/debug/mockforge" "$RUNNER_TEMP/mockforge-all-protocols"
-
-    - name: Generate coverage report
-      run: cargo llvm-cov --workspace --exclude mockforge-desktop --lcov --output-path lcov.info
-      env:
-        MOCKFORGE_TEST_BINARY: ${{ runner.temp }}/mockforge-all-protocols
-
-    - name: Upload coverage to Codecov
-      uses: codecov/codecov-action@v7
-      with:
-        files: lcov.info
-        fail_ci_if_error: false
-
-    # Self-hosted disks persist between jobs; don't leave the instrumented
-    # build (tens of GB) behind for the next job to trip over.
-    - name: Remove instrumented build output
-      if: always()
-      run: rm -rf target/llvm-cov-target
 
   msrv:
     name: Minimum Supported Rust Version
@@ -787,8 +786,31 @@ jobs:
     - name: Checkout repository
       uses: actions/checkout@v7
 
+    - name: Install typos
+      # The action that ran it downloaded the binary from the releases with
+      # no retry, and on 2026-12-01 the answer was `618 jwt:expired` three
+      # times in an hour, each a red check that a rerun had to clear.
+      env:
+        VERSION: v1.50.2
+      run: |
+        url="https://github.com/crate-ci/typos/releases/download/${VERSION}/typos-${VERSION}-x86_64-unknown-linux-musl.tar.gz"
+        for attempt in 1 2 3 4 5; do
+          if curl --fail --silent --show-error --location --retry 3 --retry-delay 5 --output typos.tar.gz "$url"; then
+            break
+          fi
+          echo "attempt $attempt to download typos failed"
+          sleep 10
+        done
+        [ -s typos.tar.gz ] || { echo "::error::typos ${VERSION} could not be downloaded"; exit 1; }
+        # Only the binary: the archive's documentation spells words wrong on
+        # purpose, and the check reads the whole checkout.
+        tar -xzf typos.tar.gz ./typos
+        sudo install ./typos /usr/local/bin/typos
+        rm -f typos.tar.gz ./typos
+        typos --version
+
     - name: Check typos
-      uses: crate-ci/typos@master
+      run: typos .
 
   changelog-validation:
     name: Changelog Validation

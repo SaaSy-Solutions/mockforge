@@ -230,6 +230,26 @@ impl reqwest::dns::Resolve for GuardedResolver {
     }
 }
 
+/// Resolve `host:port` for a connection the caller opens itself (the raw
+/// HTTP client), applying the same address policy the reqwest resolver
+/// enforces. With `guard == None` this is a plain lookup.
+pub async fn resolve_checked(
+    host: &str,
+    port: u16,
+    guard: Option<Policy>,
+) -> std::io::Result<Vec<SocketAddr>> {
+    let addrs: Vec<SocketAddr> = tokio::net::lookup_host((host, port)).await?.collect();
+    if addrs.is_empty() {
+        return Err(std::io::Error::other(SsrfError::NoAddressesResolved(host.to_string())));
+    }
+    if let Some(policy) = guard {
+        for addr in &addrs {
+            check_ip(host, addr.ip(), policy).map_err(std::io::Error::other)?;
+        }
+    }
+    Ok(addrs)
+}
+
 /// A reqwest redirect policy that follows at most `max` redirects and runs
 /// [`check_url`] on every hop, so a public target cannot bounce the client to
 /// `http://10.0.0.1/`.

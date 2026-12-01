@@ -4,83 +4,104 @@ on:
   pull_request:
     branches: [main, develop]
     paths:
+      # What the four images build from, and what proves them. A change
+      # anywhere under `examples/` used to start a smoke as well, because the
+      # root image copies the whole directory; such a change cannot alter what
+      # an image builds or serves, and each smoke held a pool runner for its
+      # whole limit of 90 minutes to say so (#1770, #1787 and #1790 on
+      # 2026-11-30). The scenarios are the demo the root image serves, and the
+      # two members are what it needs to resolve the workspace.
       - '.github/workflows/ashburn-images.yml'
       - '.github/workflows/ashburn-image-smoke.yml'
       - '.github/workflows/docker-build.yml'
       - 'Dockerfile*'
       - '.dockerignore'
-      - 'examples/**'
+      - 'Cargo.toml'
+      - 'examples/scenarios/**'
+      - 'examples/plugins/response-graphql/**'
+      - 'examples/test-integration/**'
       - 'scripts/verify-bundled-demo.py'
       - 'scripts/tests/k6_egress_e2e.sh'
 
+# One smoke at a time for a pull request, and a new push ends the one before
+# it. The group is the pull request's own: in `mockforge-image-builds` a smoke
+# held the publishers back for its whole limit, with every image publish to
+# GHCR queued behind it.
 concurrency:
-  group: mockforge-image-builds
-  cancel-in-progress: false
+  group: mockforge-image-smoke-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
 
 jobs:
   build:
-    name: Build root, registry, runner and egress images without publishing
-    runs-on: [self-hosted, linux, x64, rust]
-    timeout-minutes: 90
+    name: Smoke the ${{ matrix.image }} image without publishing
+    # GitHub-hosted, which is free on this public repository. On the pool the
+    # four images were built one after the other in one job, from scratch,
+    # and never finished within 90 minutes: no smoke completed on 2026-11-30,
+    # on a pull request or on `main`. One image a job, they end with the
+    # slowest. Nothing waits on a smoke, and it holds no runner of the pool.
+    # A pull request's Dockerfile no longer runs rootful on the publisher's
+    # host either (docs/IMAGE_PUBLISHER_ISOLATION.md).
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - image: root
+            # Loaded into the daemon, since the bundled demo is run from it.
+            file: Dockerfile
+            loads: true
+          - image: registry
+            file: Dockerfile.registry
+            loads: false
+          - image: runner
+            file: Dockerfile.runner
+            loads: false
+          - image: egress
+            # Loaded into the daemon, since k6 is let through it.
+            file: Dockerfile.egress
+            loads: true
     steps:
       - uses: actions/checkout@v7
+      - name: Free runner disk space
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
       - name: Verify demo verifier guards
+        if: matrix.image == 'root'
         run: python3 -m unittest discover -s scripts/tests -p test_bundled_demo.py -v
       - uses: docker/setup-buildx-action@v4
         with:
-          name: mockforge-smoke-${{ github.run_id }}
+          name: mockforge-smoke-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.image }}
           driver-opts: |
             memory=20g
             memory-swap=20g
       - name: Verify BuildKit memory cap
         run: |
-          actual="$(docker inspect 'buildx_buildkit_mockforge-smoke-${{ github.run_id }}0' --format '{{.HostConfig.Memory}}')"
+          actual="$(docker inspect 'buildx_buildkit_mockforge-smoke-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.image }}0' --format '{{.HostConfig.Memory}}')"
           test "$actual" = "$(( 20 * 1024 * 1024 * 1024 ))"
       - uses: docker/build-push-action@v7
         with:
           context: .
-          file: Dockerfile
+          file: ${{ matrix.file }}
           platforms: linux/amd64
           push: false
-          load: true
-          tags: mockforge-root:smoke-${{ github.run_id }}-${{ github.run_attempt }}
+          load: ${{ matrix.loads }}
+          tags: mockforge-${{ matrix.image }}:smoke-${{ github.run_id }}-${{ github.run_attempt }}
       - name: Verify bundled demo responses
+        if: matrix.image == 'root'
         run: >-
           python3 scripts/verify-bundled-demo.py
           --image mockforge-root:smoke-${{ github.run_id }}-${{ github.run_attempt }}
           --receipt "$RUNNER_TEMP/mockforge-demo-${{ github.run_id }}-${{ github.run_attempt }}.json"
-      - uses: docker/build-push-action@v7
-        with:
-          context: .
-          file: Dockerfile.registry
-          platforms: linux/amd64
-          push: false
-      - uses: docker/build-push-action@v7
-        with:
-          context: .
-          file: Dockerfile.runner
-          platforms: linux/amd64
-          push: false
-      - uses: docker/build-push-action@v7
-        with:
-          context: .
-          file: Dockerfile.egress
-          platforms: linux/amd64
-          push: false
-          load: true
-          tags: mockforge-egress:smoke-${{ github.run_id }}
       # k6 through the egress proxy reaches public targets and not internal
       # ones (the runner's k6 containment).
       - name: k6 egress containment
+        if: matrix.image == 'egress'
         env:
-          EGRESS_IMAGE: mockforge-egress:smoke-${{ github.run_id }}
+          EGRESS_IMAGE: mockforge-egress:smoke-${{ github.run_id }}-${{ github.run_attempt }}
         run: bash scripts/tests/k6_egress_e2e.sh
-      - name: Remove smoke egress image
-        if: always()
-        run: docker image rm -f "mockforge-egress:smoke-${{ github.run_id }}" || true
-      - name: Remove smoke root image
-        if: always()
-        run: docker image rm "mockforge-root:smoke-${{ github.run_id }}-${{ github.run_attempt }}" || true
+      - name: Remove the smoke image
+        if: always() && matrix.loads
+        run: docker image rm -f "mockforge-${{ matrix.image }}:smoke-${{ github.run_id }}-${{ github.run_attempt }}" || true

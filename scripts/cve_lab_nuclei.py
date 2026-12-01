@@ -6,7 +6,7 @@ import re
 import subprocess
 import time
 from cve_lab_catalog import LABEL
-from cve_lab_engine import command, owned_remove
+from cve_lab_engine import DEFAULT_ANSWER_SECONDS, command, owned_remove
 import cve_lab_sent as sent
 
 
@@ -46,7 +46,7 @@ http:
 """
 
 
-def probe(engine, base, output, phase, run_id, pack, insecure=False):
+def probe(engine, base, output, phase, run_id, pack, insecure=False, patience=None):
     """Run one Nuclei observation probe.
 
     ``insecure`` mirrors the CLI's --skip-tls-verify opt-in: it governs the
@@ -56,6 +56,10 @@ def probe(engine, base, output, phase, run_id, pack, insecure=False):
     and does not verify TLS certificates at all - InsecureSkipVerify is
     unconditional in its HTTP client pool - so no extra runner flag is needed
     or valid here.
+
+    ``patience`` is how many seconds the scanner waits for one answer: the
+    default five, or the pack's allowance for the baseline, whose requests
+    reach the application through the recorder and are waited for as long.
     """
     probe = pack["probe"]
     token = run_id + "-" + phase
@@ -89,8 +93,10 @@ def probe(engine, base, output, phase, run_id, pack, insecure=False):
                 "-no-stdin",
                 "-silent",
                 "-jsonl",
+                # As long as the recorder waits for the application's answer,
+                # so that the scanner is still waiting when it comes.
                 "-timeout",
-                "5",
+                str(DEFAULT_ANSWER_SECONDS if patience is None else patience),
                 "-retries",
                 "0",
                 "-rl",

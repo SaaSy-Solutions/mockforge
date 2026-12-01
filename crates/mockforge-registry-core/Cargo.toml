@@ -64,7 +64,7 @@ sha2 = "0.10"
 hex = "0.4"
 hmac = { workspace = true }
 # Ed25519 verification for publisher SBOM attestations.
-ed25519-dalek = { version = "2", default-features = false, features = ["std"] }
+ed25519-dalek = { version = "3", default-features = false }
 
 # RFC 8785 (JCS) canonical JSON for the SBOM attestation verifier, so
 # "the same" SBOM produced by different JSON libraries signs to the

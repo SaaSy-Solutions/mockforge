@@ -1,12 +1,12 @@
-# Custom (unregistered) content types carrying XML, form, YAML and raw GraphQL.
+# Custom (unregistered) content types carrying XML, form, YAML and raw GraphQL,
+# plus a raw multipart body under a custom top-level type.
 #
-# Run with the k6 executor (--use-k6). The native executor currently
-# drops non-JSON bodies (#1766), so these raw XML / form / YAML / GraphQL bodies
-# need the k6 path:
-#   mockforge bench --conformance --use-k6 --conformance-custom checks/11-custom-content-types.k6.yaml \
+# Raw XML / form / YAML / GraphQL bodies, sent as written by both executors. Run
+# with the default (native) executor, or with k6 by adding --use-k6:
+#   mockforge bench --conformance --conformance-custom checks/11-custom-content-types.k6.yaml \
 #     --target https://your-waf.example.com --export-requests --output results/11-custom-content-types
-# expected_status 200 means "the backend accepted it". A WAF block on any of
-# these is a false positive.
+# expected_status 200 means "the backend accepted it". A WAF block (403, 406,
+# a challenge page...) on any of these is a false positive.
 
 custom_checks:
   # xml payload declared as foo/test.abc.xyz over POST
@@ -489,3 +489,21 @@ custom_checks:
           }
         }
       }
+  # a raw multipart body (CRLF, from a file) under the custom top-level type foo/test.abc.xyz
+  - name: 'custom:custom-ct-multipart-body-foo_test.abc.xyz'
+    method: POST
+    path: '/waf-fp/custom-ct/foo_test.abc.xyz/multipart-body'
+    expected_status: 200
+    headers:
+      X-WAF-FP-Case: 'custom-ct-multipart-body-foo_test.abc.xyz'
+      Content-Type: 'foo/test.abc.xyz; boundary=fp-boundary-79'
+    body_file: '../bodies/raw-multipart-body.txt'
+  # a raw multipart body (CRLF, from a file) under the custom top-level type abc.xyz/xyz.abc
+  - name: 'custom:custom-ct-multipart-body-abc.xyz_xyz.abc'
+    method: POST
+    path: '/waf-fp/custom-ct/abc.xyz_xyz.abc/multipart-body'
+    expected_status: 200
+    headers:
+      X-WAF-FP-Case: 'custom-ct-multipart-body-abc.xyz_xyz.abc'
+      Content-Type: 'abc.xyz/xyz.abc; boundary=fp-boundary-79'
+    body_file: '../bodies/raw-multipart-body.txt'

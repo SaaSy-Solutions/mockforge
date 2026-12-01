@@ -147,6 +147,7 @@ pub fn from_har(text: &str, path: &str, asked: &Asked<'_>) -> Result<Skeleton, R
 
     finish(
         paths,
+        None,
         credentials,
         asked,
         &title,
@@ -158,7 +159,10 @@ pub fn from_har(text: &str, path: &str, asked: &Asked<'_>) -> Result<Skeleton, R
     )
 }
 
-/// Begin a pack from an OpenAPI document.
+/// Begin a pack from an OpenAPI document. Its paths are the pack's, and its
+/// components with them: an operation's reference to `#/components/…` names
+/// something in the pack then. The rest of the document, its servers and its
+/// security among it, is not carried over.
 pub fn from_spec(spec: Value, path: &str, asked: &Asked<'_>) -> Result<Skeleton, RangeError> {
     check(asked, path)?;
     let paths = spec
@@ -173,7 +177,19 @@ pub fn from_spec(spec: Value, path: &str, asked: &Asked<'_>) -> Result<Skeleton,
         .or_else(|| spec.pointer("/info/title").and_then(Value::as_str).map(str::to_string))
         .unwrap_or_else(|| asked.id.to_string());
     let templated = paths.keys().filter(|path| path.contains('{')).count();
-    finish(paths, BTreeMap::new(), asked, &title, path, 0, 0, templated, asked.keep_keys)
+    let components = spec.get("components").cloned();
+    finish(
+        paths,
+        components,
+        BTreeMap::new(),
+        asked,
+        &title,
+        path,
+        0,
+        0,
+        templated,
+        asked.keep_keys,
+    )
 }
 
 /// What is asked of every pack, whatever it was begun from.
@@ -193,8 +209,12 @@ fn check(asked: &Asked<'_>, path: &str) -> Result<(), RangeError> {
 /// The pack of what was gathered, with the flaw that says nothing is planted,
 /// read back as `range judge` reads it: what is written can be run.
 #[allow(clippy::too_many_arguments)]
+/// The pack from what was begun, with its operations as they are to be
+/// served. `components` are the spec's, when it was begun from a spec that
+/// had any: a reference in an operation names something among them.
 fn finish(
     paths: serde_json::Map<String, Value>,
+    components: Option<Value>,
     credentials: BTreeMap<String, String>,
     asked: &Asked<'_>,
     title: &str,
@@ -208,15 +228,19 @@ fn finish(
     // is: the API keeps the weakness, a profile that shows a key, and loses
     // the key. The same key gives the same made-up one, so that a pack written
     // twice from one recording is the same pack.
-    let mut held = Value::Object(paths);
+    let mut held = json!({ "paths": Value::Object(paths), "components": components });
     let keys = if keep_keys {
         Replaced::default()
     } else {
         crate::keys::made_up_in(&mut held)
     };
-    let Value::Object(mut paths) = held else {
+    let Value::Object(mut held) = held else {
         return Err(bad_recording(path, "the operations are not an object"));
     };
+    let Value::Object(mut paths) = held.remove("paths").expect("put there a moment ago") else {
+        return Err(bad_recording(path, "the operations are not an object"));
+    };
+    let components = held.remove("components").filter(|components| !components.is_null());
     // Each kind asked for is planted at its operation: the operation's answer
     // is changed as the kind says, and the flaw that proves it is the pack's.
     let mut planted_flaws = Vec::new();
@@ -269,7 +293,7 @@ fn finish(
         "title": title,
         "brief": asked.brief,
         "credentials": credentials,
-        "spec": { "openapi": "3.0.3", "info": { "title": title, "version": "1" }, "paths": paths },
+        "spec": api_spec(title, &paths, components),
         "scope": { "paths": paths.keys().cloned().collect::<Vec<String>>() },
         // The placeholder says nothing is planted, so it stands only while nothing is.
         "flaws": if planted_flaws.is_empty() {
@@ -301,6 +325,25 @@ fn finish(
         queried,
         keys,
     })
+}
+
+/// The API of a pack: the document the mock serves. Its components are the
+/// spec's when it was begun from one that had any, so that a reference in an
+/// operation names something.
+fn api_spec(
+    title: &str,
+    paths: &serde_json::Map<String, Value>,
+    components: Option<Value>,
+) -> Value {
+    let mut spec = json!({
+        "openapi": "3.0.3",
+        "info": { "title": title, "version": "1" },
+        "paths": paths,
+    });
+    if let Some(components) = components {
+        spec["components"] = components;
+    }
+    spec
 }
 
 /// Whether an operation declares a query parameter.

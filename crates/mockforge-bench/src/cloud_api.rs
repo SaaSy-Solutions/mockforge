@@ -774,6 +774,7 @@ fn default_bench_command(output_dir: &Path) -> BenchCommand {
         use_k6: false,
         conformance_custom_filter: None,
         export_requests: false,
+        conformance_load: crate::command::ConformanceLoadFlags::default(),
         validate_requests: false,
         conformance_self_test: false,
         conformance_self_test_capture: false,

@@ -15,14 +15,84 @@ class AshburnImagesTest(unittest.TestCase):
     def test_runtime_examples_trigger_root_image_and_real_demo_smoke(self) -> None:
         publisher = (ROOT / ".github/workflows/docker-build.yml").read_text()
         smoke = (ROOT / ".github/workflows/ashburn-image-smoke.yml").read_text()
-        for workflow in (publisher, smoke):
-            self.assertIn("      - 'examples/**'", workflow.split("concurrency:", 1)[0])
-        self.assertIn("      - 'scripts/verify-bundled-demo.py'", smoke)
-        root_build = smoke.split("          file: Dockerfile\n", 1)[1].split("      - uses:", 1)[0]
-        self.assertIn("load: true", root_build)
-        self.assertIn("python3 scripts/verify-bundled-demo.py", root_build)
-        self.assertNotIn("--mount-specs", root_build)
+        # The publisher builds the root image for any change under `examples/`,
+        # which it copies whole. The smoke runs for what an image builds from
+        # or serves: the scenarios the root image bundles, the two members it
+        # needs to resolve the workspace, and the manifest that lists them. It
+        # used to run for all of `examples/`, and to hold a pool runner for
+        # its whole limit each time (#1770, #1787, #1790 on 2026-11-30).
+        trigger = smoke.split("concurrency:", 1)[0]
+        self.assertIn("      - 'examples/**'", publisher.split("concurrency:", 1)[0])
+        self.assertNotIn("      - 'examples/**'\n", trigger)
+        for path in (
+            "- 'Cargo.toml'",
+            "- 'examples/scenarios/**'",
+            "- 'examples/plugins/response-graphql/**'",
+            "- 'examples/test-integration/**'",
+            "- 'scripts/verify-bundled-demo.py'",
+            "- 'scripts/tests/k6_egress_e2e.sh'",
+        ):
+            self.assertIn(f"      {path}\n", trigger)
         self.assertIn("test_bundled_demo.py", smoke)
+        self.assertNotIn("--mount-specs", smoke)
+
+    def test_the_smoke_builds_one_image_a_job_on_github_hosted_runners(self) -> None:
+        smoke = (ROOT / ".github/workflows/ashburn-image-smoke.yml").read_text()
+        build = smoke.split("\n  build:\n", 1)[1]
+        # Each image the smoke covers, its Dockerfile, and whether it is
+        # loaded into the daemon to be run. A comment may stand inside an
+        # entry, between its keys.
+        listed = build.split("        include:\n", 1)[1].split("\n    steps:", 1)[0]
+        entries = [entry for entry in listed.split("          - image: ") if entry]
+        self.assertEqual(len(entries), 4)
+        images = []
+        for entry in entries:
+            found = re.match(r"(\w+)\n(?:            #[^\n]*\n)*            file: (\S+)\n            loads: (true|false)\n?$", entry)
+            self.assertIsNotNone(found, entry)
+            images.append(found.groups())
+        self.assertEqual(
+            images,
+            [
+                ("root", "Dockerfile", "true"),
+                ("registry", "Dockerfile.registry", "false"),
+                ("runner", "Dockerfile.runner", "false"),
+                ("egress", "Dockerfile.egress", "true"),
+            ],
+        )
+        for _, dockerfile, _ in images:
+            self.assertTrue((ROOT / dockerfile).is_file(), dockerfile)
+        self.assertIn("          file: ${{ matrix.file }}\n", build)
+        self.assertIn("          load: ${{ matrix.loads }}\n", build)
+        self.assertIn("          push: false\n", build)
+        # What is run from an image is run only in that image's job.
+        demo = build.split("name: Verify bundled demo responses\n", 1)[1].split("      - name:", 1)[0]
+        self.assertIn("if: matrix.image == 'root'\n", demo)
+        self.assertIn("python3 scripts/verify-bundled-demo.py\n", demo)
+        self.assertIn("--image mockforge-root:smoke-", demo)
+        egress = build.split("name: k6 egress containment\n", 1)[1].split("      - name:", 1)[0]
+        self.assertIn("if: matrix.image == 'egress'\n", egress)
+        self.assertIn("EGRESS_IMAGE: mockforge-egress:smoke-", egress)
+        self.assertIn("bash scripts/tests/k6_egress_e2e.sh", egress)
+        # Hosted, free on this public repository, so that nothing waits on the
+        # pool: four cold builds in one job there never finished in 90 minutes.
+        self.assertIn("    runs-on: ubuntu-latest\n", build)
+        self.assertNotIn("self-hosted", smoke)
+        self.assertRegex(build, r"(?m)^    timeout-minutes: [1-9][0-9]*$")
+        # Its own concurrency group, by pull request: in the publishers' group
+        # a smoke held every image publish back for its whole limit.
+        self.assertIn(
+            "  group: mockforge-image-smoke-${{ github.event.pull_request.number }}\n"
+            "  cancel-in-progress: true\n",
+            smoke,
+        )
+        self.assertNotIn("group: mockforge-image-builds", smoke)
+        # The builder is named for the run, the attempt and the image, so that
+        # no two jobs of a matrix share one, and the cap is checked on it.
+        named = "mockforge-smoke-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.image }}"
+        self.assertIn(f"name: {named}\n", build)
+        self.assertIn(f"buildx_buildkit_{named}0", build)
+        self.assertIn("memory=20g\n            memory-swap=20g\n", smoke)
+        self.assertIn("{{.HostConfig.Memory}}", smoke)
 
     def test_publishers_build_on_self_hosted_runners_with_private_state(self) -> None:
         smoke = (ROOT / ".github/workflows/ashburn-image-smoke.yml").read_text()

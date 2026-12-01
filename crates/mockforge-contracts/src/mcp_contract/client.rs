@@ -6,6 +6,8 @@
 //! earlier revisions begin with an `initialize` handshake. The client tries the
 //! modern request first and falls back to the handshake when the answer did
 //! not come from a modern server, which is the order the specification gives.
+//! A client that acts for a user can be asked not to fall back: the handshake
+//! carries nothing a request can be checked against.
 //! A server may answer each request with one JSON object or with a stream of
 //! server-sent events, so both are read.
 //!
@@ -66,6 +68,11 @@ pub struct ClientOptions {
     pub client: ClientIdentity,
     /// Time allowed for each request.
     pub timeout: Duration,
+    /// Refuse a server that does not speak the per-request protocol, instead
+    /// of beginning the earlier handshake with it. The handshake carries
+    /// nothing a request can be checked against, which is why a client that
+    /// acts for a user is asked not to begin it.
+    pub no_fallback: bool,
 }
 
 /// What a server declared when it was asked.
@@ -101,6 +108,7 @@ impl ClientOptions {
             headers: Vec::new(),
             client,
             timeout: Duration::from_secs(30),
+            no_fallback: false,
         })
     }
 
@@ -294,6 +302,13 @@ impl Transport<'_> {
             }
         }
         let first = describe("server/discover", &discover);
+        if self.options.no_fallback {
+            return Err(McpContractError::HandshakeRefused {
+                url: self.options.endpoint.clone(),
+                modern: MODERN_PROTOCOL.to_string(),
+                detail: first,
+            });
+        }
 
         // The handshake carries no modern metadata: a server that serves both
         // eras picks the legacy behaviour for it.

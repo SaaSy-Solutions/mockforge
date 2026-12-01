@@ -21,8 +21,8 @@ on:
 env:
   CARGO_TERM_COLOR: always
   RUST_BACKTRACE: 1
-  # Preserve the bounded build parallelism on both the trusted Hetzner lane
-  # and the existing hosted public-fork lane.
+  # Two cargo jobs is what the shared pool host needs. A hosted runner
+  # widens it to its four virtual processors (`Build at the runner's width`).
   CARGO_BUILD_JOBS: "2"
   RUSTUP_TOOLCHAIN: "1.96.0"
 
@@ -33,9 +33,10 @@ concurrency:
 jobs:
   # This job runs GitHub-hosted, free on this public repository: on every
   # pull request the required check below waits for it before it can say
-  # "skipped", and it is seconds of work. The heavy registry-e2e job itself
-  # keeps to the Hetzner pool for trusted events, where its build cache is
-  # (forks retain hosted isolation). Letting it be skipped (= success for
+  # "skipped", and it is seconds of work. The heavy registry-e2e job runs
+  # GitHub-hosted too, for every event and every pull request but one of
+  # this repository labelled `ci:pool`; that one keeps to the Hetzner pool,
+  # where its build directory stays warm. Letting it be skipped (= success for
   # branch protection) on PRs that don't touch the registry keeps it a
   # required check without blocking unrelated PRs. Non-PR events always run
   # the suite.
@@ -83,8 +84,16 @@ jobs:
     name: Registry E2E (Postgres + MinIO)
     needs: changes
     if: ${{ needs.changes.outputs.registry == 'true' }}
-    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","linux","x64","rust"]') || 'ubuntu-latest' }}
-    timeout-minutes: 45
+    # GitHub-hosted runners, free on this public repository, on the same
+    # terms as the Rust jobs: hosted for every event and for every pull
+    # request but one of this repository labelled `ci:pool`. That one runs
+    # where its build directory stays warm between runs, the Hetzner pool.
+    # The suite has run hosted for a fork's pull request since #1191: this is
+    # the same job, and only the route changes.
+    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && contains(github.event.pull_request.labels.*.name, 'ci:pool')) && fromJSON('["self-hosted","linux","x64","rust"]') || 'ubuntu-latest' }}
+    # A cold build of the registry server on a hosted runner, and the suite
+    # after it. The pool's warm directory needed 45 minutes.
+    timeout-minutes: 120
     permissions:
       contents: read
       # Report stale fixtures only after confirming their run has completed.
@@ -197,6 +206,11 @@ jobs:
         env:
           MOCKFORGE_RUNNER_TARGET_MAX_GB: ${{ vars.MOCKFORGE_RUNNER_TARGET_MAX_GB || '25' }}
         run: bash scripts/ci/guard-runner-cargo-targets.sh && bash scripts/ci/runner-cargo-target.sh registry-e2e >> "$GITHUB_ENV"
+      - name: Build at the runner's width
+        # Two cargo jobs is what the shared pool host needs. A hosted runner
+        # has four virtual processors, and builds with all of them.
+        if: runner.environment == 'github-hosted'
+        run: echo "CARGO_BUILD_JOBS=4" >> "$GITHUB_ENV"
 
       - name: Build registry-server
         # Debug build (not --release): this is a behavioral E2E lane, not a perf
@@ -492,8 +506,16 @@ jobs:
     name: Registry E2E under RLS (NOBYPASSRLS)
     needs: [changes, registry-e2e]
     if: ${{ needs.changes.outputs.registry == 'true' }}
-    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","linux","x64","rust"]') || 'ubuntu-latest' }}
-    timeout-minutes: 45
+    # GitHub-hosted runners, free on this public repository, on the same
+    # terms as the Rust jobs: hosted for every event and for every pull
+    # request but one of this repository labelled `ci:pool`. That one runs
+    # where its build directory stays warm between runs, the Hetzner pool.
+    # The suite has run hosted for a fork's pull request since #1191: this is
+    # the same job, and only the route changes.
+    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && contains(github.event.pull_request.labels.*.name, 'ci:pool')) && fromJSON('["self-hosted","linux","x64","rust"]') || 'ubuntu-latest' }}
+    # A cold build of the registry server on a hosted runner, and the suite
+    # after it. The pool's warm directory needed 45 minutes.
+    timeout-minutes: 120
     env:
       RUSTUP_TOOLCHAIN: "1.96.0"
     steps:
@@ -584,6 +606,11 @@ jobs:
         env:
           MOCKFORGE_RUNNER_TARGET_MAX_GB: ${{ vars.MOCKFORGE_RUNNER_TARGET_MAX_GB || '25' }}
         run: bash scripts/ci/guard-runner-cargo-targets.sh && bash scripts/ci/runner-cargo-target.sh registry-rls >> "$GITHUB_ENV"
+      - name: Build at the runner's width
+        # Two cargo jobs is what the shared pool host needs. A hosted runner
+        # has four virtual processors, and builds with all of them.
+        if: runner.environment == 'github-hosted'
+        run: echo "CARGO_BUILD_JOBS=4" >> "$GITHUB_ENV"
 
       # Static half of the gate: every statement on a FORCE-RLS table must run
       # GUC-bound on the runtime pool or be a reviewed ELEVATED owner-pool path.

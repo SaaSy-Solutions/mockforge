@@ -435,6 +435,65 @@ async fn a_legacy_server_with_a_session_is_asked_through_the_handshake() {
 }
 
 #[tokio::test]
+async fn a_client_asked_not_to_fall_back_refuses_a_server_that_needs_the_handshake() {
+    let (url, log) = serve(Arc::new(|request| match request.body["method"].as_str() {
+        Some("server/discover") => Answer::Status(
+            404,
+            vec![("Content-Type", "text/html".to_string())],
+            "<html>Not Found</html>".to_string(),
+        ),
+        Some("initialize") => {
+            result(request, json!({"protocolVersion": "2025-11-25", "capabilities": {}}))
+        }
+        _ => json(500, &json!({})),
+    }))
+    .await;
+    let mut options = options(&url);
+    options.no_fallback = true;
+
+    let error = fetch_declared(&options).await.unwrap_err();
+
+    // No handshake was begun with the server: only the modern request was sent.
+    assert_eq!(methods(&log), ["POST server/discover"]);
+    match error {
+        McpContractError::HandshakeRefused {
+            url,
+            modern,
+            detail,
+        } => {
+            assert!(url.ends_with("/mcp"), "{url}");
+            assert_eq!(modern, MODERN_PROTOCOL);
+            assert!(detail.contains("HTTP 404"), "{detail}");
+        }
+        other => panic!("another error: {other}"),
+    }
+    assert_read_only(&log);
+}
+
+#[tokio::test]
+async fn a_client_asked_not_to_fall_back_still_reads_a_modern_server() {
+    let (url, log) = serve(Arc::new(|request| match request.body["method"].as_str() {
+        Some("server/discover") => result(request, discover_result()),
+        Some("tools/list") => {
+            result(request, json!({"resultType": "complete", "tools": [tool("a")]}))
+        }
+        _ => json(500, &json!({})),
+    }))
+    .await;
+    let mut options = options(&url);
+    options.no_fallback = true;
+
+    let declared = fetch_declared(&options).await.unwrap();
+
+    assert_eq!(
+        (declared.era, declared.protocol_version.as_str()),
+        (Era::Modern, MODERN_PROTOCOL)
+    );
+    assert_eq!(declared.tools.len(), 1);
+    assert_eq!(methods(&log), ["POST server/discover", "POST tools/list"]);
+}
+
+#[tokio::test]
 async fn a_legacy_server_that_answers_the_modern_probe_oddly_still_falls_back() {
     // Exa answers the probe with HTTP 400 and a code in the legacy range.
     let (url, log) = serve(Arc::new(|request| match request.body["method"].as_str() {
