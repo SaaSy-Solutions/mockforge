@@ -8,10 +8,21 @@ name: Code Coverage
 # that has started is never cancelled: a newer run waits for it, and takes
 # the place of one that is still waiting. The job is the one that ran in
 # ci.yml, on the pool, where its instrumented build directory stays warm.
+#
+# It runs for a push that changes what it measures: the Rust sources, the
+# manifest and the lockfile, the toolchain, or this file. A push of
+# workflows, docs and scripts alone measures what the run before it did, and
+# holds a runner of the pool for half an hour to say so.
 
 on:
   push:
     branches: [main]
+    paths:
+      - 'crates/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'rust-toolchain.toml'
+      - '.github/workflows/coverage.yml'
   workflow_dispatch:
 
 concurrency:
@@ -36,11 +47,17 @@ jobs:
   coverage:
     name: Code Coverage
     runs-on: [self-hosted, linux, x64, rust]
-    timeout-minutes: 45
+    # Warm, the job takes 25 minutes; from an empty target directory about
+    # 45, and one on 2026-12-01 (18:15 UTC) was stopped at the old limit of
+    # 45 with its instrumented tests still running. The pool is shared, so
+    # the cold figure moves with what else runs on the host.
+    timeout-minutes: 75
     # Per-PR runs took a full workspace rebuild with llvm-cov instrumentation
     # (~15 min on a warm runner) for a signal that was never acted on at
-    # PR-review time. Codecov tracks the trend on main; if a PR needs
-    # per-branch coverage, use workflow_dispatch.
+    # PR-review time. The trend is followed on main; if a PR needs
+    # per-branch coverage, use workflow_dispatch. A run puts its numbers in
+    # the summary of the run, and sends them to Codecov when the repository
+    # has a CODECOV_TOKEN secret.
     # The instrumented workspace build is the largest thing this runner pool
     # builds. Without these it filled the shared disk mid-run (2026-10-01) and
     # the job died with no log. llvm-cov needs -C instrument-coverage, not
@@ -88,15 +105,40 @@ jobs:
       env:
         MOCKFORGE_TEST_BINARY: ${{ runner.temp }}/mockforge-all-protocols
 
+    - name: Put the numbers in the summary of the run
+      run: bash scripts/ci/coverage-summary.sh lcov.info "$GITHUB_STEP_SUMMARY"
+
+    # Codecov takes no upload without a token, and said so on every run
+    # since at least 2026-10-12: "Token required - not valid tokenless
+    # upload". The step passed, as it was told not to fail, so the job
+    # reported an upload that had not happened. It runs now only where the
+    # token is, and fails when the upload does. Without the token the
+    # numbers of the run are in its summary.
     - name: Upload coverage to Codecov
       uses: codecov/codecov-action@v7
+      if: env.CODECOV_TOKEN != ''
+      env:
+        CODECOV_TOKEN: ${{ secrets.CODECOV_TOKEN }}
       with:
         files: lcov.info
-        fail_ci_if_error: false
+        # Only lcov.info. A search of the checkout also finds source files
+        # with "coverage" in their names, and sends them as reports.
+        disable_search: true
+        fail_ci_if_error: true
 
-    # Self-hosted disks persist between jobs; don't leave the instrumented
-    # build (tens of GB) behind for the next job to trip over.
-    - name: Remove instrumented build output
-      if: always()
-      run: rm -rf target/llvm-cov-target
+    - name: Say when Codecov has no token
+      if: env.CODECOV_TOKEN == ''
+      env:
+        CODECOV_TOKEN: ${{ secrets.CODECOV_TOKEN }}
+      run: |
+        echo "::notice::Codecov was not updated: the repository has no CODECOV_TOKEN secret. The coverage of this run is in its summary."
+
+    # The instrumented build stays where cargo put it, in the target
+    # namespace of the runner, with the rest of what the job builds: 19 GiB
+    # in all on the pool, measured on 2026-12-01. The next run finds it
+    # warm, and grows by little; scripts/ci/guard-runner-cargo-targets.sh
+    # reclaims the namespace at the start of a job that finds it over its
+    # cap or the disk under the floor. A step here used to remove
+    # target/llvm-cov-target under the checkout, which is not where the
+    # build goes once CARGO_TARGET_DIR is set: it removed nothing.
 
