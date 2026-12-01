@@ -66,8 +66,10 @@ Notes:
 
 - `body:` wins over `upload` / `uploads` when
   both are set. The bench warns on stderr so the mistake is visible.
-- A missing file is logged to stderr but does NOT abort the run; the
-  remaining parts still go out.
+- A file that cannot be read stops the run before anything is sent, with
+  an error naming the check and the path. (Up to 0.3.249 the native executor
+  printed a warning and sent the request with no body, which still passed
+  against a target that answers 200 to anything.)
 - For very large uploads (hundreds of MiB), `--export-requests` will write
   a brief summary like `<2 file(s): photo.jpg (image/jpeg, 1234 bytes),
   report.docx (..., 56 bytes)>` instead of dumping bytes into the JSON
@@ -353,6 +355,23 @@ mockforge bench \
 `conformance-requests.json` so you can grep for what actually went on the
 wire. Without it, the bench still produces the standard
 `conformance-self-test.json` aggregate.
+
+### Running some of the checks
+
+`--conformance-custom-filter REGEX` keeps only the checks whose `name` or
+`path` matches the regular expression. It works with both executors and with
+the load options. Anchor it to run exactly one check:
+
+```bash
+mockforge bench --conformance --use-k6 \
+  --conformance-custom checks/02-urlencoded-embedded.k6.yaml \
+  --conformance-custom-filter '^custom:form-256-pairs$' \
+  --target https://api.example.com/
+```
+
+Without anchors it is a substring match (`form-256` also keeps the check), and
+`|` runs several (`'form-256-pairs|form-all-six'`). A filter that matches no
+check stops the run with an error that lists the check names in the file.
 
 ## Load mode: `--vus`, `--rps` and `-d` (#1788)
 

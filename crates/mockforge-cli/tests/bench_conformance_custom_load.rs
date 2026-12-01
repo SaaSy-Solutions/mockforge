@@ -456,3 +456,105 @@ async fn out_of_range_vus_is_a_clear_error() {
     assert!(text.contains("--vus must be between 1 and 1000"), "{text}");
     assert_eq!(o.hits(), 0);
 }
+
+/// Run bench and return (exit success, combined output); no report needed.
+fn run_bench_raw(url: &str, yaml: &Path, out: &Path, extra: &[&str]) -> (bool, String) {
+    let o = mockforge()
+        .args(["bench", "--conformance", "--conformance-custom"])
+        .arg(yaml)
+        .args(["--target", url, "--output"])
+        .arg(out)
+        .args(extra)
+        .output()
+        .unwrap();
+    let text =
+        format!("{}\n{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+    (o.status.success(), text)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn custom_filter_runs_one_check_under_load_native() {
+    // #79: run one check of a file, here at a rate for a duration.
+    let o = origin().await;
+    let dir = tempfile::tempdir().unwrap();
+    let y = write_yaml(dir.path(), "c.yaml", &checks_yaml(""));
+    let url = o.url();
+    let out = dir.path().join("out");
+    tokio::task::spawn_blocking(move || {
+        run_bench(
+            &url,
+            &y,
+            &out,
+            &[
+                "--conformance-custom-filter",
+                "^custom:c2$",
+                "--rps",
+                "20",
+                "-d",
+                "2s",
+            ],
+            false,
+        )
+    })
+    .await
+    .unwrap();
+    let by_path = o.c.by_path.lock().unwrap().clone();
+    assert_eq!(by_path.keys().collect::<Vec<_>>(), vec!["/t/2"], "{by_path:?}");
+    assert!((35..=41).contains(&o.hits()), "hits={}", o.hits());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn custom_filter_runs_one_check_k6() {
+    if !have_k6() {
+        return;
+    }
+    let o = origin().await;
+    let dir = tempfile::tempdir().unwrap();
+    let y = write_yaml(dir.path(), "c.yaml", &checks_yaml(""));
+    let url = o.url();
+    let out = dir.path().join("out");
+    tokio::task::spawn_blocking(move || {
+        run_bench(&url, &y, &out, &["--conformance-custom-filter", "^custom:c3$"], true)
+    })
+    .await
+    .unwrap();
+    let by_path = o.c.by_path.lock().unwrap().clone();
+    assert_eq!(by_path.into_iter().collect::<Vec<_>>(), vec![("/t/3".to_string(), 1)]);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn custom_filter_matching_nothing_fails_and_sends_nothing() {
+    let o = origin().await;
+    let dir = tempfile::tempdir().unwrap();
+    let y = write_yaml(dir.path(), "c.yaml", &checks_yaml(""));
+    let url = o.url();
+    let out = dir.path().join("out");
+    let (ok, text) = tokio::task::spawn_blocking(move || {
+        run_bench_raw(&url, &y, &out, &["--conformance-custom-filter", "^custom:c9$"])
+    })
+    .await
+    .unwrap();
+    assert!(!ok, "{text}");
+    assert!(text.contains("matches none of the 4 custom checks"), "{text}");
+    assert_eq!(o.hits(), 0);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn unreadable_upload_fails_and_sends_nothing() {
+    // #79: the request used to go out with no body and pass.
+    let o = origin().await;
+    let dir = tempfile::tempdir().unwrap();
+    let y = write_yaml(
+        dir.path(),
+        "c.yaml",
+        "custom_checks:\n  - name: 'custom:up'\n    method: PUT\n    path: '/t/up'\n    expected_status: 200\n    uploads:\n      - path: 'missing.json'\n        content_type: 'application/json'\n        field_name: 'doc'\n",
+    );
+    let url = o.url();
+    let out = dir.path().join("out");
+    let (ok, text) = tokio::task::spawn_blocking(move || run_bench_raw(&url, &y, &out, &[]))
+        .await
+        .unwrap();
+    assert!(!ok, "{text}");
+    assert!(text.contains("cannot read upload"), "{text}");
+    assert_eq!(o.hits(), 0);
+}

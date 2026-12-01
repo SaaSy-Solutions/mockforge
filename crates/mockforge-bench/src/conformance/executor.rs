@@ -819,31 +819,20 @@ impl NativeConformanceExecutor {
                 )));
             }
         }
-        let filter_re = match &self.config.custom_filter {
-            Some(pattern) => Some(regex::Regex::new(pattern).map_err(|e| {
-                BenchError::Other(format!("Invalid --conformance-custom-filter regex: {}", e))
-            })?),
+        let mask = match &self.config.custom_filter {
+            Some(pattern) => Some(custom_config.filter_mask(pattern)?),
             None => None,
         };
 
-        let mut included = 0usize;
-        let total = custom_config.custom_checks.len();
         // Round 38 — propagate the chain-iteration count from the YAML
         // into the executor. Saturates to `1` when the YAML omits the
         // field, matching the existing single-pass behaviour.
         self.chain_iterations = custom_config.chain_iterations.max(1);
-        for check in &custom_config.custom_checks {
-            if let Some(ref re) = filter_re {
-                if !re.is_match(&check.name) && !re.is_match(&check.path) {
-                    continue;
-                }
+        for (i, check) in custom_config.custom_checks.iter().enumerate() {
+            if mask.as_ref().is_some_and(|m| !m[i]) {
+                continue;
             }
             self.add_custom_check(check)?;
-            included += 1;
-        }
-
-        if filter_re.is_some() {
-            tracing::info!("Custom check filter: {}/{} checks matched pattern", included, total);
         }
 
         Ok(self)
@@ -2164,37 +2153,32 @@ impl NativeConformanceExecutor {
             })?;
             Some(CheckBody::Bytes(bytes))
         } else if !upload_specs.is_empty() {
+            // #79: an upload that cannot be read fails the load. It used to
+            // print a warning and send the request with no body, which still
+            // passed against a target that answers 200 to anything.
             let mut parts = Vec::with_capacity(upload_specs.len());
             for spec in upload_specs {
-                match std::fs::read(&spec.path) {
-                    Ok(bytes) => {
-                        let filename = spec.filename.clone().unwrap_or_else(|| {
-                            std::path::Path::new(&spec.path)
-                                .file_name()
-                                .and_then(|n| n.to_str())
-                                .unwrap_or("upload.bin")
-                                .to_string()
-                        });
-                        parts.push(MultipartPart {
-                            bytes,
-                            content_type: spec.content_type.clone(),
-                            field_name: spec.field_name.clone(),
-                            filename,
-                        });
-                    }
-                    Err(e) => {
-                        eprintln!(
-                            "warning: custom check '{}' could not read upload '{}': {}",
-                            check.name, spec.path, e
-                        );
-                    }
-                }
+                let bytes = std::fs::read(&spec.path).map_err(|e| {
+                    BenchError::Other(format!(
+                        "custom check '{}': cannot read upload '{}': {}",
+                        check.name, spec.path, e
+                    ))
+                })?;
+                let filename = spec.filename.clone().unwrap_or_else(|| {
+                    std::path::Path::new(&spec.path)
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .unwrap_or("upload.bin")
+                        .to_string()
+                });
+                parts.push(MultipartPart {
+                    bytes,
+                    content_type: spec.content_type.clone(),
+                    field_name: spec.field_name.clone(),
+                    filename,
+                });
             }
-            if parts.is_empty() {
-                None
-            } else {
-                Some(CheckBody::Multipart { parts })
-            }
+            Some(CheckBody::Multipart { parts })
         } else {
             None
         };
@@ -2632,6 +2616,27 @@ custom_checks:
     }
 
     #[test]
+    fn unreadable_upload_fails_the_load_instead_of_sending_no_body() {
+        // #79: the request used to go out with no body and pass.
+        let dir = tempfile::tempdir().unwrap();
+        let yaml = dir.path().join("checks.yaml");
+        std::fs::write(&yaml, UPLOAD_YAML.replace("PATH", "missing.bin")).unwrap();
+        let err = NativeConformanceExecutor::new(ConformanceConfig {
+            target_url: "http://localhost:3000".to_string(),
+            categories: Some(vec![]),
+            custom_checks_file: Some(yaml),
+            ..Default::default()
+        })
+        .unwrap()
+        .with_custom_checks()
+        .err()
+        .expect("a missing upload must fail the load")
+        .to_string();
+        assert!(err.contains("cannot read upload"), "{err}");
+        assert!(err.contains("missing.bin"), "{err}");
+    }
+
+    #[test]
     fn with_custom_checks_from_config_appends() {
         // Construct an inline CustomConformanceConfig and verify both
         // that the checks are appended on top of reference-checks
@@ -2715,6 +2720,69 @@ custom_checks:
             .with_reference_checks()
             .with_custom_checks_from_config(parsed);
         assert!(result.is_err(), "bad regex should bubble up as BenchError");
+    }
+
+    #[test]
+    fn filter_that_matches_no_check_is_an_error_naming_the_checks() {
+        // #79: a mistyped check name used to run nothing and exit 0.
+        let parsed: CustomConformanceConfig = serde_yaml::from_str(
+            r#"
+custom_checks:
+  - name: "custom:form-256-pairs"
+    path: /waf-fp/form/256
+    method: POST
+    expected_status: 200
+  - name: "custom:form-all-six"
+    path: /waf-fp/form/all
+    method: POST
+    expected_status: 200
+"#,
+        )
+        .expect("YAML parses");
+        let base = ConformanceConfig {
+            target_url: "http://localhost:3000".to_string(),
+            categories: Some(vec![]),
+            custom_filter: Some("form-265-pairs".to_string()),
+            ..Default::default()
+        };
+        let err = NativeConformanceExecutor::new(base)
+            .unwrap()
+            .with_custom_checks_from_config(parsed)
+            .err()
+            .expect("an empty match must fail")
+            .to_string();
+        assert!(err.contains("matches none of the 2 custom checks"), "{err}");
+        assert!(err.contains("custom:form-256-pairs, custom:form-all-six"), "{err}");
+    }
+
+    #[test]
+    fn filter_keeps_only_the_named_check() {
+        let parsed: CustomConformanceConfig = serde_yaml::from_str(
+            r#"
+custom_checks:
+  - name: "custom:form-256-pairs"
+    path: /waf-fp/form/256
+    method: POST
+    expected_status: 200
+  - name: "custom:form-all-six"
+    path: /waf-fp/form/all
+    method: POST
+    expected_status: 200
+"#,
+        )
+        .expect("YAML parses");
+        let base = ConformanceConfig {
+            target_url: "http://localhost:3000".to_string(),
+            categories: Some(vec![]),
+            custom_filter: Some("^custom:form-256-pairs$".to_string()),
+            ..Default::default()
+        };
+        let exec = NativeConformanceExecutor::new(base)
+            .unwrap()
+            .with_custom_checks_from_config(parsed)
+            .expect("custom checks load");
+        assert_eq!(exec.check_count(), 1);
+        assert_eq!(exec.checks[0].name, "custom:form-256-pairs");
     }
 
     #[test]

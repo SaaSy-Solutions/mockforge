@@ -465,6 +465,43 @@ impl CustomConformanceConfig {
         Ok(config)
     }
 
+    /// Which checks `--conformance-custom-filter` keeps: one flag per check,
+    /// true when the regex matches the check's name or path.
+    ///
+    /// A filter that matches no check is an error naming the checks the file
+    /// has (#79): a mistyped name used to run nothing and still exit 0.
+    pub fn filter_mask(&self, pattern: &str) -> Result<Vec<bool>> {
+        let re = regex::Regex::new(pattern).map_err(|e| {
+            BenchError::Other(format!("Invalid --conformance-custom-filter regex: {}", e))
+        })?;
+        let mask: Vec<bool> = self
+            .custom_checks
+            .iter()
+            .map(|c| re.is_match(&c.name) || re.is_match(&c.path))
+            .collect();
+        let kept = mask.iter().filter(|k| **k).count();
+        if kept == 0 && !mask.is_empty() {
+            let names: Vec<&str> = self.custom_checks.iter().map(|c| c.name.as_str()).collect();
+            return Err(BenchError::Other(format!(
+                "--conformance-custom-filter '{}' matches none of the {} custom checks: {}",
+                pattern,
+                mask.len(),
+                names.join(", ")
+            )));
+        }
+        tracing::info!("Custom check filter: {}/{} checks matched pattern", kept, mask.len());
+        Ok(mask)
+    }
+
+    /// Drop the checks `--conformance-custom-filter` does not match. See
+    /// [`Self::filter_mask`].
+    pub fn retain_matching(&mut self, pattern: &str) -> Result<()> {
+        let mask = self.filter_mask(pattern)?;
+        let mut keep = mask.into_iter();
+        self.custom_checks.retain(|_| keep.next().unwrap_or(false));
+        Ok(())
+    }
+
     /// Resolve every relative `upload`/`uploads` path against `base_dir`, the
     /// directory of the YAML file, so the result does not depend on the
     /// working directory (and the k6 script's `open()` finds the same file).

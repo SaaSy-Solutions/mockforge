@@ -2524,9 +2524,11 @@ enum Commands {
         /// Regex filter for custom conformance checks.
         ///
         /// Only custom checks whose name or path matches the regex pattern
-        /// are included. All spec-driven checks still run.
+        /// are included. All spec-driven checks still run. A pattern that
+        /// matches no custom check is an error that lists the check names.
         ///
         /// Examples:
+        ///   --conformance-custom-filter '^custom:form-256-pairs$'   (one check)
         ///   --conformance-custom-filter "wafcrs|ssl"
         ///   --conformance-custom-filter "GET"
         ///   --conformance-custom-filter "/api/users"
