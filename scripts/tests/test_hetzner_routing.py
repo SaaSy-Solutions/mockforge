@@ -330,7 +330,7 @@ class HetznerRoutingTest(unittest.TestCase):
             'ci.yml': {'push', 'pull_request', 'workflow_dispatch'},
             'source-install-smoke.yml': {'pull_request'},
             'registry-e2e.yml': {'push', 'pull_request', 'workflow_dispatch'},
-            'coverage.yml': {'push', 'workflow_dispatch'},
+            'coverage.yml': {'schedule', 'workflow_dispatch'},
             'ashburn-images.yml': {'push', 'workflow_dispatch'},
             'go-publish-sdk.yml': {'push', 'workflow_dispatch'},
         }
