@@ -645,6 +645,7 @@ fn signal_kind(kind: SignalKind) -> &'static str {
         SignalKind::HiddenUnicode => "hidden-unicode",
         SignalKind::InstructionLikeText => "instruction-like-text",
         SignalKind::ExternalRef => "external-ref",
+        SignalKind::InvalidHeaderAnnotation => "invalid-header-annotation",
     }
 }
 

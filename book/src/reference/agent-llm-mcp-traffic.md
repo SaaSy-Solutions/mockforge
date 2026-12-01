@@ -203,7 +203,12 @@ On this revision the mock does what the specification asks of a server:
   a tool whose definition mirrors a parameter into a header
   (`x-mcp-header`), that `Mcp-Param-{name}` against the argument. A value
   sent in the encoded form is decoded first. A mismatch or a missing header
-  is HTTP `400` with `HeaderMismatch` (`-32020`).
+  is HTTP `400` with `HeaderMismatch` (`-32020`). A definition the protocol
+  does not allow, a name that is not an HTTP token, one the schema gives a
+  second property too, or one where the protocol does not reach, mirrors
+  nothing: a client that keeps to the protocol never offered the tool.
+  `mcp-contract check` points at it as `invalid-header-annotation`, with the
+  reason.
 - A revision it does not speak is HTTP `400` with `UnsupportedProtocolVersion`
   (`-32022`) and the revisions it does.
 - A request that sends the modern headers without the required `_meta` fields
