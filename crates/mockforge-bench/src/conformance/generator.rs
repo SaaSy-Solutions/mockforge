@@ -102,19 +102,7 @@ impl ConformanceConfig {
 
         // Apply regex filter if provided
         if let Some(ref pattern) = self.custom_filter {
-            let re = regex::Regex::new(pattern).map_err(|e| {
-                BenchError::Other(format!("Invalid --conformance-custom-filter regex: {}", e))
-            })?;
-            let total = config.custom_checks.len();
-            config.custom_checks.retain(|c| re.is_match(&c.name) || re.is_match(&c.path));
-            tracing::info!(
-                "Custom check filter: {}/{} checks matched pattern",
-                config.custom_checks.len(),
-                total
-            );
-            if config.custom_checks.is_empty() {
-                return Ok(None);
-            }
+            config.retain_matching(pattern)?;
         }
 
         // #1767: refuse what k6 cannot send (repeated header lines, raw
@@ -180,8 +168,9 @@ impl ConformanceGenerator {
             return 1;
         };
         if let Some(pattern) = &self.config.custom_filter {
-            if let Ok(re) = regex::Regex::new(pattern) {
-                cfg.custom_checks.retain(|c| re.is_match(&c.name) || re.is_match(&c.path));
+            // An invalid or empty filter fails `generate_custom_group`.
+            if cfg.retain_matching(pattern).is_err() {
+                return 1;
             }
         }
         let per_chain: u64 = cfg.custom_checks.iter().map(|c| c.repeat.count.max(1) as u64).sum();
@@ -1580,5 +1569,53 @@ mod tests {
                 );
             }
         }
+    }
+
+    fn k6_filter_config(dir: &std::path::Path, filter: &str) -> ConformanceConfig {
+        let yaml = dir.join("checks.yaml");
+        std::fs::write(
+            &yaml,
+            r#"
+custom_checks:
+  - name: "custom:form-256-pairs"
+    path: /waf-fp/form/256
+    method: POST
+    expected_status: 200
+  - name: "custom:form-all-six"
+    path: /waf-fp/form/all
+    method: POST
+    expected_status: 200
+"#,
+        )
+        .unwrap();
+        ConformanceConfig {
+            target_url: "http://localhost:3000".to_string(),
+            categories: Some(vec![]),
+            custom_checks_file: Some(yaml),
+            custom_filter: Some(filter.to_string()),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn k6_custom_filter_keeps_only_the_named_check() {
+        let dir = tempfile::tempdir().unwrap();
+        let script =
+            ConformanceGenerator::new(k6_filter_config(dir.path(), "^custom:form-256-pairs$"))
+                .generate()
+                .unwrap();
+        assert!(script.contains("/waf-fp/form/256"), "{script}");
+        assert!(!script.contains("/waf-fp/form/all"), "{script}");
+    }
+
+    #[test]
+    fn k6_custom_filter_matching_nothing_is_an_error() {
+        // #79: a mistyped name used to generate a script with no custom checks.
+        let dir = tempfile::tempdir().unwrap();
+        let err = ConformanceGenerator::new(k6_filter_config(dir.path(), "form-265-pairs"))
+            .generate()
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("matches none of the 2 custom checks"), "{err}");
     }
 }

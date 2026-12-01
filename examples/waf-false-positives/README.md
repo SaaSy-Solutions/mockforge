@@ -49,6 +49,22 @@ Each request carries an `X-WAF-FP-Case: <name>` header so you can match WAF log
 lines to cases. `--export-requests` writes every request and response to
 `results/<n>/conformance-requests.json`.
 
+### Running one check
+
+To troubleshoot one case, keep the rest of the file out with
+`--conformance-custom-filter`. It takes a regular expression matched against
+each check's `name` and `path`; anchor it to get exactly one check:
+
+```bash
+mockforge bench --conformance --use-k6 --conformance-custom checks/02-urlencoded-embedded.k6.yaml \
+  --conformance-custom-filter '^custom:form-256-pairs$' \
+  --target https://your-waf.example.com --export-requests --output results/02-form-256
+```
+
+`'form-256-pairs|form-all-six'` runs two. It works with the native executor,
+with `--use-k6`, and with `--vus`/`--rps`/`-d`. A filter that matches nothing
+stops with an error listing the check names in the file.
+
 ## What each file sends, and why a block is a false positive
 
 | File | Sends | Tends to trip | Why a block is a false positive |
