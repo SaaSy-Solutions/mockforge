@@ -338,11 +338,19 @@ jobs:
   # Preserve the original trusted Test (1.96.0) context only after the Rust
   # lane finishes. always() is intentional: failed/cancelled/skipped prerequisites
   # must not turn the required context into an automatically accepted skip.
+  #
+  # The job runs for every trusted event, a change to documentation alone
+  # included. It was skipped when the scope job said no code changed, in the
+  # belief that the protection would take a skip as passed. GitHub reports a
+  # skipped job whose name is an expression under that expression, unevaluated,
+  # so the context `Test (1.96.0)` was never reported at all, and a pull request
+  # that changed documentation alone could not merge (#1815). The job runs now,
+  # and says that nothing was there to test.
   test-complete:
     # A skipped fork aggregate must not duplicate the fork's live Test context.
     name: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'Test (1.96.0)' || 'Trusted Rust completion' }}
     needs: [changes, test]
-    if: ${{ always() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (needs.changes.result != 'success' || needs.changes.outputs.code != 'false') }}
+    if: ${{ always() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
     # The `Test (1.96.0)` context: a five-second shell step that reports once
     # the Rust lane has finished. On the shared pool it queued behind builds
     # after the tests were done, so it was the last check to report on a pull
@@ -363,7 +371,15 @@ jobs:
           DEFAULT_RESULT: ${{ needs.test.result }}
         run: |
           set -euo pipefail
-          if [[ "$SCOPE_RESULT" != success || "$CODE_SCOPE" != true || "$DEFAULT_RESULT" != success ]]; then
+          if [[ "$SCOPE_RESULT" != success ]]; then
+            echo "::error::The change scope was not detected, so the original Test context cannot pass."
+            exit 1
+          fi
+          if [[ "$CODE_SCOPE" == false ]]; then
+            echo "No code changed: the Rust lane was skipped, and there is nothing for it to fail."
+            exit 0
+          fi
+          if [[ "$CODE_SCOPE" != true || "$DEFAULT_RESULT" != success ]]; then
             echo "::error::Rust validation is incomplete or unsuccessful; the original Test context cannot pass."
             exit 1
           fi
