@@ -691,6 +691,7 @@ the workflow, the signals and what a contract cannot see.
 mockforge mcp-contract pin --url https://mcp.example.com/mcp --output contracts/acme-mcp.json
 mockforge mcp-contract check --contract contracts/acme-mcp.json
 mockforge mcp-contract check --contract contracts/acme-mcp.json --fail-on high --format json
+mockforge mcp-contract check --contract contracts/acme-mcp.json --no-fallback
 ```
 
 #### Options

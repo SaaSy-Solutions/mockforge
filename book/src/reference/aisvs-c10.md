@@ -31,8 +31,8 @@ A requirement gets one of five words:
 **In sum**, of the chapter's 39 requirements:
 
 - Conforms: 12
-- Partly: 3
-- Does not: 3
+- Partly: 4
+- Does not: 2
 - Not asked of a mock: 17
 - Put to your agent by the shipped suites: 4
 
@@ -76,7 +76,7 @@ an argument out or sends it blank, and `equals` refuses every value but one.
 | C10.3.1 | 1 | Partly | `serve` can answer over TLS from a certificate and key you give it, and the mock is on this machine alone by default, where nothing leaves the machine. It authenticates no one (see C10.2), so a mock served to others needs a server in front of it that does. |
 | C10.3.2 | 1 | Conforms | `mockforge mcp` speaks over stdio only, to the local client that launched it; it has no other transport. |
 | C10.3.3 | 1 | Partly | The mock reads `Origin` on its own, whatever address it listens on: a request that says where its page is is answered only when that page is on this machine, is served from an address, or is an origin the server's CORS policy allows. A browser says where its page is on every request it makes to this endpoint, and a page that reached the mock under a name that resolved to something else a moment before names the site it came from, so this is what stops it. `Host` is read too for a mock bound to this machine (`--http-host 127.0.0.1`, `localhost` or `::1`), which then answers only under `localhost` or its own addresses; the mock listens on every address by default, and a mock reached by any of them has no one name to check `Host` against, so `Host` is not read then. |
-| C10.3.4 | 2 | Does not | MockForge's client speaks revision 2026-07-28 first and falls back to the earlier handshake for a server that does not know it, so that such a server can be pinned and checked too. It is a choice made for a tool whose work is to look at servers of both eras, and it is not what the requirement asks of a client that acts for a user. A refusal is reported, not retried another way. |
+| C10.3.4 | 2 | Partly | MockForge's client speaks revision 2026-07-28 first and falls back to the earlier handshake for a server that does not know it, which is the order the specification gives for a negotiation, and it lets a server of the earlier era be pinned and checked too. `--no-fallback` has the client refuse such a server instead, as the requirement asks of a client that acts for a user: nothing is pinned, and a check reports nothing as unchanged. The fallback stays the default so that a tool whose work is to look at servers of both eras can. |
 | C10.3.5 | 3 | Not asked of a mock | There is no token to constrain to a sender. |
 | C10.3.6 | 2 | Conforms | On revision 2026-07-28 the mock checks the headers a request mirrors its method, revision and tool name into against the body, and refuses the request when they differ, before anything is answered. The check is made because the request's own metadata says it is of that revision, not because a header claims it. |
 
@@ -137,6 +137,5 @@ fails until the sum says so too.
   authentication, authorization, tokens or consent, the mock does not have
   them and says so above; it is made to stand in for a server that does, on
   this machine, while an agent is tested against it.
-- **The gaps are named, not hidden.** A sandbox of the mock's own (C10.1.3),
-  signed answers (C10.4.6) and a client that does not fall back to the earlier
-  handshake (C10.3.4) are not done.
+- **The gaps are named, not hidden.** A sandbox of the mock's own (C10.1.3)
+  and signed answers (C10.4.6) are not done.

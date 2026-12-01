@@ -120,6 +120,10 @@ pub(crate) struct AskArgs {
     #[arg(long, default_value_t = 30, value_parser = clap::value_parser!(u64).range(1..))]
     pub timeout: u64,
 
+    /// Refuse a server that does not speak the per-request protocol, instead of beginning the earlier handshake with it
+    #[arg(long)]
+    pub no_fallback: bool,
+
     /// Output format. `json` prints one document and nothing else on stdout
     #[arg(long, value_enum, default_value = "text")]
     pub format: Format,
@@ -413,6 +417,7 @@ fn resolve_asks(args: &AskArgs, pinned: Option<&Contract>) -> Result<Asks, McpCo
     };
     let mut options = ClientOptions::new(endpoint, client)?;
     options.timeout = Duration::from_secs(args.timeout);
+    options.no_fallback = args.no_fallback;
     let mut plain = BTreeMap::new();
     // The contract's plain headers go first, so a header given again replaces it.
     for (name, value) in pinned.map(|pinned| pinned.server.headers.clone()).unwrap_or_default() {
@@ -692,6 +697,7 @@ mod tests {
             client_name: None,
             client_version: None,
             timeout: 30,
+            no_fallback: false,
             format: Format::Text,
         }
     }
