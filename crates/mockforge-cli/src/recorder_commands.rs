@@ -16,6 +16,7 @@ pub enum RecorderCommands {
     /// Examples:
     ///   mockforge recorder convert --recording-id abc123 --output fixtures/user-api.yaml
     ///   mockforge recorder convert --input recordings.db --output fixtures/ --format yaml
+    #[command(verbatim_doc_comment)]
     Convert {
         /// Recording ID to convert (single conversion)
         #[arg(long)]
@@ -70,6 +71,7 @@ pub enum RecorderCommands {
     ///   mockforge recorder scan --input recordings.db
     ///   mockforge recorder scan --input recordings.db --output scrub.json
     ///   mockforge recorder scan --input recordings.db --format json
+    #[command(verbatim_doc_comment)]
     Scan {
         /// Recording database to scan, read only
         #[arg(short, long)]
@@ -781,7 +783,6 @@ mod tests {
                 place: mockforge_recorder::Place::Parameter,
                 exchanges: 3,
                 at: vec!["POST /login (3)".to_string()],
-                in_array: false,
             }],
         };
         let said = report(

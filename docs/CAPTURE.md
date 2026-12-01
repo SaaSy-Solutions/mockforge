@@ -280,9 +280,9 @@ prints a value as it is.
 
 With `--output FILE` the rules that remove everything found are written as
 `MOCKFORGE_CAPTURE_SCRUB` takes them: the rule of each shape found; a `field`
-rule by the member's path; a `regex` rule on the body's text for a member
-inside an array, where a rule by path does not reach; a `regex` rule for a
-parameter, by its name before an `=`; and a `header` rule. A test holds the
+rule by the member's path, inside an array as anywhere else; a `regex` rule
+for a parameter, by its name before an `=`; and a `header` rule. A test holds
+the
 scan to it: scrubbed with the rules it wrote, the recording it scanned holds
 none of the values it found. `--format json` gives the report and the rules as
 one document of the kind `mockforge-recording-scan`. `--strict` exits with

@@ -128,10 +128,6 @@ pub struct ByName {
     /// Up to three of those exchanges, as `METHOD /path`, the ones with the
     /// most of them first, each with how many.
     pub at: Vec<String>,
-    /// Whether one was found inside an array, where a rule by path does not
-    /// reach: the rule is then one on the body's text, by the field's name.
-    #[serde(default)]
-    pub in_array: bool,
 }
 
 /// What a recording holds.
@@ -394,22 +390,22 @@ fn holds_something(value: &Value) -> bool {
 }
 
 /// The members of a JSON body whose names say what they hold, by their
-/// paths, and whether one was inside an array.
-fn walk(value: &Value, path: &mut Vec<String>, in_array: bool, found: &mut BTreeMap<String, bool>) {
+/// paths. A path crosses an array as a `field` rule's does.
+fn walk(value: &Value, path: &mut Vec<String>, found: &mut BTreeSet<String>) {
     match value {
         Value::Object(map) => {
             for (key, inner) in map {
                 path.push(key.clone());
                 if is_sensitive(key) && holds_something(inner) {
-                    *found.entry(path.join(".")).or_insert(false) |= in_array;
+                    found.insert(path.join("."));
                 }
-                walk(inner, path, in_array, found);
+                walk(inner, path, found);
                 path.pop();
             }
         }
         Value::Array(items) => {
             for item in items {
-                walk(item, path, true, found);
+                walk(item, path, found);
             }
         }
         _ => {}
@@ -470,7 +466,7 @@ impl Scan {
     pub fn of(exchanges: &[RecordedExchange]) -> Scan {
         let shapes = Shapes::new();
         let mut by_shape: BTreeMap<Class, (usize, usize, Option<String>)> = BTreeMap::new();
-        let mut by_name: BTreeMap<(String, Place), (usize, BTreeMap<String, usize>, bool)> =
+        let mut by_name: BTreeMap<(String, Place), (usize, BTreeMap<String, usize>)> =
             BTreeMap::new();
         for exchange in exchanges {
             let request = &exchange.request;
@@ -478,13 +474,13 @@ impl Scan {
             let at = format!("{} {at}", request.method);
 
             let mut found: BTreeMap<Class, BTreeSet<String>> = BTreeMap::new();
-            let mut members: BTreeMap<String, bool> = BTreeMap::new();
+            let mut members: BTreeSet<String> = BTreeSet::new();
             let mut names: BTreeSet<String> = BTreeSet::new();
             for (what, text) in texts(exchange) {
                 find_shapes(&shapes, &text, &mut found);
                 if what == "body" {
                     if let Ok(json) = serde_json::from_str::<Value>(&text) {
-                        walk(&json, &mut Vec::new(), false, &mut members);
+                        walk(&json, &mut Vec::new(), &mut members);
                     } else if text.contains('=') {
                         parameters(&text, &mut names);
                     }
@@ -493,7 +489,7 @@ impl Scan {
                 } else if let Ok(headers) = serde_json::from_str::<Value>(&text) {
                     if let Some(map) = headers.as_object() {
                         for name in map.keys().filter(|name| is_sensitive(name)) {
-                            members.entry(format!("@{name}")).or_insert(false);
+                            members.insert(format!("@{name}"));
                         }
                     }
                 }
@@ -508,22 +504,18 @@ impl Scan {
                     }
                 }
             }
-            let mut named: Vec<(String, Place, bool)> = members
-                .into_iter()
-                .map(|(field, in_array)| {
-                    if let Some(header) = field.strip_prefix('@') {
-                        (header.to_string(), Place::Header, false)
-                    } else {
-                        (field, Place::Body, in_array)
-                    }
-                })
-                .collect();
-            named.extend(names.into_iter().map(|name| (name, Place::Parameter, false)));
-            for (field, place, in_array) in named {
-                let (exchanges, counts, arrays) = by_name.entry((field, place)).or_default();
+            let named = members.into_iter().map(|field| {
+                if let Some(header) = field.strip_prefix('@') {
+                    (header.to_string(), Place::Header)
+                } else {
+                    (field, Place::Body)
+                }
+            });
+            let parameters = names.into_iter().map(|name| (name, Place::Parameter));
+            for (field, place) in named.chain(parameters) {
+                let (exchanges, counts) = by_name.entry((field, place)).or_default();
                 *exchanges += 1;
                 *counts.entry(at.clone()).or_default() += 1;
-                *arrays |= in_array;
             }
         }
         let mut by_shape: Vec<ByShape> = by_shape
@@ -540,12 +532,11 @@ impl Scan {
         });
         let mut by_name: Vec<ByName> = by_name
             .into_iter()
-            .map(|((field, place), (exchanges, counts, in_array))| ByName {
+            .map(|((field, place), (exchanges, counts))| ByName {
                 field,
                 place,
                 exchanges,
                 at: busiest(&counts),
-                in_array,
             })
             .collect();
         by_name.sort_by(|one, other| {
@@ -613,24 +604,12 @@ impl Scan {
                 replacement: "${1}[redacted]".to_string(),
                 target: ScrubTarget::All,
             },
-            // A rule by path reaches a member of an object and no further;
-            // inside an array the body's text is what a rule can read.
-            Place::Body if !named.in_array => ScrubRule::Field {
+            // A path crosses an array as the rule's does, by naming each item.
+            Place::Body => ScrubRule::Field {
                 field: named.field.clone(),
                 replacement: redacted(),
                 target: ScrubTarget::All,
             },
-            Place::Body => {
-                let name = named.field.rsplit('.').next().unwrap_or(&named.field);
-                ScrubRule::Regex {
-                    pattern: format!(
-                        "(\"{}\"\\s*:\\s*)(?:\"(?:[^\"\\\\]|\\\\.)*\"|-?\\d+(?:\\.\\d+)?|true|false|null)",
-                        regex::escape(name)
-                    ),
-                    replacement: "${1}\"[redacted]\"".to_string(),
-                    target: ScrubTarget::Body,
-                }
-            }
         };
         self.by_shape
             .iter()
@@ -777,25 +756,23 @@ mod tests {
     #[test]
     fn fields_are_found_by_their_names_whatever_holds_them() {
         let scan = Scan::of(&clinic());
-        let named: Vec<(&str, &str, usize, bool)> = scan
+        let named: Vec<(&str, &str, usize)> = scan
             .by_name
             .iter()
-            .map(|found| {
-                (found.place.label(), found.field.as_str(), found.exchanges, found.in_array)
-            })
+            .map(|found| (found.place.label(), found.field.as_str(), found.exchanges))
             .collect();
         assert_eq!(
             named,
             vec![
-                ("parameter", "password", 2, false),
-                ("body", "insurance.iban", 1, false),
-                ("body", "insurance.policy_number", 1, false),
-                ("body", "patient.date_of_birth", 1, false),
-                ("body", "patient.mrn", 1, false),
-                ("body", "patient.ssn", 1, false),
-                ("body", "visits.diagnosis", 1, true),
-                ("parameter", "client_secret", 1, false),
-                ("header", "Authorization", 1, false),
+                ("parameter", "password", 2),
+                ("body", "insurance.iban", 1),
+                ("body", "insurance.policy_number", 1),
+                ("body", "patient.date_of_birth", 1),
+                ("body", "patient.mrn", 1),
+                ("body", "patient.ssn", 1),
+                ("body", "visits.diagnosis", 1),
+                ("parameter", "client_secret", 1),
+                ("header", "Authorization", 1),
             ]
         );
         assert_eq!(scan.by_name[0].at, vec!["GET /search (1)", "POST /login (1)"]);
@@ -926,17 +903,14 @@ mod tests {
                 "field",
                 "field",
                 "field",
-                "regex",
+                "field",
                 "regex",
                 "header",
             ]
         );
-        // A field inside an array is removed by its name on the body's text,
+        // A field inside an array is removed by its path, as any field is,
         // and a parameter by its name before an `=`.
-        assert!(written["rules"][13]["pattern"]
-            .as_str()
-            .unwrap()
-            .starts_with("(\"diagnosis\"\\s*:\\s*)"));
+        assert_eq!(written["rules"][13]["field"], json!("visits.diagnosis"));
         assert_eq!(written["rules"][14]["pattern"], json!("(client_secret=)[^&#]*"));
         assert_eq!(written["rules"][14]["replacement"], json!("${1}[redacted]"));
         assert_eq!(written["rules"][15]["name"], json!("Authorization"));
