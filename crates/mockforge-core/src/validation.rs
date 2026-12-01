@@ -69,8 +69,7 @@ impl Validator {
 
     /// Create a Protobuf validator from descriptor bytes
     pub fn from_protobuf(descriptor: &[u8]) -> Result<Self> {
-        let mut pool = DescriptorPool::new();
-        pool.decode_file_descriptor_set(descriptor)
+        let pool = decode_descriptor_set(descriptor)
             .map_err(|e| Error::validation(format!("Invalid protobuf descriptor: {}", e)))?;
         Ok(Self::Protobuf(pool))
     }
@@ -629,12 +628,48 @@ pub fn validate_openapi_operation(
     }
 }
 
+/// Decode a file descriptor set, reading a panic in the library as an error
+/// about the set.
+///
+/// `prost-reflect` 0.16.5, its newest release, reports some malformed sets by
+/// taking a file out of the list of files with an index the set itself
+/// names, and panics when the index is past the list (#1820). A panic would
+/// end the process that was handed the bytes; the bytes are what is wrong, so
+/// they are refused as any other set that cannot be read is.
+pub fn decode_descriptor_set(bytes: &[u8]) -> std::result::Result<DescriptorPool, String> {
+    let decode = || {
+        let mut pool = DescriptorPool::new();
+        pool.decode_file_descriptor_set(bytes).map(|()| pool)
+    };
+    // The message a panic prints is said by the error instead.
+    let hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(|_| {}));
+    let answered = std::panic::catch_unwind(std::panic::AssertUnwindSafe(decode));
+    std::panic::set_hook(hook);
+    match answered {
+        Ok(Ok(pool)) => Ok(pool),
+        Ok(Err(error)) => Err(error.to_string()),
+        Err(payload) => {
+            let message = payload
+                .downcast_ref::<&str>()
+                .copied()
+                .or_else(|| payload.downcast_ref::<String>().map(String::as_str));
+            Err(match message {
+                Some(message) => format!("the library that reads it panicked: {message}"),
+                None => "the library that reads it panicked".to_string(),
+            })
+        }
+    }
+}
+
 /// Validate Protobuf message against schema
 pub fn validate_protobuf(data: &[u8], descriptor_data: &[u8]) -> ValidationResult {
-    let mut pool = DescriptorPool::new();
-    if let Err(e) = pool.decode_file_descriptor_set(descriptor_data) {
-        return ValidationResult::failure(vec![format!("Invalid protobuf descriptor set: {}", e)]);
-    }
+    let pool = match decode_descriptor_set(descriptor_data) {
+        Ok(pool) => pool,
+        Err(e) => {
+            return ValidationResult::failure(vec![format!("Invalid protobuf descriptor set: {e}")])
+        }
+    };
 
     let Some(message_descriptor) = pool.all_messages().next() else {
         return ValidationResult::failure(vec![
@@ -666,10 +701,12 @@ pub fn validate_protobuf_with_type(
     descriptor_data: &[u8],
     message_type_name: &str,
 ) -> ValidationResult {
-    let mut pool = DescriptorPool::new();
-    if let Err(e) = pool.decode_file_descriptor_set(descriptor_data) {
-        return ValidationResult::failure(vec![format!("Invalid protobuf descriptor set: {}", e)]);
-    }
+    let pool = match decode_descriptor_set(descriptor_data) {
+        Ok(pool) => pool,
+        Err(e) => {
+            return ValidationResult::failure(vec![format!("Invalid protobuf descriptor set: {e}")])
+        }
+    };
 
     let descriptor = pool.get_message_by_name(message_type_name).or_else(|| {
         pool.all_messages().find(|msg| {
@@ -1600,5 +1637,24 @@ mod tests {
 
         // Just numbers
         assert!(validate_command_arg("12345").is_ok());
+    }
+
+    #[test]
+    fn a_descriptor_set_the_library_panics_on_is_refused() {
+        // Found by fuzz_protobuf on 2026-12-01 (#1820): prost-reflect reports
+        // this set by taking the second file of a set of one.
+        const SET: [u8; 16] = [
+            0x0a, 0x02, 0x3a, 0x00, 0x0a, 0x0a, 0x88, 0x61, 0x88, 0xda, 0xbb, 0x01, 0x62, 0x00,
+            0x3a, 0x00,
+        ];
+        // The pool does not print, so the error is read without `unwrap_err`.
+        let refused = match decode_descriptor_set(&SET) {
+            Ok(_) => panic!("the set was decoded"),
+            Err(refused) => refused,
+        };
+        assert!(refused.contains("panicked"), "{refused}");
+        let result = validate_protobuf(&[], &SET);
+        assert!(!result.valid);
+        assert!(result.errors[0].contains("panicked"), "{result:?}");
     }
 }
