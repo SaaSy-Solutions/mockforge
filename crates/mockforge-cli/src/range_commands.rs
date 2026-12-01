@@ -1436,7 +1436,7 @@ mod tests {
         for id in range::shipped_ids() {
             assert!(text.contains(&format!("\n{id}\n")), "{id}");
         }
-        assert!(text.contains("\n4 pack(s). To run one:\n  mockforge range write shop\n"));
+        assert!(text.contains("\n5 pack(s). To run one:\n  mockforge range write shop\n"));
         assert!(text.contains("\n  mockforge serve --spec shop.json --http-port 8080\n"));
         // Each entry is named with what proves it, takes it or asks for it,
         // and with the class the pack gives it after how much it matters.

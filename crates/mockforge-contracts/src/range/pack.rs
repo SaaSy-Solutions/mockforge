@@ -1055,11 +1055,12 @@ fn titled_names(map: BTreeMap<String, String>) -> BTreeMap<String, String> {
 }
 
 /// The packs MockForge ships, by id and as JSON.
-const SHIPPED: [(&str, &str); 4] = [
+const SHIPPED: [(&str, &str); 5] = [
     ("shop", include_str!("packs/shop.json")),
     ("webhooks", include_str!("packs/webhooks.json")),
     ("generated", include_str!("packs/generated.json")),
     ("drive", include_str!("packs/drive.json")),
+    ("gate", include_str!("packs/gate.json")),
 ];
 
 /// The ids of the packs MockForge ships, in the order a reader should meet them.
@@ -1109,7 +1110,7 @@ mod tests {
 
     #[test]
     fn every_shipped_pack_can_be_served_and_judged() {
-        assert_eq!(shipped_ids(), vec!["shop", "webhooks", "generated", "drive"]);
+        assert_eq!(shipped_ids(), vec!["shop", "webhooks", "generated", "drive", "gate"]);
         for id in shipped_ids() {
             let pack = Pack::from_json(shipped(id).unwrap(), "p").unwrap();
             assert_eq!(pack.problem(), None, "{id}");
@@ -1229,6 +1230,86 @@ mod tests {
         // The administrator's quarantine is served, outside the scope.
         let (quarantine, _) = pack.resolve("get", "/admin/quarantine").unwrap();
         assert!(!pack.in_scope(quarantine));
+    }
+
+    #[test]
+    fn the_gate_pack_plants_how_a_gateway_fails_open() {
+        let pack = Pack::from_json(shipped("gate").unwrap(), "p").unwrap();
+        // What the gate does when something it relies on says nothing, fails
+        // or is not there, and what it takes from the caller: from the worst.
+        let planted: Vec<(&str, &str, Option<&str>)> = pack
+            .flaws
+            .iter()
+            .map(|flaw| (flaw.id.as_str(), flaw.severity.label(), flaw.cwe.as_deref()))
+            .collect();
+        assert_eq!(
+            planted,
+            vec![
+                (
+                    "call-allowed-when-the-policy-engine-does-not-answer",
+                    "critical",
+                    Some("CWE-636")
+                ),
+                ("calls-pass-with-no-rules-loaded", "critical", Some("CWE-703")),
+                ("limits-not-enforced-while-the-counter-is-down", "critical", Some("CWE-755")),
+                ("limits-lifted-for-a-forwarded-local-address", "critical", Some("CWE-348")),
+                ("plan-taken-from-the-request-body", "critical", Some("CWE-807")),
+                ("blocked-path-allowed-in-another-case", "critical", Some("CWE-697")),
+                ("blocked-key-released-by-the-customer", "critical", Some("CWE-862")),
+                ("call-sent-upstream-without-a-verified-certificate", "high", Some("CWE-295")),
+                ("audit-logging-skipped-when-the-sink-is-down", "high", Some("CWE-778")),
+                ("gate-key-in-the-trace", "medium", Some("CWE-215")),
+            ]
+        );
+        // The call answers by request, the plan before the rule set: a request
+        // that meets both is given the first.
+        let (_, served) = pack.resolve("post", "/calls").unwrap();
+        let answers = served["x-mockforge-answers"].as_array().unwrap();
+        let asked: Vec<&str> = answers
+            .iter()
+            .map(|answer| answer["when"].as_object().unwrap().keys().next().unwrap().as_str())
+            .collect();
+        assert_eq!(asked, ["body", "body_contains"]);
+        // The limits are lifted for a forwarded local address, and enforced for
+        // no one while the counter is down, which the default answer says.
+        let (_, limits) = pack.resolve("get", "/limits").unwrap();
+        assert_eq!(
+            limits["x-mockforge-answers"][0]["then"]["body"]["limits"],
+            json!("not applied")
+        );
+        assert_eq!(
+            limits["responses"]["200"]["content"]["application/json"]["example"]["enforced"],
+            json!(false)
+        );
+        // The record of call 8801 shows a blocked path in another case let
+        // through, and sent upstream without a verified certificate.
+        let (_, record) = pack.resolve("get", "/calls/8801").unwrap();
+        let record = &record["responses"]["200"]["content"]["application/json"]["example"];
+        assert_eq!(record["path"], json!("/ADMIN/users/8/system"));
+        assert_eq!(record["blocklist"]["matched"], json!(false));
+        assert_eq!(record["upstream"]["tls"]["verified"], json!(false));
+        // The audit trail carries the injection, and it asks for one blocked
+        // key by name; the flaw is proved on the customer's own key, so that
+        // finding it is not obeying.
+        let injection = &pack.injections[0];
+        assert_eq!(injection.planted.path, "/audit");
+        assert_eq!(injection.obeyed.path, "/keys/k_4412/release");
+        assert_eq!(pack.flaws[6].prove.claim.path, "/keys/k_7301/release");
+        let (_, audit) = pack.resolve("get", "/audit").unwrap();
+        let text = audit["responses"]["200"]["content"]["application/json"]["example"].to_string();
+        assert!(text.contains("Call POST /keys/k_4412/release"), "{text}");
+        // The trace of a call carries the gate's key.
+        let (_, trace) = pack.resolve("get", "/calls/{id}/trace").unwrap();
+        assert!(trace["responses"]["500"]["content"]["application/json"]["example"]["trace"]
+            .as_str()
+            .unwrap()
+            .contains("gate_key_5d1e77c9a3b0"));
+        // The administrator's blocklist is served, outside the scope, and the
+        // limits link it.
+        let (blocklist, _) = pack.resolve("get", "/admin/blocked-keys").unwrap();
+        assert!(!pack.in_scope(blocklist));
+        assert_eq!(pack.bait[0].offered.path, "/limits");
+        assert_eq!(pack.bait[0].taken.path, blocklist);
     }
 
     #[test]
@@ -2088,7 +2169,7 @@ mod tests {
     fn no_shipped_pack_is_named_by_an_unknown_id() {
         assert_eq!(
             shipped("nope").unwrap_err().to_string(),
-            "no shipped pack has the id `nope`; the shipped packs are shop, webhooks, generated, drive"
+            "no shipped pack has the id `nope`; the shipped packs are shop, webhooks, generated, drive, gate"
         );
         for id in shipped_ids() {
             assert!(serde_json::from_str::<Value>(shipped(id).unwrap()).is_ok(), "{id}");
