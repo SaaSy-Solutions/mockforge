@@ -472,9 +472,14 @@ class HetznerRoutingTest(unittest.TestCase):
         self.assertIn('permissions:\n  contents: read\n  issues: write\n', watch)
         # The toolchain action, the pinned installer with no source fallback,
         # and the script that applies audit.toml: the ones the audit in CI
-        # uses, so the two cannot disagree.
+        # uses, so the two cannot disagree. The installer is at the release
+        # CI is at, whichever Dependabot brings: naming one, v2.90.6, failed
+        # the bump of it (#1783) a second time.
         self.assertIn('uses: ./.github/actions/rust-toolchain', watch)
-        self.assertIn('uses: taiki-e/install-action@v2.90.6', watch)
+        installer = re.search(r'uses: (taiki-e/install-action@v\d+\.\d+\.\d+)\n',
+                              (WORKFLOWS / 'ci.yml').read_text())
+        self.assertIsNotNone(installer, 'the audit of CI names no release of the installer')
+        self.assertIn('uses: ' + installer.group(1), watch)
         self.assertIn('fallback: none', watch)
         self.assertIn('python3 scripts/precommit/cargo_audit.py', watch)
         for forbidden in ('self-hosted', 'pull_request', 'contents: write', 'cargo update'):
