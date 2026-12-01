@@ -1571,7 +1571,7 @@ mod tests {
         }
     }
 
-    fn k6_filter_config(dir: &std::path::Path, filter: &str) -> ConformanceConfig {
+    fn k6_filter_config(dir: &Path, filter: &str) -> ConformanceConfig {
         let yaml = dir.join("checks.yaml");
         std::fs::write(
             &yaml,
