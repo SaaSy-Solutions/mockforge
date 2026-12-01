@@ -33,7 +33,9 @@ TRUSTED = ("${{ github.event_name != 'pull_request' || "
 # requests the job waited from 10 to 42 minutes and then ran from 21 to 36;
 # hosted, its first run started within seconds and took 33.
 # Its workflow has no scope job to say the runner for it, so the job says it
-# itself.
+# itself. The source install smoke left the pool an hour later, on the same
+# terms: its last two green runs there took 72 minutes each, two cold release
+# builds at two cargo jobs, after the wait.
 POOLED_ROUTE = ("${{ (github.event_name == 'pull_request' && "
                 "github.event.pull_request.head.repo.full_name == github.repository && "
                 "contains(github.event.pull_request.labels.*.name, 'ci:pool')) && "
@@ -246,6 +248,7 @@ class HetznerRoutingTest(unittest.TestCase):
         # hosted with it or without it, and a push never reads one.
         repository = 'SaaSy-Solutions/mockforge'
         self.assertEqual(route(jobs('integration-tests.yml')['integration-tests']), POOLED_ROUTE)
+        self.assertEqual(route(jobs('source-install-smoke.yml')['smoke']), POOLED_ROUTE)
         cases = [('pull_request', repository, [POOL_LABEL], LABELS),
                  ('pull_request', repository, [], 'ubuntu-latest'),
                  ('pull_request', 'someone/mockforge', [POOL_LABEL], 'ubuntu-latest'),
@@ -293,6 +296,22 @@ class HetznerRoutingTest(unittest.TestCase):
         self.assertLess(list(named).index('Use runner-persistent cargo target'), build)
         self.assertLess(list(named).index("Keep the build in the job's own directory"), build)
         self.assertRegex(block, r'(?m)^    timeout-minutes: [1-9][0-9]*$')
+
+    def test_the_install_smoke_builds_once_and_lets_the_install_reuse_it(self):
+        steps = jobs('source-install-smoke.yml')['smoke']
+        width = steps.split("- name: Build at the runner's width", 1)[1].split('- name:', 1)[0]
+        self.assertIn('"$RUNNER_ENVIRONMENT" = "github-hosted"', width)
+        self.assertIn('echo "CARGO_BUILD_JOBS=4" >> "$GITHUB_ENV"', width)
+        self.assertIn('echo "SMOKE_INSTALL_TARGET_DIR=${CARGO_TARGET_DIR:-target}" >> "$GITHUB_ENV"', width)
+        # The pool's cap stays, and the install's directory is named before
+        # the build on both routes.
+        self.assertIn('CARGO_BUILD_JOBS: "2"', steps)
+        self.assertLess(steps.index("Build at the runner's width"),
+                        steps.index('Verify default-feature source build and fresh install'))
+        # What a hosted runner lacks, only the hosted job installs or removes.
+        for step in re.split(r'(?=^\s+- (?:name|uses):)', steps, flags=re.M):
+            if re.search(r'^\s*(?:run: )?sudo', step, flags=re.M):
+                self.assertIn("if: runner.environment == 'github-hosted'", step)
 
     def test_no_pull_request_target_or_other_new_event(self):
         expected = {
@@ -362,12 +381,12 @@ class HetznerRoutingTest(unittest.TestCase):
     def test_pull_request_light_jobs_use_trusted_route(self):
         # Fork PRs must never reach the shared Hetzner host (#1191). The spell
         # check and the changelog validation left this list for HOSTED, and
-        # the migration guard did on 2026-11-30: Python alone.
+        # the migration guard did on 2026-11-30: Python alone. The source
+        # install smoke left it on 2026-12-01, with the integration tests.
         for filename, job_id in [('k8s-tests.yml', 'validate-manifests'),
                                  ('k8s-tests.yml', 'lint-helm-charts'),
                                  ('k8s-tests.yml', 'cost-estimation'),
-                                 ('benchmarks.yml', 'benchmark'),
-                                 ('source-install-smoke.yml', 'smoke')]:
+                                 ('benchmarks.yml', 'benchmark')]:
             with self.subTest(workflow=filename, job=job_id):
                 self.assertEqual(route(jobs(filename)[job_id]), ROUTE)
 
@@ -464,6 +483,7 @@ class HetznerRoutingTest(unittest.TestCase):
         allowed = {HETZNER, ROUTE, FROM_SCOPE}
         exceptions = {('runner-health.yml', 'check'): 'ubuntu-latest',
                       ('integration-tests.yml', 'integration-tests'): POOLED_ROUTE,
+                      ('source-install-smoke.yml', 'smoke'): POOLED_ROUTE,
                       ('setup-action-smoke.yml', 'smoke'): 'ubuntu-latest',
                       ('advisory-watch.yml', 'audit'): 'ubuntu-latest',
                       ('docs-check.yml', 'docs'): 'ubuntu-latest',
