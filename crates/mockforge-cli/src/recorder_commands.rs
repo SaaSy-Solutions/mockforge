@@ -7,7 +7,6 @@ use mockforge_recorder::{
 };
 use serde_json::json;
 use std::path::PathBuf;
-use tracing::info;
 
 #[derive(Subcommand)]
 pub enum RecorderCommands {
@@ -393,7 +392,7 @@ async fn handle_convert(
                     converted += 1;
 
                     if converted % 10 == 0 {
-                        info!("Converted {} recordings...", converted);
+                        println!("   Converted {} recordings...", converted);
                     }
                 }
                 Err(e) => {

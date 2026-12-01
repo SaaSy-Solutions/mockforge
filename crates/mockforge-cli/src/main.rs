@@ -3126,18 +3126,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         webhooks_commands::handle_webhooks_command(args)?;
         return Ok(());
     }
-    // A recorder scan prints a report, and needs no service: with no logging
-    // started, its JSON is the whole of the standard output.
+    // A recorder scan prints a report, and a conversion prints a summary, and
+    // neither needs a service: with no logging started, the standard output
+    // holds only what the command prints.
     #[cfg(feature = "recorder")]
-    if matches!(
-        cli.command,
-        Commands::Recorder {
-            recorder_command: recorder_commands::RecorderCommands::Scan { .. }
-        }
-    ) {
-        let Commands::Recorder { recorder_command } = cli.command else {
-            unreachable!("matched as a scan above")
-        };
+    if let Commands::Recorder { recorder_command } = cli.command {
         recorder_commands::handle_recorder_command(recorder_command).await?;
         return Ok(());
     }
@@ -3609,9 +3602,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
             plugin_commands::handle_plugin_command(plugin_command).await?;
         }
         #[cfg(feature = "recorder")]
-        Commands::Recorder { recorder_command } => {
-            recorder_commands::handle_recorder_command(recorder_command).await?;
-        }
+        Commands::Recorder { .. } => unreachable!("recorder handled before service initialization"),
         Commands::Flow { flow_command } => {
             flow_commands::handle_flow_command(flow_command).await?;
         }
