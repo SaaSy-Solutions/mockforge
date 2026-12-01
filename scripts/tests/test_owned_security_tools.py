@@ -7,6 +7,7 @@ import json
 import os
 import platform
 from pathlib import Path
+import re
 import signal
 import subprocess
 import sys
@@ -149,7 +150,9 @@ class SecurityToolOwnershipTest(unittest.TestCase):
         self.assertLess(changes.index('Verify owned security tool setup and cleanup'), changes.index('Determine whether non-docs'))
         self.assertIn('python3 scripts/tests/test_owned_security_tools.py', changes)
         self.assertIn("if: runner.environment == 'github-hosted'", step('Install pinned security audit tools'))
-        self.assertIn('uses: taiki-e/install-action@v2.90.6', step('Install pinned security audit tools'))
+        # A release of the action, and a full one, whichever Dependabot has
+        # brought: the test named v2.90.6, and failed every bump of it.
+        self.assertRegex(step('Install pinned security audit tools'), r'uses: taiki-e/install-action@v\d+\.\d+\.\d+\n')
         self.assertIn("if: runner.environment == 'self-hosted'", step('Prepare job-owned security audit tools on Hetzner'))
 
     @SKIP_OFF_LINUX_X64
