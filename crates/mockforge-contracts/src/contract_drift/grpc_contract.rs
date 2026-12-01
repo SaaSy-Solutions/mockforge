@@ -15,6 +15,40 @@ use prost_reflect::{DescriptorPool, MessageDescriptor, MethodDescriptor, Service
 use std::collections::HashMap;
 use std::sync::Arc;
 
+/// Decode a file descriptor set, reading a panic in the library as an error
+/// about the set.
+///
+/// `prost-reflect` 0.16.5, its newest release, reports some malformed sets by
+/// taking a file out of the list of files with an index the set itself
+/// names, and panics when the index is past the list (#1820). A panic would
+/// end the process that was handed the bytes; the bytes are what is wrong, so
+/// they are refused as any other set that cannot be read is.
+fn decode_descriptor_set(bytes: &[u8]) -> Result<DescriptorPool, String> {
+    let decode = || {
+        let mut pool = DescriptorPool::new();
+        pool.decode_file_descriptor_set(bytes).map(|()| pool)
+    };
+    // The message a panic prints is said by the error instead.
+    let hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(|_| {}));
+    let answered = std::panic::catch_unwind(std::panic::AssertUnwindSafe(decode));
+    std::panic::set_hook(hook);
+    match answered {
+        Ok(Ok(pool)) => Ok(pool),
+        Ok(Err(error)) => Err(error.to_string()),
+        Err(payload) => {
+            let message = payload
+                .downcast_ref::<&str>()
+                .copied()
+                .or_else(|| payload.downcast_ref::<String>().map(String::as_str));
+            Err(match message {
+                Some(message) => format!("the library that reads it panicked: {message}"),
+                None => "the library that reads it panicked".to_string(),
+            })
+        }
+    }
+}
+
 /// gRPC contract implementation
 ///
 /// Wraps a protobuf descriptor pool and provides contract drift detection
@@ -151,8 +185,7 @@ impl GrpcContract {
         version: String,
         descriptor_bytes: &[u8],
     ) -> Result<Self, ContractError> {
-        let mut descriptor_pool = DescriptorPool::new();
-        descriptor_pool.decode_file_descriptor_set(descriptor_bytes).map_err(|e| {
+        let descriptor_pool = decode_descriptor_set(descriptor_bytes).map_err(|e| {
             ContractError::InvalidFormat(format!("Failed to decode descriptor set: {}", e))
         })?;
 
@@ -979,5 +1012,22 @@ mod tests {
         // This test would require a sample descriptor set
         // For now, we'll just test that the structure compiles
         // In a full implementation, we'd create a test proto file and compile it
+    }
+
+    #[test]
+    fn a_descriptor_set_the_library_panics_on_is_refused() {
+        use super::{decode_descriptor_set, GrpcContract};
+
+        // Found by fuzz_protobuf on 2026-12-01 (#1820): prost-reflect reports
+        // this set by taking the second file of a set of one.
+        const SET: [u8; 16] = [
+            0x0a, 0x02, 0x3a, 0x00, 0x0a, 0x0a, 0x88, 0x61, 0x88, 0xda, 0xbb, 0x01, 0x62, 0x00,
+            0x3a, 0x00,
+        ];
+        let refused =
+            GrpcContract::from_descriptor_set("orders".to_string(), "1".to_string(), &SET)
+                .map(|_| ())
+                .unwrap_err();
+        assert!(refused.to_string().contains("panicked"), "{refused}");
     }
 }
