@@ -1,5 +1,5 @@
-//! `mockforge recorder scan` on a recording database: what it says, what it
-//! writes, and what it never prints.
+//! `mockforge recorder scan` and `recorder convert` on a recording database: what
+//! they say, what they write, and what they never print.
 
 use std::process::Command;
 
@@ -255,4 +255,41 @@ async fn the_text_report_names_the_classes_and_the_strict_flag_fails_on_a_findin
     ]);
     assert_eq!((code, stdout.as_str()), (Some(1), ""), "{stderr}");
     assert!(stderr.contains("Invalid format: yaml. Must be one of: text, json"), "{stderr}");
+}
+
+/// The binary run with `recorder convert` and `args`, and what came of it.
+fn convert(args: &[&std::ffi::OsStr]) -> (Option<i32>, String, String) {
+    let output = Command::new(env!("CARGO_BIN_EXE_mockforge"))
+        .args(["recorder", "convert"])
+        .args(args)
+        .output()
+        .expect("the binary runs");
+    (
+        output.status.code(),
+        String::from_utf8_lossy(&output.stdout).into_owned(),
+        String::from_utf8_lossy(&output.stderr).into_owned(),
+    )
+}
+
+#[tokio::test]
+async fn a_conversion_starts_no_service_so_its_output_holds_only_its_own_lines() {
+    let directory = tempfile::tempdir().unwrap();
+    let db_path = directory.path().join("recordings.db");
+    clinic(&db_path).await;
+    let stubs = directory.path().join("stubs");
+    std::fs::create_dir(&stubs).unwrap();
+
+    let (code, stdout, stderr) = convert(&[
+        "--input".as_ref(),
+        db_path.as_os_str(),
+        "--output".as_ref(),
+        stubs.as_os_str(),
+    ]);
+
+    // Before, the logging line of a starting server came first.
+    assert_eq!(code, Some(0), "{stdout}\n{stderr}");
+    assert!(!stdout.contains("INFO"), "{stdout}");
+    assert!(!stderr.contains("INFO"), "{stderr}");
+    assert!(stdout.contains("Conversion complete!"), "{stdout}");
+    assert!(stdout.contains("Output: "), "{stdout}");
 }
