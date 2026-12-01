@@ -14,6 +14,7 @@
 pub mod client;
 pub mod diff;
 pub mod error;
+pub mod mirrored;
 pub mod model;
 pub mod report;
 pub mod signals;

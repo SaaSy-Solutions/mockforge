@@ -23,6 +23,7 @@ contracts/acme-mcp.json · pinned · 12 tools · protocol 2026-07-28 · Acme MCP
   read closely:
     /tools/3/description  instruction-like-text ("Ignore previous instructions")
     /tools/7/input_schema  external-ref (https://schemas.partner.example/args.json)
+    /tools/9/input_schema  invalid-header-annotation (its `x-mcp-header` annotation names a header with a character a header's name may not have, on `customer_id`)
 ```
 
 The contract is what was approved. An existing file is never replaced unless
@@ -38,6 +39,7 @@ be perfectly legitimate.
 | `hidden-unicode` | Characters that do not print or change the direction text displays. Tag characters are counted together, and the signal says what they spell. |
 | `instruction-like-text` | Wording that addresses the model rather than describes the tool, read in the text and in what its tag characters spell. |
 | `external-ref` | A schema that points at content fetched over the network. That content can change while the contract stays the same, so it cannot be pinned. |
+| `invalid-header-annotation` | A tool's definition marks a parameter with `x-mcp-header` as the protocol does not allow: a name that is not an HTTP token, one the schema gives a second property too, or one where the protocol does not reach. A client that keeps to the protocol drops the tool. The mock refuses nothing for it, since a call to such a tool should never have come; the reason is the mock's own, read where the mock reads it. |
 
 `pin` refuses, and writes nothing, when the server's text contains characters
 that do not print. Read the signals, then pass `--accept-hidden` to pin it
