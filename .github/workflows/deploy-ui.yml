@@ -19,8 +19,10 @@ concurrency:
 jobs:
   deploy:
     name: Build & Deploy to Cloudflare Pages
-    # Node + wrangler only; Hetzner pool (#1191).
-    runs-on: [self-hosted, linux, x64, rust]
+    # Node and wrangler only. It runs GitHub-hosted, free on this public
+    # repository: nothing here needs the pool's warm build directory, and the
+    # UI is built on a hosted runner by every pull request already.
+    runs-on: ubuntu-latest
     timeout-minutes: 20
 
     env:

@@ -295,8 +295,9 @@ it makes to `/mcp`, and the mock answers only a page on this machine, a page
 served from an address, or an origin the server's CORS policy allows
 (`http.cors.allowed_origins`); a page that reached the mock under a name that
 resolved to something else a moment before names the site it came from, and
-is refused. A mock bound to this machine (`--http-host 127.0.0.1`,
-`localhost` or `::1`) answers only a request whose `Host` is `localhost` or
+is refused. A mock bound to this machine (`MOCKFORGE_HTTP_HOST=127.0.0.1`,
+`localhost` or `::1`, or `http.host` in the configuration) answers only a
+request whose `Host` is `localhost` or
 one of the machine's own addresses besides. Anything else is a 403 with the
 reason. An MCP client says neither, and is answered. No answer of the mock
 may be cached: each carries `Cache-Control: no-store`. Where the mock and

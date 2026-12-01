@@ -282,7 +282,7 @@ class WorkflowWiringTests(unittest.TestCase):
 
     def test_contracts_run_in_required_security_audit_context(self):
         workflow = (ROOT / ".github/workflows/ci.yml").read_text()
-        security = workflow.split("\n  security-audit:\n", 1)[1].split("\n  coverage:\n", 1)[0]
+        security = workflow.split("\n  security-audit:\n", 1)[1].split("\n  msrv:\n", 1)[0]
         self.assertIn("run: python3 scripts/tests/test_plugin_publish_request.py", security)
         self.assertNotIn("continue-on-error", security)
 
