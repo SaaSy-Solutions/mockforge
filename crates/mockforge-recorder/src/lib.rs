@@ -18,6 +18,7 @@ pub mod protocols;
 pub mod query;
 pub mod recorder;
 pub mod replay;
+pub mod scan;
 pub mod scrubbing;
 pub mod stub_mapping;
 pub mod sync;
@@ -48,6 +49,7 @@ pub use openapi_export::{QueryFilters, RecordingsToOpenApi};
 pub use query::{QueryFilter, QueryResult};
 pub use recorder::Recorder;
 pub use replay::ReplayEngine;
+pub use scan::{ByName, ByShape, Class, Place, Scan};
 pub use scrubbing::{
     CaptureFilter, CaptureFilterConfig, ScrubConfig, ScrubRule, ScrubTarget, Scrubber,
 };

@@ -522,6 +522,28 @@ the path and the status and redacts everything else, so a mistake in the
 configuration never records raw data. The recorded body then says that
 `MOCKFORGE_CAPTURE_SCRUB` could not be read.
 
+To know what a recording holds before you write its rules, scan it:
+
+```bash
+mockforge recorder scan --input ./mockforge-recordings.db --output scrub.json
+```
+
+It reads the headers, the query string and the text body of every exchange,
+and the answer's, and finds sensitive data two ways: a value by its shape, an
+email address, a card number whose checksum holds, a US social security
+number, a phone number, an IBAN whose checksum holds, a public IP address, or
+a key of a known shape; and a field by its name, `password`, `date_of_birth`,
+`mrn`, `diagnosis`, `Authorization` and the others a rule by name is for. It
+counts each and shows one value masked, never a value as it is. With
+`--output` it writes the rules that remove everything it found, in the form
+`MOCKFORGE_CAPTURE_SCRUB` takes; `--format json` gives the report and the
+rules as one document; `--strict` exits with `1` when anything was found, for
+a check that a recording kept with the repository holds nothing. The filters
+of `recorder convert` apply, `--protocol`, `--method`, `--path` and
+`--limit`, and the database is opened read only. What is sensitive only by
+what it means, a person's name, an address, a diagnosis in free text, no rule
+can find: read a sample yourself.
+
 ### Stateful Behavior
 
 Simulate stateful APIs where responses change based on previous requests:

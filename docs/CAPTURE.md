@@ -7,6 +7,7 @@ MockForge's capture system includes powerful features for scrubbing sensitive da
 - [Overview](#overview)
 - [Environment Variables](#environment-variables)
 - [Scrubbing Rules](#scrubbing-rules)
+- [Scan a Recording for What It Holds](#scan-a-recording-for-what-it-holds)
 - [Capture Filtering](#capture-filtering)
 - [Deterministic Mode](#deterministic-mode)
 - [Examples](#examples)
@@ -226,6 +227,74 @@ export MOCKFORGE_CAPTURE_SCRUB='[
   {"type": "regex", "pattern": "password\":\\s*\"[^\"]+\"", "replacement": "password\": \"REDACTED\"", "target": "body"}
 ]'
 ```
+
+## Scan a Recording for What It Holds
+
+A rule set is written by someone who knows what the traffic carries. To find
+out, scan a recording:
+
+```bash
+mockforge recorder scan --input ./mockforge-recordings.db --output scrub.json
+```
+
+```text
+./mockforge-recordings.db · 1204 exchange(s) read
+3 class(es) found by shape:
+  email           1530 value(s) in  198 exchange(s)   e.g. a***@***.com
+  credit-card       42 value(s) in   17 exchange(s)   e.g. **** **** **** 1234
+  api-key            2 value(s) in    2 exchange(s)   e.g. a Stripe key (secret)
+Not found by shape: ssn, phone, iban, ip-address.
+2 field(s) found by name:
+  date_of_birth            body        14 exchange(s)  PUT /patients/{id} (14)
+  password                 parameter    3 exchange(s)  POST /login (3)
+5 rule(s) that remove all of it written to scrub.json, as MOCKFORGE_CAPTURE_SCRUB takes them.
+No rule can find what is sensitive only by what it means: a name, an address, a diagnosis in free text. Read a sample yourself.
+```
+
+It reads the headers, the query string and the text body of every exchange,
+and the answer's, and finds sensitive data two ways.
+
+**By shape**, wherever a value is:
+
+| class | what it is | what cuts what only looks like it |
+| --- | --- | --- |
+| `email` | An email address. | |
+| `credit-card` | Thirteen to nineteen digits whose checksum holds. | A first digit no card issuer uses, and the Luhn checksum. |
+| `ssn` | A US social security number, with its dashes. | An area of `000`, `666` or `9xx`, a group of `00`, a serial of `0000`. |
+| `phone` | A North American phone number, ten digits after an optional `+1`. | An exchange code that starts with `0` or `1`. |
+| `iban` | An international bank account number. | The mod-97 checksum. |
+| `ip-address` | A public IPv4 address. | Private, loopback and link-local networks, reserved ranges, a version after a `/` or a `v`, and a longer dotted number. |
+| `api-key` | A key of a shape the table of keys knows, the one the `key` rule uses. | |
+
+**By name**, whatever it holds: a member of a JSON body, a parameter of a
+query string or of a form body, or a header, whose name is `password`,
+`passwd`, `secret`, `token`, `api key`, `authorization`, `cookie`, `ssn`,
+`date of birth`, `mrn`, `diagnosis`, `passport number`, `policy number`,
+`salary`, or one of the others the scan knows, in any case and with `_` or
+`-` as it likes. A name that merely ends like one (`token_count`,
+`password_hint`) is not.
+
+A report counts a class and the exchanges that hold one, and shows one value
+**masked**: `a***@***.com`, `**** **** **** 1234`, `***-**-3456`. It never
+prints a value as it is.
+
+With `--output FILE` the rules that remove everything found are written as
+`MOCKFORGE_CAPTURE_SCRUB` takes them: the rule of each shape found; a `field`
+rule by the member's path; a `regex` rule on the body's text for a member
+inside an array, where a rule by path does not reach; a `regex` rule for a
+parameter, by its name before an `=`; and a `header` rule. A test holds the
+scan to it: scrubbed with the rules it wrote, the recording it scanned holds
+none of the values it found. `--format json` gives the report and the rules as
+one document of the kind `mockforge-recording-scan`. `--strict` exits with
+`1` when anything was found, for a check that a recording kept with the
+repository holds nothing. The filters of `recorder convert` apply
+(`--protocol`, `--method`, `--path`, `--limit`, a thousand exchanges by
+default), and the database is opened read only.
+
+What the scan cannot do, no rule can: a person's name, an address, a
+diagnosis in free text are sensitive by what they mean. A scan says so at
+the end of its report. Read a sample yourself, and add `field` rules of your
+own for what you find.
 
 ## Capture Filtering
 
@@ -556,13 +625,16 @@ git commit -m "Add test fixtures"
 Regularly audit your scrubbing rules to ensure they cover all sensitive data:
 
 ```bash
-# Review a sample of recordings
-curl http://localhost:3000/api/recorder/requests?limit=10 | \
-  jq '.[] | {path, headers, body}' | \
-  grep -E "(password|secret|key|token|ssn|email)"
+# What a recording holds, by shape and by the name of a field, with the rules that remove it
+mockforge recorder scan --input ./mockforge-recordings.db --output scrub.json
+
+# In a pipeline: fail when a recording kept with the repository holds anything
+mockforge recorder scan --input ./recordings.db --strict
 ```
 
-If you find sensitive data, add scrubbing rules immediately.
+If you find sensitive data, record again with the rules the scan wrote, and
+add `field` rules of your own for what only a person can read there. See
+[Scan a Recording for What It Holds](#scan-a-recording-for-what-it-holds).
 
 ---
 

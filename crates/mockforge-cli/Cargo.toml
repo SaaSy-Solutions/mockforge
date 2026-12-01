@@ -165,5 +165,6 @@ vue = []
 
 [dev-dependencies]
 assert_cmd = "2.2"
+mockforge-recorder = { path = "../mockforge-recorder" }
 predicates = "3.0"
 tempfile = "3.27"

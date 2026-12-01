@@ -3126,6 +3126,21 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         webhooks_commands::handle_webhooks_command(args)?;
         return Ok(());
     }
+    // A recorder scan prints a report, and needs no service: with no logging
+    // started, its JSON is the whole of the standard output.
+    #[cfg(feature = "recorder")]
+    if matches!(
+        cli.command,
+        Commands::Recorder {
+            recorder_command: recorder_commands::RecorderCommands::Scan { .. }
+        }
+    ) {
+        let Commands::Recorder { recorder_command } = cli.command else {
+            unreachable!("matched as a scan above")
+        };
+        recorder_commands::handle_recorder_command(recorder_command).await?;
+        return Ok(());
+    }
     if let Commands::Cve { args } = cli.command {
         return tools_commands::cve(args).map_err(Into::into);
     }

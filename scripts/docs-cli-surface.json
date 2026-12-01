@@ -4144,6 +4144,29 @@
        "flags": {},
        "free": true,
        "subcommands": {}
+      },
+      "scan": {
+       "aliases": {},
+       "flags": {
+        "--format": 1,
+        "--help": 0,
+        "--input": 1,
+        "--limit": 1,
+        "--log-level": 1,
+        "--method": 1,
+        "--output": 1,
+        "--path": 1,
+        "--protocol": 1,
+        "--strict": 0,
+        "-h": 0,
+        "-i": 1,
+        "-l": 1,
+        "-o": 1,
+        "-v": 1
+       },
+       "positionals": 1,
+       "subcommands": {},
+       "variadic": false
       }
      },
      "variadic": false
