@@ -489,7 +489,7 @@ fn answer(
                 )));
             }
             if let Some(sequence) = fields.get("sequence") {
-                if let Some(other) = fields.keys().find(|key| key != "sequence") {
+                if let Some(other) = fields.keys().find(|key| key.as_str() != "sequence") {
                     return Err(wrong(&format!(
                         "`result` has `sequence` and `{other}`; a tool answers its calls one \
                          after the other, or in one of the other ways"
@@ -962,13 +962,20 @@ mod tests {
             ("Paid again.".to_string(), false),
         ];
         assert_eq!(answers, &expected);
-        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+        assert_eq!(calls.0.load(std::sync::atomic::Ordering::SeqCst), 0);
         // A copy of the catalog counts with the one it was made from.
         let copy = config.clone();
         let McpToolResult::Sequence { calls: later, .. } = &copy.tools[0].result else {
             panic!("a copy answers in sequence too");
         };
-        assert!(std::sync::Arc::ptr_eq(calls, later));
+        assert!(std::sync::Arc::ptr_eq(&calls.0, &later.0));
+        // The count is not part of what the catalog says: the result read
+        // again equals this one.
+        let read_again = load(&one_tool(
+            r#", "result": { "sequence": [ { "text": "No answer in time.", "isError": true }, "Paid again." ] }"#,
+        ))
+        .unwrap();
+        assert_eq!(config.tools[0].result, read_again.tools[0].result);
 
         // A tool that changes can answer in sequence from the change on.
         let config = load(&one_tool(

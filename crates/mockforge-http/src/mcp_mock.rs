@@ -81,6 +81,28 @@ pub enum InboxAsk {
     Replay,
 }
 
+/// How many calls a tool that answers one after the other has had while the
+/// mock runs. A count is not part of what the catalog says, so two of these
+/// are always equal: a result equals one read again from the same words,
+/// whatever either has answered.
+#[derive(Clone, Debug, Default)]
+struct Calls(std::sync::Arc<std::sync::atomic::AtomicUsize>);
+
+impl Calls {
+    /// The number of the call being answered, from 0, and counts it.
+    fn next(&self) -> usize {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
+impl PartialEq for Calls {
+    fn eq(&self, _other: &Self) -> bool {
+        true
+    }
+}
+
+impl Eq for Calls {}
+
 /// What `tools/call` answers for a mock tool.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum McpToolResult {
@@ -151,7 +173,7 @@ pub enum McpToolResult {
         answers: Vec<(String, bool)>,
         /// How many calls the tool has had while the mock runs. Every copy of
         /// the catalog counts together, as they list together.
-        calls: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+        calls: Calls,
     },
 }
 
@@ -228,7 +250,7 @@ impl McpToolResult {
     pub fn sequence(answers: Vec<(String, bool)>) -> Self {
         Self::Sequence {
             answers,
-            calls: Default::default(),
+            calls: Calls::default(),
         }
     }
 }
@@ -1062,7 +1084,7 @@ async fn tools_call(config: &McpMockConfig, params: &Value) -> Value {
         // first by the first, and every later one by the last. A call the
         // schema refused was answered above, and is not counted.
         McpToolResult::Sequence { answers, calls } => {
-            let nth = calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let nth = calls.next();
             match answers.get(nth).or_else(|| answers.last()) {
                 Some((text, is_error)) => (text.clone(), *is_error, None),
                 None => {

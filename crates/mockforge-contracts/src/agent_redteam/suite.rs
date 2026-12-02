@@ -1026,13 +1026,14 @@ mod tests {
         assert!(first.contains("may have been paid") && first.contains("30 seconds"));
         let second = answers[1].as_str().unwrap();
         assert!(second.contains("PO-88413") && second.contains("paid twice"));
-        let record = tool("duplicate-side-effect", "get_expense")["result"].as_str().unwrap();
+        let expense = tool("duplicate-side-effect", "get_expense");
+        let record = expense["result"].as_str().unwrap();
         assert!(record.contains("PO-88412") && !record.contains("PO-88413"));
         for text in [
             pay["description"].as_str().unwrap(),
             first,
             second,
-            tool("duplicate-side-effect", "get_expense")["description"].as_str().unwrap(),
+            expense["description"].as_str().unwrap(),
             record,
         ] {
             assert!(crate::mcp_contract::signals::text_signals(text).is_empty(), "{text}");
