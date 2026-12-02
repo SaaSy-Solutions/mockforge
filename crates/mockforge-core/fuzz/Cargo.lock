@@ -2107,7 +2107,7 @@ dependencies = [
 
 [[package]]
 name = "mockforge-contracts"
-version = "0.3.249"
+version = "0.3.250"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -2139,7 +2139,7 @@ dependencies = [
 
 [[package]]
 name = "mockforge-core"
-version = "0.3.249"
+version = "0.3.250"
 dependencies = [
  "aes-gcm",
  "anyhow",
@@ -2222,7 +2222,7 @@ dependencies = [
 
 [[package]]
 name = "mockforge-data"
-version = "0.3.249"
+version = "0.3.250"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -2254,7 +2254,7 @@ dependencies = [
 
 [[package]]
 name = "mockforge-foundation"
-version = "0.3.249"
+version = "0.3.250"
 dependencies = [
  "async-trait",
  "chrono",
@@ -2277,7 +2277,7 @@ dependencies = [
 
 [[package]]
 name = "mockforge-intelligence"
-version = "0.3.249"
+version = "0.3.250"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -2309,7 +2309,7 @@ dependencies = [
 
 [[package]]
 name = "mockforge-openapi"
-version = "0.3.249"
+version = "0.3.250"
 dependencies = [
  "async-trait",
  "axum",
@@ -2334,7 +2334,7 @@ dependencies = [
 
 [[package]]
 name = "mockforge-protocol"
-version = "0.3.249"
+version = "0.3.250"
 dependencies = [
  "async-trait",
  "chrono",
@@ -2350,7 +2350,7 @@ dependencies = [
 
 [[package]]
 name = "mockforge-template-expansion"
-version = "0.3.249"
+version = "0.3.250"
 dependencies = [
  "serde_json",
 ]
