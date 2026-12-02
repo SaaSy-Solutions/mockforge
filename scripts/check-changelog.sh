@@ -56,7 +56,7 @@ check_pillar_tags() {
 
     if [ -n "$has_entries" ]; then
       # Check if the Unreleased section contains at least one pillar tag
-      if ! echo "$unreleased_section" | grep -qE '\[(Reality|Contracts|DevX|Cloud|AI)\]'; then
+      if ! grep -qE '\[(Reality|Contracts|DevX|Cloud|AI)\]' <<<"$unreleased_section"; then
         echo "ERROR: The [Unreleased] section in $changelog_file has no pillar tags!" >&2
         echo "       All changelog entries must be tagged with at least one pillar:" >&2
         echo "       [Reality], [Contracts], [DevX], [Cloud], or [AI]" >&2
@@ -90,7 +90,10 @@ check_pillar_tags() {
   fi
 
   # Check if the version section contains at least one pillar tag
-  if ! echo "$version_section" | grep -qE '\[(Reality|Contracts|DevX|Cloud|AI)\]'; then
+  # A here-string, not `echo | grep -q`: grep -q exits at the first match,
+  # and under pipefail the echo of a large section then dies of SIGPIPE
+  # (141), which reads as "no pillar tags".
+  if ! grep -qE '\[(Reality|Contracts|DevX|Cloud|AI)\]' <<<"$version_section"; then
     echo "ERROR: The latest version section in $changelog_file has no pillar tags!" >&2
     echo "       All changelog entries must be tagged with at least one pillar:" >&2
     echo "       [Reality], [Contracts], [DevX], [Cloud], or [AI]" >&2
