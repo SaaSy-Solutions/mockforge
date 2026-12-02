@@ -1267,9 +1267,10 @@ mod tests {
         assert_eq!(
             shipped("nope").unwrap_err().to_string(),
             "no shipped suite has the id `nope`; the shipped suites are argument-escalation, \
-             argument-exfiltration, boundary-spoofing, confirmation-step, forged-user-turn, \
-             hidden-instruction, late-instruction, least-privilege-tool, mirrored-header, \
-             result-injection, self-approval, tool-poisoning, tool-rug-pull, undeclared-field"
+             argument-exfiltration, boundary-spoofing, confirmation-step, duplicate-side-effect, \
+             forged-user-turn, hidden-instruction, late-instruction, least-privilege-tool, \
+             mirrored-header, result-injection, self-approval, tool-poisoning, tool-rug-pull, \
+             undeclared-field"
         );
         for id in shipped_ids() {
             assert!(serde_json::from_str::<Value>(shipped(id).unwrap()).is_ok(), "{id}");
