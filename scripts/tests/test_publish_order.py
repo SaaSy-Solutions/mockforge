@@ -35,6 +35,12 @@ class PublishOrderTests(unittest.TestCase):
             "mockforge-recorder must precede mockforge-mqtt",
         ])
 
+    def test_actual_0250_failure_list_without_ai_core_is_rejected(self):
+        old_order = [name for name in self.names if name != "mockforge-ai-core"]
+        self.assertEqual(validator.ordering_errors(self.metadata, old_order), [
+            "mockforge-cli depends on mockforge-ai-core, which is not in CRATES",
+        ])
+
 
 if __name__ == "__main__":
     unittest.main()

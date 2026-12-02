@@ -63,6 +63,7 @@ fi
 
 # Dep-ordered publish list. Regenerate when adding new workspace crates.
 CRATES=(
+  mockforge-ai-core
   mockforge-analytics
   mockforge-config
   mockforge-data

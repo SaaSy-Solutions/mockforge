@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Reject publish lists that place workspace dependencies after their consumers."""
+"""Reject publish lists that place workspace dependencies after their consumers or leave them out."""
 
 import json
 from pathlib import Path
@@ -28,6 +28,7 @@ def ordering_errors(metadata, names):
     """
     positions = {name: index for index, name in enumerate(names)}
     packages = {package["name"]: package for package in metadata["packages"]}
+    workspace = set(packages)
     errors = []
     if len(positions) != len(names):
         errors.append("duplicate package in CRATES")
@@ -37,9 +38,16 @@ def ordering_errors(metadata, names):
             continue
         for dependency in packages[name]["dependencies"]:
             dependency_name = dependency["name"]
-            if dependency.get("path") and dependency.get("kind") != "dev" and dependency_name in positions:
+            if not dependency.get("path") or dependency.get("kind") == "dev":
+                continue
+            if dependency_name in positions:
                 if positions[dependency_name] >= positions[name]:
                     errors.append(f"{dependency_name} must precede {name}")
+            elif dependency_name in workspace:
+                # A published crate cannot depend on one that never ships:
+                # crates.io cannot resolve it (mockforge-cli -> mockforge-ai-core,
+                # v0.3.250).
+                errors.append(f"{name} depends on {dependency_name}, which is not in CRATES")
     return sorted(set(errors))
 
 
