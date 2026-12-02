@@ -285,6 +285,9 @@ pub fn create_admin_router(
         .route("/__mockforge/contract-diff/captures/{id}/analyze", post(contract_diff::analyze_captured_request))
         .route("/__mockforge/contract-diff/captures/{id}/patch", post(contract_diff::generate_patch_file))
         .route("/__mockforge/contract-diff/statistics", get(contract_diff::get_capture_statistics))
+        // What ships to red-team an agent: the range packs and the agent
+        // red-team suites, read-only.
+        .route("/__mockforge/redteam", get(redteam::get_catalogue))
         // Playground routes
         .route("/__mockforge/playground/endpoints", get(playground::list_playground_endpoints))
         .route("/__mockforge/playground/execute", post(playground::execute_rest_request))

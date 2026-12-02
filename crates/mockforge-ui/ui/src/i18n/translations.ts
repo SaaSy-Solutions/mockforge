@@ -82,6 +82,7 @@ const en: Dictionary = {
   'tab.testExecution': 'Test Execution',
   'tab.integrationTests': 'Integration Tests',
   'tab.conformance': 'Conformance',
+  'tab.redTeam': 'Range & Red Team',
   'tab.timeTravel': 'Time Travel',
   'tab.chaosEngineering': 'Chaos Engineering',
   'tab.resilience': 'Resilience',

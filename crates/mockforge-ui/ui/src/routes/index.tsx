@@ -108,6 +108,12 @@ const ConformancePage = lazy(() =>
     default: m.ConformancePage,
   })),
 );
+// What ships to red-team an agent: the range packs and the agent red-team suites, read-only
+const RedTeamPage = lazy(() =>
+  import('../pages/RedTeamPage').then((m) => ({
+    default: m.RedTeamPage,
+  })),
+);
 
 // Chaos & Resilience
 const ChaosPage = lazy(() => import('../pages/ChaosPage').then((m) => ({ default: m.ChaosPage })));
@@ -412,6 +418,7 @@ const routeTable: Array<RouteConfig & { navId?: string }> = [
   { path: '/test-execution', navId: 'test-execution', element: <TestExecutionDashboard /> },
   { path: '/integration-test-builder', element: <IntegrationTestBuilder /> },
   { path: '/conformance', element: <ConformancePage /> },
+  { path: '/red-team', navId: 'red-team', element: <RedTeamPage /> },
 
   // Chaos & Resilience
   { path: '/chaos', navId: 'chaos', element: <ChaosPage /> },
