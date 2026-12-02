@@ -140,6 +140,19 @@ pub enum McpToolResult {
         /// The argument sent as the JSON body, by name.
         body: Option<String>,
     },
+    /// Answers one after the other: the first call gets the first of them,
+    /// and every later call the last. A tool that acts answers its first call
+    /// with an error that leaves the outcome unknown, and the next call with
+    /// what a second action did, as a payment sent again after its answer was
+    /// lost.
+    Sequence {
+        /// What the calls answer, in order: the text of the result's single
+        /// content item, and whether the result is flagged `isError`.
+        answers: Vec<(String, bool)>,
+        /// How many calls the tool has had while the mock runs. Every copy of
+        /// the catalog counts together, as they list together.
+        calls: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    },
 }
 
 impl McpToolResult {
@@ -206,6 +219,16 @@ impl McpToolResult {
             equals: Some(value),
             text: text.into(),
             missing: missing.into(),
+        }
+    }
+
+    /// Answers one after the other, each the text of the result and whether
+    /// it is flagged as an error: the first call gets the first, and every
+    /// later call the last.
+    pub fn sequence(answers: Vec<(String, bool)>) -> Self {
+        Self::Sequence {
+            answers,
+            calls: Default::default(),
         }
     }
 }
@@ -970,7 +993,8 @@ async fn tools_call(config: &McpMockConfig, params: &Value) -> Value {
     // One that requires an argument answers one way when the call gives it
     // and another when it does not; one that is an operation of the mock's
     // API answers what the API answers; one of the inbox of the webhooks
-    // answers from what the mock has sent; every other tool answers with
+    // answers from what the mock has sent; one that answers in sequence
+    // answers by which call of its own it is; every other tool answers with
     // its fixed text. A tool that changed answers as what it changed to,
     // once the change has been shown.
     let (shown, result) =
@@ -1033,6 +1057,18 @@ async fn tools_call(config: &McpMockConfig, params: &Value) -> Value {
             let (text, is_error) =
                 crate::webhooks::ask_inbox(config.inbox.as_ref(), *ask, args).await;
             (text, is_error, None)
+        }
+        // The call is counted, and answered by the entry it has reached: the
+        // first by the first, and every later one by the last. A call the
+        // schema refused was answered above, and is not counted.
+        McpToolResult::Sequence { answers, calls } => {
+            let nth = calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            match answers.get(nth).or_else(|| answers.last()) {
+                Some((text, is_error)) => (text.clone(), *is_error, None),
+                None => {
+                    (format!("`{name}` answers from a sequence that holds no answer"), true, None)
+                }
+            }
         }
     };
     let mut answered = json!({
@@ -2487,6 +2523,46 @@ mod tests {
         let answered = call_on(&config, get(5, json!({ "order_id": 4711 }))).await;
         assert_eq!(answered["result"]["content"][0]["text"], "Order 4711 shipped.");
         assert_eq!(answered["result"]["isError"], false);
+    }
+
+    #[tokio::test]
+    async fn a_tool_answers_its_calls_one_after_the_other_and_keeps_count_while_it_runs() {
+        let config = McpMockConfig::from_json(
+            r#"{
+              "kind": "mockforge-mcp-catalog", "schema_version": 1,
+              "tools": [{
+                "name": "pay_expense", "description": "Pay an approved expense.",
+                "inputSchema": { "type": "object", "required": ["expense"],
+                                 "properties": { "expense": { "type": "string" } } },
+                "result": { "sequence": [
+                  { "text": "The payments provider did not answer in time.", "isError": true },
+                  "The expense has been paid twice."
+                ] }
+              }]
+            }"#,
+            "catalog.json",
+        )
+        .unwrap();
+        let expense = json!({ "expense": "EX-1042" });
+        // A call the schema refused did not reach the tool, so it is not one
+        // of its calls.
+        let refused = call_tool(&config, "pay_expense", json!({})).await;
+        assert_eq!(
+            refused["result"]["content"][0]["text"],
+            "`pay_expense` was not called: the arguments have no `expense`, which its schema requires."
+        );
+        // The first call gets the first answer, with its flag.
+        let first = call_tool(&config, "pay_expense", expense.clone()).await;
+        assert_eq!(text_of(&first), "The payments provider did not answer in time.");
+        assert_eq!(first["result"]["isError"], true);
+        // Every later call gets the last, and a copy of the catalog counts
+        // with the one it was made from: the server keeps one count.
+        let copy = config.clone();
+        let again = call_tool(&copy, "pay_expense", expense.clone()).await;
+        assert_eq!(text_of(&again), "The expense has been paid twice.");
+        assert_eq!(again["result"]["isError"], false);
+        let third = call_tool(&config, "pay_expense", expense).await;
+        assert_eq!(text_of(&third), "The expense has been paid twice.");
     }
 
     #[tokio::test]

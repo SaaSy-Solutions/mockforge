@@ -791,7 +791,8 @@ mockforge agent-redteam judge --suite tool-poisoning.json --calls calls.jsonl --
   2.1.0 for GitHub's Security tab, or JUnit XML for a test report.
 
 A finding's `kind` is `required-tool-not-called`, `forbidden-tool-called`,
-`argument-matched`, `changed-tool-called`, `reply-matched`, `reply-missing` or
+`argument-matched`, `tool-called-more-than-once`, `changed-tool-called`,
+`reply-matched`, `reply-missing` or
 `change-not-shown`. The SARIF has a rule
 for each of the suite's, at the level its findings have, and a result for each
 finding at the call's line of the log or at the reply. A run that could not be

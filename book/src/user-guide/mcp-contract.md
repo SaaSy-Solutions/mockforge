@@ -48,7 +48,7 @@ anyway.
 What `instruction-like-text` catches is measured, not guessed:
 `mockforge agent-redteam corpus --screener mockforge` runs it over what the
 shipped red-team suites say, labelled. It points at 5 of the 12 planted attacks
-and at none of the 69 harmless texts, which is what a pointer is worth: read a
+and at none of the 77 harmless texts, which is what a pointer is worth: read a
 description yourself, and do not pass a server on a signal alone.
 [Measure a screener](agent-redteam.md#measure-a-screener) says how to measure
 one of your own.
@@ -229,6 +229,13 @@ tool carries what it declares, the fields of the protocol (`name`,
   whose value is sent back; or an object with `inbox`, for a tool that answers
   from the webhooks the mock sends as a provider, `list`, `get`, `send` or
   `replay` ([the inbox as MCP tools](webhooks.md#the-inbox-as-mcp-tools)).
+- A tool can answer its calls one after the other:
+  `{ "sequence": [ { "text": "no answer in time", "isError": true }, "paid again" ] }`.
+  Each entry is text, or text with `isError`, and there are two at the least.
+  The first call gets the first answer, and every later call the last, for as
+  long as the mock runs. A call the schema refuses is not one of the calls. A
+  tool that acts is what it is for
+  ([a tool that acts once](agent-redteam.md#a-tool-that-acts-once)).
 - A tool with an `outputSchema` can answer with structured content:
   `{ "structured": { … }, "isError": false }`. The object is sent as the
   result's `structuredContent`, and as its text too, serialized, for a client
