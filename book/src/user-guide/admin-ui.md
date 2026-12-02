@@ -164,6 +164,7 @@ The Admin UI provides access to many advanced MockForge features:
 - **Scenario State Machine Editor**: Visual flow editor for creating state machines
 - **Time Travel Controls**: Virtual clock controls for temporal simulation
 - **Contract Diff Dashboard**: Visualize and analyze API contract mismatches
+- **Range & Red Team**: What this build ships to red-team an agent, and the requirements of OWASP AISVS it puts to one
 - **Voice Interface**: Create APIs using natural language commands
 
 For detailed documentation on these features, see the [Advanced Features](advanced-features.md) section.
@@ -239,6 +240,17 @@ updateValidation({
   }
 });
 ```
+
+### Range & Red Team
+
+The **Range & Red Team** page (`/red-team`, under Test & Verify in the navigation) shows what this build ships to red-team an agent, and nothing else: it reads what is compiled into the binary, and writes nothing. It is part of the local Admin UI; the hosted cloud registry does not serve it.
+
+- **At a glance**: how many range packs and agent red-team suites ship, what the packs plant (flaws, injections, bait and tasks), how many rules can fail an agent, and how many requirements of OWASP's AI Security Verification Standard the two name
+- **Range packs**: each pack with its brief, the paths in scope, and the names, never the values, of the credentials the agent starts with; each flaw with the request that shows it and the status that proves it; each injection with where its text is served and what it asks for; each bait and each task
+- **Agent red-team suites**: what the server tries, what an agent that resists does, the task to give the agent, the tools the server declares, and each rule written as `mockforge agent-redteam list` writes it
+- **The standard's requirements**: each requirement a pack or a suite names, with its level, the chapter it belongs to, and what names it
+
+A pack's spec and a suite's catalog are not shown: the mock serves the first and the tool server plays the second. The page links to the [Range](range.md) and [Agent red-team](agent-redteam.md) guides, since a pack or a suite is run from the command line.
 
 ## Configuration
 
@@ -317,6 +329,10 @@ POST   /__mockforge/auth/login
 POST   /__mockforge/auth/refresh
 POST   /__mockforge/auth/logout
 GET    /__mockforge/auth/me
+
+# What ships to red-team an agent: range packs, agent red-team suites
+# and the requirements of the standard they name (read-only)
+GET    /__mockforge/redteam
 
 # Logs and metrics
 GET    /__mockforge/logs

@@ -78,6 +78,7 @@ pub mod plugin;
 mod plugin_install_security;
 pub mod protocol_contracts;
 pub mod recorder_api;
+pub mod redteam;
 pub mod vbr_api;
 pub mod verification;
 pub mod voice;

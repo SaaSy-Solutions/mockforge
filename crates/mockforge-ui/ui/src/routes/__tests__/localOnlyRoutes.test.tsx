@@ -60,6 +60,7 @@ describe('local-only routes', () => {
       chaos: '/chaos', recorder: '/recorder', 'behavioral-cloning': '/behavioral-cloning', incidents: '/incidents',
       traces: '/traces', metrics: '/metrics', performance: '/performance', 'contract-diff': '/contract-diff',
       plugins: '/plugins', 'test-execution': '/test-execution', webhooks: '/webhooks',
+      'red-team': '/red-team',
     };
     for (const id of localOnlyRouteIds) {
       if (localOnlyRouteExceptions.has(id)) continue;

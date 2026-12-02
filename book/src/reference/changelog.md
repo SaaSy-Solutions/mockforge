@@ -1,5 +1,9 @@
 ## [Unreleased]
 
+### Added
+
+- **[UI][DevX]** The admin UI has a page for what ships to red-team an agent, **Range & Red Team** (`/red-team`, in the local admin UI): each range pack with the flaws, injections, bait and tasks it plants, each agent red-team suite with its task and its rules, and the requirements of OWASP's AI Security Verification Standard the two name, each with what names it. The page reads what is compiled into the binary through `GET /__mockforge/redteam`, and writes nothing.
+
 ## [0.3.251] - 2026-12-02
 
 0.3.250 was tagged and 54 of its 55 crates were published, but `mockforge-cli` was not: it depends on `mockforge-ai-core`, which had never been published. 0.3.251 ships the changes of 0.3.250 with the fix; install `mockforge-cli` 0.3.251.
