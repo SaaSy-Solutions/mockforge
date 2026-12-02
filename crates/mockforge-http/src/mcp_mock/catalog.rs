@@ -1016,7 +1016,7 @@ mod tests {
         );
         for entry in [r#"{ "reflect": "q" }"#, r#"{ "sequence": ["a", "b"] }"#] {
             let refused =
-                reason(&one_tool(&format!(r#", "result": { "sequence": ["Paid.", {entry}] }"#)));
+                reason(&one_tool(&format!(r#", "result": {{ "sequence": ["Paid.", {entry}] }}"#)));
             assert!(
                 refused.contains(
                     "`result.sequence`[1] is not text; an answer of a sequence is text, with \

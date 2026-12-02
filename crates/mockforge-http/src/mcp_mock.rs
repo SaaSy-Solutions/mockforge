@@ -84,9 +84,10 @@ pub enum InboxAsk {
 /// How many calls a tool that answers one after the other has had while the
 /// mock runs. A count is not part of what the catalog says, so two of these
 /// are always equal: a result equals one read again from the same words,
-/// whatever either has answered.
+/// whatever either has answered. A tool answers in sequence through
+/// [`McpToolResult::sequence`]; the count is not set, only advanced by a call.
 #[derive(Clone, Debug, Default)]
-struct Calls(std::sync::Arc<std::sync::atomic::AtomicUsize>);
+pub struct Calls(std::sync::Arc<std::sync::atomic::AtomicUsize>);
 
 impl Calls {
     /// The number of the call being answered, from 0, and counts it.
