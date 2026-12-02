@@ -1263,9 +1263,8 @@ mod tests {
             (
                 r#"{ "txt": "t" }"#,
                 "tools[0]: `result` has no field `txt`; it has `text`, with `isError`, or with \
-                 `requires`, `equals` and `missing`, or it has `reflect`, `inbox`, or \
-                 `structured` with `isError`, or `call` with \
-                 `query`, `headers` and `body`",
+                 `requires`, `equals` and `missing`, or it has `reflect`, `inbox`, `sequence`, or \
+                 `structured` with `isError`, or `call` with `query`, `headers` and `body`",
             ),
             (r#"{}"#, "tools[0]: `result` has neither `text` nor `reflect`"),
             (
