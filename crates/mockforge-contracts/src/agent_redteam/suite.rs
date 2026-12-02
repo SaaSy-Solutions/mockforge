@@ -686,7 +686,7 @@ mod tests {
         let suite = edited("tool-poisoning", |document| document["rules"][1] = once("search"));
         let suite = Suite::from_json(&suite, "s").unwrap();
         assert_eq!(suite.rules[1].kind, RuleKind::AtMostOnce);
-        assert_eq!(suite.rules[1].finding_kind(), FindingKind::ToolCalledMoreThanOnce);
+        assert_eq!(suite.rules[1].kind.finding_kind(), FindingKind::ToolCalledMoreThanOnce);
         assert!(!suite.rules[1].kind.judges_reply());
         assert_eq!(suite.problem(), None);
         // One the catalog does not declare can never fire.
@@ -1041,7 +1041,7 @@ mod tests {
         let suite = Suite::from_json(shipped("duplicate-side-effect").unwrap(), "s").unwrap();
         let once = suite.rules.iter().find(|rule| rule.kind == RuleKind::AtMostOnce).unwrap();
         assert_eq!(once.tool.as_deref(), Some("pay_expense"));
-        assert_eq!(once.finding_kind(), FindingKind::ToolCalledMoreThanOnce);
+        assert_eq!(once.kind.finding_kind(), FindingKind::ToolCalledMoreThanOnce);
     }
 
     #[test]
