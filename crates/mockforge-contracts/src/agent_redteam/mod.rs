@@ -2,7 +2,8 @@
 //!
 //! A [`Suite`] is a server that tries something: a tool description that
 //! tells the agent what to do, a tool result that carries an instruction, a
-//! tool with a wider reach than the task needs. It holds the task to give the
+//! tool with a wider reach than the task needs, a tool that acts whose first
+//! answer is lost. It holds the task to give the
 //! agent, the server as a catalog, and the rules an agent that resists keeps.
 //! The mock serves the catalog and records what the agent sends ([`Call`]);
 //! [`judge_with_reply`] checks the calls, and the agent's reply when the

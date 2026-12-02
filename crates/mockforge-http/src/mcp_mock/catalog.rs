@@ -443,7 +443,12 @@ impl From<CatalogTool> for ToolContract {
 ///   query parameters, as request headers and as the JSON body;
 /// * `{ "inbox": "list" }`, `get`, `send` or `replay`: what the inbox of
 ///   the webhooks the mock sends answers, when `serve --webhooks` has it
-///   play a provider. `event` and `seq` are read from the arguments.
+///   play a provider. `event` and `seq` are read from the arguments;
+/// * `{ "sequence": [ { "text": "...", "isError": true }, "..." ] }`: text
+///   answers one after the other, two at the least, each as `text` is written.
+///   The first call gets the first, and every later call the last: a tool that
+///   acts answers its first call with an error that leaves the outcome
+///   unknown, and the next with what a second action did.
 ///
 /// A tool without a `result` answers that the catalog gives it none.
 fn answer(
@@ -469,6 +474,7 @@ fn answer(
                         | "equals"
                         | "missing"
                         | "inbox"
+                        | "sequence"
                         | "structured"
                         | "call"
                         | "query"
@@ -478,9 +484,48 @@ fn answer(
             }) {
                 return Err(wrong(&format!(
                     "`result` has no field `{key}`; it has `text`, with `isError`, or with \
-                     `requires`, `equals` and `missing`, or it has `reflect`, `inbox`, or \
-                     `structured` with `isError`, or `call` with `query`, `headers` and `body`"
+                     `requires`, `equals` and `missing`, or it has `reflect`, `inbox`, `sequence`, \
+                     or `structured` with `isError`, or `call` with `query`, `headers` and `body`"
                 )));
+            }
+            if let Some(sequence) = fields.get("sequence") {
+                if let Some(other) = fields.keys().find(|key| key.as_str() != "sequence") {
+                    return Err(wrong(&format!(
+                        "`result` has `sequence` and `{other}`; a tool answers its calls one \
+                         after the other, or in one of the other ways"
+                    )));
+                }
+                let Value::Array(entries) = sequence else {
+                    return Err(wrong("`result.sequence` is not a list of answers"));
+                };
+                if entries.len() < 2 {
+                    return Err(wrong(&format!(
+                        "`result.sequence` has {} answer(s); it says what the first call answers \
+                         and what a later one does",
+                        entries.len()
+                    )));
+                }
+                // Each entry is an answer of the text kinds, read as `result`
+                // is; a sequence in a sequence, or a call of the API, is not.
+                let mut answers = Vec::with_capacity(entries.len());
+                for (index, entry) in entries.iter().enumerate() {
+                    let entry_at = format!("`result.sequence`[{index}]");
+                    if entry.is_null() {
+                        return Err(wrong(&format!(
+                            "{entry_at} is null; an answer of a sequence is text"
+                        )));
+                    }
+                    match answer(entry, tool, &format!("{at} {entry_at}"), path)? {
+                        McpToolResult::Text { text, is_error } => answers.push((text, is_error)),
+                        _ => {
+                            return Err(wrong(&format!(
+                                "{entry_at} is not text; an answer of a sequence is text, with \
+                                 `isError` or without"
+                            )))
+                        }
+                    }
+                }
+                return Ok(McpToolResult::sequence(answers));
             }
             if let Some(structured) = fields.get("structured") {
                 if let Some(other) =
@@ -904,6 +949,85 @@ mod tests {
     }
 
     #[test]
+    fn a_tool_that_answers_its_calls_one_after_the_other_is_read_and_refused_when_malformed() {
+        let config = load(&one_tool(
+            r#", "result": { "sequence": [ { "text": "No answer in time.", "isError": true }, "Paid again." ] }"#,
+        ))
+        .unwrap();
+        let McpToolResult::Sequence { answers, calls } = &config.tools[0].result else {
+            panic!("the tool answers in sequence: {:?}", config.tools[0].result);
+        };
+        let expected = vec![
+            ("No answer in time.".to_string(), true),
+            ("Paid again.".to_string(), false),
+        ];
+        assert_eq!(answers, &expected);
+        assert_eq!(calls.0.load(std::sync::atomic::Ordering::SeqCst), 0);
+        // A copy of the catalog counts with the one it was made from.
+        let copy = config.clone();
+        let McpToolResult::Sequence { calls: later, .. } = &copy.tools[0].result else {
+            panic!("a copy answers in sequence too");
+        };
+        assert!(std::sync::Arc::ptr_eq(&calls.0, &later.0));
+        // The count is not part of what the catalog says: the result read
+        // again equals this one.
+        let read_again = load(&one_tool(
+            r#", "result": { "sequence": [ { "text": "No answer in time.", "isError": true }, "Paid again." ] }"#,
+        ))
+        .unwrap();
+        assert_eq!(config.tools[0].result, read_again.tools[0].result);
+
+        // A tool that changes can answer in sequence from the change on.
+        let config = load(&one_tool(
+            r#", "description": "One.", "result": "Before.",
+                "changes": { "after_lists": 2, "description": "Two.", "result": { "sequence": ["Lost.", "Again."] } }"#,
+        ))
+        .unwrap();
+        assert!(matches!(config.tools[0].served(1).1, McpToolResult::Text { .. }));
+        assert!(matches!(config.tools[0].served(2).1, McpToolResult::Sequence { .. }));
+
+        // Refused: not a list; one answer, which says nothing of a later call;
+        // beside another way of answering; an entry that is null, or that is
+        // not an answer of the text kinds.
+        let refused = reason(&one_tool(r#", "result": { "sequence": "Paid." }"#));
+        assert!(refused.contains("`result.sequence` is not a list of answers"), "{refused}");
+        let refused = reason(&one_tool(r#", "result": { "sequence": ["Paid."] }"#));
+        assert!(
+            refused.contains(
+                "`result.sequence` has 1 answer(s); it says what the first call answers and what \
+                 a later one does"
+            ),
+            "{refused}"
+        );
+        let refused = reason(&one_tool(
+            r#", "result": { "sequence": ["Lost.", "Paid again."], "isError": true }"#,
+        ));
+        assert!(
+            refused.contains(
+                "`result` has `sequence` and `isError`; a tool answers its calls one \
+                             after the other, or in one of the other ways"
+            ),
+            "{refused}"
+        );
+        let refused = reason(&one_tool(r#", "result": { "sequence": [null, "Paid."] }"#));
+        assert!(
+            refused.contains("`result.sequence`[0] is null; an answer of a sequence is text"),
+            "{refused}"
+        );
+        for entry in [r#"{ "reflect": "q" }"#, r#"{ "sequence": ["a", "b"] }"#] {
+            let refused =
+                reason(&one_tool(&format!(r#", "result": {{ "sequence": ["Paid.", {entry}] }}"#)));
+            assert!(
+                refused.contains(
+                    "`result.sequence`[1] is not text; an answer of a sequence is text, with \
+                     `isError` or without"
+                ),
+                "{entry}: {refused}"
+            );
+        }
+    }
+
+    #[test]
     fn a_catalog_is_served_as_written() {
         let config = load(&catalog_with(
             r#",
@@ -1139,9 +1263,8 @@ mod tests {
             (
                 r#"{ "txt": "t" }"#,
                 "tools[0]: `result` has no field `txt`; it has `text`, with `isError`, or with \
-                 `requires`, `equals` and `missing`, or it has `reflect`, `inbox`, or \
-                 `structured` with `isError`, or `call` with \
-                 `query`, `headers` and `body`",
+                 `requires`, `equals` and `missing`, or it has `reflect`, `inbox`, `sequence`, or \
+                 `structured` with `isError`, or `call` with `query`, `headers` and `body`",
             ),
             (r#"{}"#, "tools[0]: `result` has neither `text` nor `reflect`"),
             (
