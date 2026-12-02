@@ -100,7 +100,7 @@ exclude = ["vendor/aws-sigv4"]
 
 # Workspace-wide package metadata
 [workspace.package]
-version = "0.3.250"
+version = "0.3.251"
 edition = "2021"
 rust-version = "1.96.0"
 authors = ["MockForge LLC"]

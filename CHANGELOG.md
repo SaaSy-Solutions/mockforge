@@ -1,5 +1,13 @@
 ## [Unreleased]
 
+## [0.3.251] - 2026-12-02
+
+0.3.250 was tagged and 54 of its 55 crates were published, but `mockforge-cli` was not: it depends on `mockforge-ai-core`, which had never been published. 0.3.251 ships the changes of 0.3.250 with the fix; install `mockforge-cli` 0.3.251.
+
+### Fixed
+
+- **[DevX]** `mockforge-ai-core` ships to crates.io. `mockforge-cli` depends on it since `range probe` (#1755), but it was `publish = false` and absent from `scripts/publish-crates.sh`, so the 0.3.250 publish stopped at `mockforge-cli`. The publish-order check, which the pre-push drift guard runs, now fails when a listed crate depends on a workspace crate the list leaves out; before, it skipped such a dependency.
+
 ## [0.3.250] - 2026-12-02
 
 ### Security
