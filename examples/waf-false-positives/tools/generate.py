@@ -27,7 +27,7 @@ PARTS = os.path.join(PACK, "bodies")
 
 PHRASES = [
     "select a type, then alert the team",
-    "meet at Union Station, then select a seat",
+    "meet at Union Station, then select a seat from the map",
     "drop off the package at the front desk",
     "update: the script for the school play is ready",
     "insert tab A into slot B",
@@ -80,8 +80,8 @@ XML_DECL = '<?xml version="1.0" encoding="UTF-8"?>'
 
 PAIR_KEYS = ["select", "union", "type", "alert", "script", "or", "and", "where", "from", "order",
              "drop", "insert", "update", "delete", "exec", "sleep"]
-PAIR_VALUES = ["a type", "station", "alert", "on", "tag", "else", "then", "here", "home", "desc",
-               "off", "coin", "profile", "draft", "summary", "8 hours"]
+PAIR_VALUES = ["a type", "Union Station: select a seat from the map", "alert", "on", "use the <script> tag",
+               "else", "then", "here", "home", "desc", "off", "coin", "profile", "draft", "summary", "8 hours"]
 
 
 def form_pairs(n=256):
@@ -94,15 +94,32 @@ def form_pairs(n=256):
     return urlencode(pairs, quote_via=quote_plus)
 
 
+MP_BOUNDARY = "fp-outer-79"
+
+
+def multipart_fields(parts, boundary=MP_BOUNDARY):
+    """A multipart/form-data body (CRLF) whose parts are form FIELDS: each part has a
+    name and a Content-Type but no filename. WAFs (OWASP CRS among them) parse
+    field parts into ARGS and run the SQLi/XSS rules on them; a part with a
+    filename is a file upload, whose content CRS does not inspect at all.
+    parts: [(field_name, content_type, content), ...]"""
+    out = []
+    for name, ct, content in parts:
+        out += [f"--{boundary}", f'Content-Disposition: form-data; name="{name}"', f"Content-Type: {ct}", "",
+                content.replace("\r\n", "\n").replace("\n", "\r\n").rstrip("\r\n")]
+    out += [f"--{boundary}--", ""]
+    return "\r\n".join(out)
+
+
 def multipart_text(crlf=True, boundary="fp-boundary-79"):
     eol = "\r\n" if crlf else "\n"
     return eol.join([
         f"--{boundary}",
         'Content-Disposition: form-data; name="comment"',
         "",
-        PHRASES[0],
+        PHRASES[1],
         f"--{boundary}",
-        'Content-Disposition: form-data; name="notes"; filename="notes.txt"',
+        'Content-Disposition: form-data; name="notes"',
         "Content-Type: text/plain",
         "",
         "1 or 2 items; use the <script> tag in the template",
@@ -297,7 +314,16 @@ def main():
     # A raw multipart body (CRLF), sent byte for byte through body_file.
     with open(os.path.join(PARTS, "raw-multipart-body.txt"), "w", encoding="utf-8", newline="") as f:
         f.write(multipart_text(crlf=True))
-    uploads_all = [{"path": f"../bodies/{f}", "content_type": ct, "field_name": field} for f, _, ct, field in part_specs]
+    # Multipart bodies whose parts are form fields (see multipart_fields), one
+    # per payload kind and one with all six, sent byte for byte via body_file.
+    field_mp_ct = f"multipart/form-data; boundary={MP_BOUNDARY}"
+    mp_parts = [(field, ct, content) for _, content, ct, field in part_specs]
+    def write_part(fname, text):
+        with open(os.path.join(PARTS, fname), "w", encoding="utf-8", newline="") as fh:
+            fh.write(text)
+    for part in mp_parts:
+        write_part(f"mp-{part[0]}.txt", multipart_fields([part]))
+    write_part("mp-all-six.txt", multipart_fields(mp_parts))
 
     # --------------------------------------------- 01 JSON with six embedded
     f = "01-json-embedded.native.yaml"
@@ -371,15 +397,18 @@ def main():
     checks = []
     for fname, _, ct, field in part_specs:
         checks.append(check(f"multipart-part-{field}", "POST", f"/waf-fp/multipart/{field}",
-                            uploads=[{"path": f"../bodies/{fname}", "content_type": ct, "field_name": field}],
-                            comment=f"one part: bodies/{fname} ({ct})"))
+                            body_file=f"mp-{field}.txt", ctype=field_mp_ct,
+                            comment=f"one form-field part named {field} ({ct}), carrying the bodies/{fname} payload"))
     for m in ["POST", "PUT", "PATCH", "DELETE"]:
-        checks.append(check(f"multipart-all-six-{m.lower()}", m, f"/waf-fp/multipart/all-{m.lower()}", uploads=uploads_all,
-                            comment=f"all six parts in one multipart/form-data {m}"))
+        checks.append(check(f"multipart-all-six-{m.lower()}", m, f"/waf-fp/multipart/all-{m.lower()}",
+                            body_file="mp-all-six.txt", ctype=field_mp_ct,
+                            comment=f"all six as form-field parts in one multipart/form-data {m}"))
     write(f, "multipart/form-data bodies whose parts are the six payload kinds.\n"
-             "Part files live in bodies/; paths are relative to this file.\n"
-             "Both executors honour the method (PUT/PATCH/DELETE too); the k6 path needs\n"
-             "absolute paths.\n\n" + note(NATIVE_NOTE, f), checks)
+             "Every part is a form FIELD (a name and a Content-Type, no filename), so a WAF\n"
+             "parses it into ARGS and inspects it. A part with a filename is a file upload,\n"
+             "and OWASP CRS does not inspect file contents, so an upload would pass any WAF\n"
+             "that runs CRS. The bodies are in bodies/mp-*.txt (CRLF) and are sent byte for\n"
+             "byte via body_file, on any method, by both executors.\n\n" + note(NATIVE_NOTE, f), checks)
 
     # ------------------------------------------------ 05 YAML with six embedded
     f = "05-yaml-embedded.k6.yaml"
@@ -438,12 +467,12 @@ def main():
               header_list=[("Content-Type", "application/json"), ("Content-Type", "application/xml")],
               comment="Two separate Content-Type header lines (application/json then application/xml),\n"
                       "JSON payload. `headers` as an ordered list keeps both lines, in this order."),
-        check("two-content-type-lines-multipart", "PUT", "/waf-fp/multi-ct/two-lines-multipart", None, None,
-              headers={"Content-Type": "application/json"},
-              uploads=[{"path": "../bodies/nested.json", "content_type": "application/json", "field_name": "doc"}],
-              comment="An upload plus an explicit Content-Type header: the wire carries\n"
-                      "Content-Type: application/json AND Content-Type: multipart/form-data; boundary=...\n"
-                      "The body is multipart, matching the second one. (For a non-JSON body under two\n"
+        check("two-content-type-lines-multipart", "PUT", "/waf-fp/multi-ct/two-lines-multipart",
+              body_file="mp-nested_json.txt",
+              header_list=[("Content-Type", "application/json"), ("Content-Type", field_mp_ct)],
+              comment="Two Content-Type lines, application/json then multipart/form-data, over a\n"
+                      "multipart body whose one part is a form field carrying the 10-level JSON.\n"
+                      "The body matches the second line. (For other non-JSON bodies under two\n"
                       "Content-Type lines, see 18-duplicate-content-type-lines.native.yaml.)"),
         check("comma-list-json-first", "POST", "/waf-fp/multi-ct/list-json", jp({"note": PHRASES[1]}), "application/json, application/xml",
               comment="one header, a comma-separated list of two types; JSON payload"),
@@ -485,9 +514,10 @@ def main():
               comment="raw Latin-1 bytes in a query KEY"),
         check("raw-latin1-path", "GET", "/waf-fp/encoding", raw_path="/waf-fp/encoding/r\\xE9sum",
               comment="a raw 0xE9 in the PATH"),
-        check("raw-quotes-in-json-query", "GET", "/waf-fp/json-raw", raw_path='/waf-fp/json-raw?parameter={"bar":42}',
-              comment="raw double quotes in the query, as a browser-less client sends them\n"
-                      "(a normal `path` would be sent as {%22bar%22:42})"),
+        check("control-raw-quotes-in-json-query", "GET", "/waf-fp/json-raw", raw_path='/waf-fp/json-raw?parameter={"bar":42}',
+              comment="CONTROL: raw double quotes in the query, as a browser-less client sends them\n"
+                      "(a normal `path` would be sent as {%22bar%22:42}). Plain JSON, no keywords: a WAF\n"
+                      "should let it through."),
         check("raw-quotes-in-select-alert", "GET", "/waf-fp/json-raw", raw_path='/waf-fp/json-raw?parameter={"type1":"select","type2":"alert()"}',
               comment="raw quotes around keyword values"),
     ]
@@ -525,10 +555,12 @@ def main():
         for m in ["PUT", "PATCH", "DELETE"]:
             checks.append(check(f"custom-ct-json-{slug}-{m.lower()}", m, f"/waf-fp/custom-ct/{slug}/json", jp({"note": PHRASES[3], "nested": nested_json()}), ct,
                                 comment=f"JSON as {ct} over {m}"))
+        part_file = f"mp-custom-{slug}.txt"
+        write_part(part_file, multipart_fields([("doc", ct, jp(nested_json())), ("order", ct, XML_DECL + "\n" + nested_xml())]))
         checks.append(check(f"custom-ct-multipart-part-{slug}", "POST", f"/waf-fp/custom-ct/{slug}/multipart",
-                            uploads=[{"path": "../bodies/nested.json", "content_type": ct, "field_name": "doc"},
-                                     {"path": "../bodies/order.xml", "content_type": ct, "field_name": "order"}],
-                            comment=f"multipart/form-data whose parts are typed {ct}\n(for a multipart body under a custom top-level type, see 11-custom-content-types.k6.yaml)"))
+                            body_file=part_file, ctype=field_mp_ct,
+                            comment=f"multipart/form-data whose two form-field parts are typed {ct}\n"
+                                    "(for a multipart body under a custom top-level type, see 11-custom-content-types.k6.yaml)"))
     write(f, "Custom (unregistered) content types carrying JSON payloads.\n\n" + note(NATIVE_NOTE, f), checks)
 
     f = "11-custom-content-types.k6.yaml"
@@ -556,8 +588,10 @@ def main():
         check("get-keyword-values", "GET", "/waf-fp/search?" + urlencode([("q", PHRASES[0]), ("q2", PHRASES[1]), ("q3", PHRASES[6]),
                                                                         ("banner", "type=alert"), ("tag", "script"), ("mode", "or")], quote_via=quote_plus),
               comment="values: 'select a type, then alert the team', 'type=alert', 'script', 'or'"),
-        check("get-postgrest-select", "GET", "/waf-fp/rest/users?select=id,name,email&order=created_at.desc&or=(status.eq.active,status.eq.trial)",
-              comment="PostgREST query syntax: select=, order=, or=(...) are real API parameters"),
+        check("get-postgrest-select", "GET", "/waf-fp/rest/users?select=id,name,email&order=created_at.desc&or=(status.eq.active,status.eq.trial)"
+              "&and=(company.ilike.*union*,bio.ilike.*select*from*)",
+              comment="PostgREST query syntax: select=, order=, or=(...) and and=(...) are real API parameters;\n"
+                      "and=(company.ilike.*union*,bio.ilike.*select*from*) is a pair of LIKE filters"),
         check("get-odata-filter", "GET", "/waf-fp/odata/Orders?" + urlencode([("$select", "Id,Type"), ("$filter", "Type eq 'alert' or Status eq 'open'"), ("$orderby", "Id desc")], quote_via=quote),
               comment="OData: $select, $filter with quotes and 'or', $orderby"),
         check("get-apostrophe-names", "GET", "/waf-fp/people?" + urlencode([("last_name", "O'Brien"), ("company", "Union & Sons"), ("note", "1 or 2 -- either works")], quote_via=quote_plus),
@@ -596,9 +630,9 @@ def main():
               comment="FF and FE never appear in UTF-8 (they look like a UTF-16 BOM)"),
         check("get-truncated", "GET", "/waf-fp/encoding?city=Montr%C3",
               comment="a truncated 2-byte sequence (C3 without its continuation byte)"),
-        check("get-double-encoded-text", "GET", "/waf-fp/encoding?pattern=%25C0%25AF",
-              comment="the literal TEXT '%C0%AF' (double-encoded), e.g. someone searching docs for it.\n"
-                      "Decodes once to '%C0%AF'; WAFs that decode twice see an overlong slash."),
+        check("get-double-encoded-text", "GET", "/waf-fp/encoding?pattern=%252e%252e%252f",
+              comment="the literal TEXT '%2e%2e%2f' (double-encoded), e.g. someone searching security docs\n"
+                      "for it. Decodes once to '%2e%2e%2f', which traversal rules (CRS 930100) match."),
     ]
     for m in ["PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"]:
         checks.append(check(f"{m.lower()}-latin1-and-overlong", m, "/waf-fp/encoding?city=Montr%E9al&sep=%C0%AF",
@@ -612,11 +646,12 @@ def main():
     # --------------------------------------------- 14 GET embedded JSON param
     f = "14-get-embedded-json.native.yaml"
     checks = [
-        check("get-json-param-encoded", "GET", "/waf-fp/?parameter=%7B%22bar%22%3A42%7D",
-              comment="?parameter={\"bar\":42}, fully percent-encoded (what most HTTP clients send)"),
-        check("get-json-param-browser-form", "GET", '/waf-fp/?parameter={"bar":42}',
-              comment="written raw; the native executor sends ?parameter={%22bar%22:42} (quotes encoded,\n"
-                      "braces kept, which is what browsers do). The k6 path sends the quotes raw."),
+        check("control-json-param-encoded", "GET", "/waf-fp/?parameter=%7B%22bar%22%3A42%7D",
+              comment="CONTROL: ?parameter={\"bar\":42}, fully percent-encoded. Plain JSON with no keywords:\n"
+                      "a WAF should let this through. If it blocks it, it blocks any JSON in a query."),
+        check("control-json-param-browser-form", "GET", '/waf-fp/?parameter={"bar":42}',
+              comment="CONTROL: the same, written raw; the native executor sends ?parameter={%22bar%22:42}\n"
+                      "(quotes encoded, braces kept, which is what browsers do). The k6 path sends the quotes raw."),
         check("get-json-param-keywords-encoded", "GET", "/waf-fp/?" + urlencode({"parameter": '{"type1":"select", "type2":"alert()"}'}, quote_via=quote),
               comment="?parameter={\"type1\":\"select\", \"type2\":\"alert()\"}, fully percent-encoded.\n"
                       "Plain strings that look like SQL (select) and XSS (alert()) inside the JSON value"),
@@ -632,11 +667,17 @@ def main():
         check("get-strapi-style-filters", "GET", "/waf-fp/api/articles?filters%5Btitle%5D%5B%24contains%5D=select&filters%5Btype%5D%5B%24eq%5D=alert&sort%5B0%5D=createdAt%3Adesc",
               comment="Strapi-style filters[title][$contains]=select; bracket keys and $ operators are\n"
                       "normal for that API, and look like NoSQL operator injection to a WAF"),
-        check("get-base64-json-param", "GET", "/waf-fp/?state=eyJ0eXBlIjoiYWxlcnQiLCJzZWxlY3QiOiJhbGwifQ%3D%3D",
-              comment="base64 of {\"type\":\"alert\",\"select\":\"all\"} (OAuth/OIDC 'state' values look like this)"),
+        check("get-base64-json-param", "GET", "/waf-fp/?state=eyJ0eXBlIjoiYWxlcnQiLCJzZWxlY3QiOiJhbGwifQ%3D%3D"
+              "&redirect_uri=https%3A%2F%2Fapp.example.com%2Fcallback%3F",
+              comment="an OAuth/OIDC callback: state is base64 of {\"type\":\"alert\",\"select\":\"all\"}, and\n"
+                      "redirect_uri ends in an empty query ('?'). Most WAFs do not base64-decode, so the\n"
+                      "state alone is never flagged; the trailing '?' on a URL value is what CRS 931120\n"
+                      "(remote file inclusion) matches."),
     ]
+    kw_param = "/waf-fp/?" + urlencode({"parameter": '{"type1":"select", "type2":"alert()"}'}, quote_via=quote)
     for m in ["PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"]:
-        checks.append(check(f"{m.lower()}-json-param", m, "/waf-fp/?parameter=%7B%22bar%22%3A42%7D", comment=f"same over {m}"))
+        checks.append(check(f"{m.lower()}-json-param", m, kw_param,
+                            comment=f"?parameter={{\"type1\":\"select\", \"type2\":\"alert()\"}}, percent-encoded, over {m}"))
     write(f, "Query parameters whose value is URL-encoded JSON.\n\n" + note(NATIVE_NOTE, f), checks)
 
     # ------------------------------------------------ 15 method matrix (JSON)
@@ -686,10 +727,12 @@ def main():
             "message": "I ran `sudo systemctl restart nginx; cat /var/log/nginx/error.log | tail -n 20` and it says port 80 is in use. My /etc/hosts looks fine.",
         }), "application/json", comment="command-line text pasted into a support ticket (command-injection / LFI lookalike)"),
         check("relative-links-in-markdown", "POST", "/waf-fp/docs/pages", jp({
-            "path": "guides/setup.md", "markdown": "See [the install guide](../install/README.md) and [config](../../config/defaults.md).",
+            "path": "guides/setup.md",
+            "markdown": "See [the install guide](../install/README.md), [config](../../config/defaults.md) and [hosts file](../../../etc/hosts).",
         }), "application/json", comment="relative ../ links in Markdown (path traversal lookalike)"),
         check("math-and-logic-homework", "POST", "/waf-fp/edu/answers", jp({
-            "question": "Is 1=1 always true?", "answer": "Yes; 1=1 OR 1=2 is true, and 'a'='a' is true too.",
+            "question": "Is 1=1 always true?",
+            "answer": "Yes. 1=1 OR 1=2 is true, and the classic example x' or 'a'='a is always true too.",
         }), "application/json", comment="tautologies in a logic exercise ('1=1', \"'a'='a'\")"),
         check("book-titles-and-urls", "POST", "/waf-fp/library/books", jp({
             "title": "JavaScript: The Good Parts", "link_text": "javascript: the good parts (2008)",
@@ -701,11 +744,14 @@ def main():
         check("fullwidth-and-unicode", "POST", "/waf-fp/i18n/strings", jp({
             "ja": "＜script＞タグの使い方", "ar": "اختر نوعا", "emoji": "select \U0001F680 union \U0001F389",
         }), "application/json", comment="full-width ＜script＞ (U+FF1C/U+FF1E), RTL text and emoji; normalizing WAFs fold\nfull-width brackets to < >"),
-        check("cookie-with-json", "GET", "/waf-fp/prefs", headers={"Cookie": 'prefs={"type":"alert","theme":"dark"}; consent=select-all'},
-              comment="a cookie whose value is JSON (common for consent/preference cookies)"),
-        check("referer-with-keywords", "GET", "/waf-fp/landing", headers={"Referer": "https://www.example.com/search?q=union+select+jobs&type=alert"},
-              comment="a Referer carrying a search for 'union select jobs'"),
-        check("charset-variants", "POST", "/waf-fp/json/charset", jp({"note": PHRASES[0]}), "application/json; charset=UTF-8",
+        check("cookie-with-json", "GET", "/waf-fp/prefs",
+              headers={"Cookie": 'prefs={"type":"alert","theme":"dark","last_search":"union select jobs from indeed"}; consent=select-all'},
+              comment="a cookie whose value is JSON (common for consent/preference cookies), holding the\n"
+                      "user's last search"),
+        check("referer-with-keywords", "GET", "/waf-fp/landing",
+              headers={"Referer": "https://www.example.com/search?q=how+to+use+the+%3Cscript%3E+tag&type=alert"},
+              comment="a Referer from a search for 'how to use the <script> tag'"),
+        check("charset-variants", "POST", "/waf-fp/json/charset", jp({"note": PHRASES[1]}), "application/json; charset=UTF-8",
               comment="charset parameter on the Content-Type"),
         check("long-value", "POST", "/waf-fp/notes/long", jp({"note": " ".join(PHRASES) * 60}), "application/json",
               comment="one ~30 KB string value (trips per-argument length limits)"),

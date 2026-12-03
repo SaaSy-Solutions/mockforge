@@ -1,0 +1,15 @@
+--fp-outer-79
+Content-Disposition: form-data; name="graphql"
+Content-Type: application/graphql
+
+query SelectOrders($type: String = "alert", $first: Int = 10) {
+  orders(type: $type, first: $first, where: {status: "union"}) {
+    id
+    script
+    note
+    customer {
+      name
+    }
+  }
+}
+--fp-outer-79--

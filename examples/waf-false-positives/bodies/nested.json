@@ -3,7 +3,7 @@
   "note": "select a type, then alert the team",
   "child": {
     "level": 2,
-    "note": "meet at Union Station, then select a seat",
+    "note": "meet at Union Station, then select a seat from the map",
     "child": {
       "level": 3,
       "note": "drop off the package at the front desk",
