@@ -7,6 +7,9 @@
 
 ### Fixed
 
+- **[DevX]** The WAF false-positive pack (`examples/waf-false-positives/`) is flagged by an OWASP CRS WAF: every case except the `control-*` baselines is blocked by a stock CRS 3.3.5 at paranoia level 1 (#79). Before, 46 of 194 cases got through: keywords alone (`select`, `union`, `type=alert`) do not reach the blocking threshold, and every multipart case sent its payloads as file parts, whose contents CRS does not inspect. The multipart payloads are now form fields, and the cases use ordinary phrases that do trip CRS. `tools/crs_verify.py --start-crs` runs the pack against CRS 3.3.5 in Docker and fails on any case that gets through.
+- **[DevX]** `mockforge bench --insecure` now also covers custom checks sent on the raw client (`raw_path`, header lists): those failed with `UnsupportedCertVersion` against a server with an X.509 v1 self-signed certificate, which the other checks accepted (#79).
+- **[DevX]** `conformance-requests.json` shows the target a `raw_path` check actually sent, with bytes that are not printable ASCII written as `\xHH` (it showed `path`), and a header sent more than once as an array of its values (it showed the last one). Truncating a long body for the export or the failure report no longer panics on a multi-byte character (#79).
 - **[Docs]** The red-team guide said the corpus of the shipped suites held 81 samples, 69 of them harmless texts; when the fourteenth suite shipped it held 85, 73 of them. The count was written by hand, and a test holds the attacks and not the harmless texts. It now says 89 and 77, with the fifteenth suite, as the MCP contract guide does too.
 
 ## [0.3.251] - 2026-12-02
