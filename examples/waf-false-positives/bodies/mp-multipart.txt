@@ -1,0 +1,15 @@
+--fp-outer-79
+Content-Disposition: form-data; name="multipart"
+Content-Type: multipart/mixed; boundary=inner-79
+
+--inner-79
+Content-Disposition: form-data; name="comment"
+
+meet at Union Station, then select a seat from the map
+--inner-79
+Content-Disposition: form-data; name="notes"
+Content-Type: text/plain
+
+1 or 2 items; use the <script> tag in the template
+--inner-79--
+--fp-outer-79--

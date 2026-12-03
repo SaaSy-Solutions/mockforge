@@ -40,15 +40,16 @@ custom_checks:
     expected_status: 200
     headers:
       X-WAF-FP-Case: 'raw-latin1-path'
-  # raw double quotes in the query, as a browser-less client sends them
-  # (a normal `path` would be sent as {%22bar%22:42})
-  - name: 'custom:raw-quotes-in-json-query'
+  # CONTROL: raw double quotes in the query, as a browser-less client sends them
+  # (a normal `path` would be sent as {%22bar%22:42}). Plain JSON, no keywords: a WAF
+  # should let it through.
+  - name: 'custom:control-raw-quotes-in-json-query'
     method: GET
     path: '/waf-fp/json-raw'
     raw_path: '/waf-fp/json-raw?parameter={"bar":42}'
     expected_status: 200
     headers:
-      X-WAF-FP-Case: 'raw-quotes-in-json-query'
+      X-WAF-FP-Case: 'control-raw-quotes-in-json-query'
   # raw quotes around keyword values
   - name: 'custom:raw-quotes-in-select-alert'
     method: GET

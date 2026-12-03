@@ -46,7 +46,8 @@ and a multipart body under a custom top-level type. There is no `workarounds.sh`
 any more.
 
 Each request carries an `X-WAF-FP-Case: <name>` header so you can match WAF log
-lines to cases. `--export-requests` writes every request and response to
+lines to cases. Checks whose name contains `control` are baselines with nothing
+suspicious in them: a WAF should let those through. `--export-requests` writes every request and response to
 `results/<n>/conformance-requests.json`.
 
 ### Running one check
@@ -65,6 +66,39 @@ mockforge bench --conformance --use-k6 --conformance-custom checks/02-urlencoded
 with `--use-k6`, and with `--vus`/`--rps`/`-d`. A filter that matches nothing
 stops with an error listing the check names in the file.
 
+## Checked against OWASP CRS
+
+Every case except the controls is blocked by a stock OWASP CRS 3.3.5 WAF
+(ModSecurity v3 + nginx, the `owasp/modsecurity-crs:3.3.5-nginx` image) at
+paranoia level 1 with the default blocking threshold of 5, with PUT, PATCH and
+DELETE allowed. Each case trips a rule through its content (CRS 941 XSS, 942
+SQLi, 930 traversal, 931 remote file inclusion), through its Content-Type (CRS
+920420, 920470), or, for the invalid UTF-8 cases in `13` and `19`, through UTF-8
+validation (see "Non-UTF-8 bytes" below). `tools/crs_verify.py` re-runs that
+check: it starts the WAF in Docker, runs every file, and fails if a case gets
+through or a control is blocked.
+
+```bash
+python3 tools/crs_verify.py --mockforge mockforge --start-crs          # add --k6 for the k6 executor
+python3 tools/crs_verify.py --mockforge mockforge --target https://your-waf.example.com
+```
+
+Two things that make a case pass a CRS WAF without being looked at, which is
+why the pack avoids them:
+
+- **File uploads.** A multipart part with a `filename` is a file, and CRS does
+  not inspect file contents. The multipart cases (`04`, `08`, `10`, `16`, `18`)
+  send their payloads as form *fields* (a name and a Content-Type, no filename),
+  which CRS parses into `ARGS` and inspects.
+- **Keywords alone.** `select`, `union` or `alert` on their own, or `1=1` in a
+  sentence, do not reach the threshold. The cases use phrases that do, while
+  staying ordinary content: "Union Station: select a seat from the map"
+  (942270), "use the <script> tag" (941110), "x' or 'a'='a" in a logic answer
+  (942100).
+
+Other WAFs use other rules, so a case CRS blocks may pass yours. That pass is
+not a false positive.
+
 ## What each file sends, and why a block is a false positive
 
 | File | Sends | Tends to trip | Why a block is a false positive |
@@ -72,19 +106,19 @@ stops with an error listing the check names in the file.
 | `01-json-embedded.native.yaml` | JSON whose values embed (i) a 10-level nested object, (ii) multi-level XML with attributes, (iii) 256 URL-encoded pairs, (iv) a multipart body, (v) YAML, (vi) GraphQL | SQLi/XSS keyword rules on JSON string values (`select`, `union`, `alert`, `<script>`), arg-count limits | All of it is string data in a valid JSON document. Nothing is interpreted as SQL or HTML by the backend. |
 | `02-urlencoded-embedded.k6.yaml` | form bodies whose fields carry the six payloads, plus a 256-pair body | SQLi/XSS on `ARGS`, max-args (CRS 920380), "multiple encoding" checks on percent-encoded JSON/XML | Ordinary form fields; percent-encoding JSON or XML inside a field is how forms carry structured data. |
 | `03-xml-embedded.k6.yaml` | XML with the six payloads in CDATA, a 10-level attributed document, and a SOAP envelope | XSS on `<script>` in CDATA, SQLi on attribute values (`type="alert"`, `status="select"`) | CDATA is literal text by definition, and attribute values are data. |
-| `04-multipart-embedded.native.yaml` | multipart/form-data with one part per payload kind (from `bodies/`), including a nested multipart part, over POST/PUT/PATCH/DELETE | multipart strictness checks, XSS/SQLi on part contents, unusual part types | Valid multipart bodies; each part is a well-formed document of its declared type, and parsers accept a nested multipart part. |
+| `04-multipart-embedded.native.yaml` | multipart/form-data with one form-field part per payload kind (`bodies/mp-*.txt`), including a nested multipart part, over POST/PUT/PATCH/DELETE | XSS/SQLi on part contents (CRS 941/942 on `ARGS`) | Valid multipart bodies; each part is a well-formed document of its declared type, and parsers accept a nested multipart part. |
 | `05-yaml-embedded.k6.yaml` | YAML bodies: a 10-level mapping, plus JSON, XML, 256 pairs, multipart and GraphQL as scalars | content-type allow-lists (YAML is often not allowed), keyword rules on raw bodies | `application/yaml` is a registered type (RFC 9512) and the documents are plain data. |
 | `06-graphql.native.yaml` | GraphQL over JSON (query, mutation with embedded variables, batch) and over GET | SQLi on `query`/`where:`, XSS on variables, embedded JSON in a query string | Standard GraphQL transport. `where`, `select`-style names are normal schema vocabulary. |
 | `07-graphql-raw.k6.yaml` | raw `application/graphql` bodies on POST/PUT/PATCH | content-type allow-lists, keyword rules | A common, documented GraphQL transport. |
-| `08-multiple-content-types.native.yaml` | two `Content-Type` header lines (JSON payload; multipart payload), and comma-separated lists | "Illegal Content-Type header" (CRS 920470), body-processor confusion | The payload matches one of the declared types and the backend parses it. Ambiguous, yes, but not an attack. |
+| `08-multiple-content-types.native.yaml` | two `Content-Type` header lines (JSON payload; multipart form-field payload), and comma-separated lists | "Illegal Content-Type header" (CRS 920470), body-processor confusion | The payload matches one of the declared types and the backend parses it. Ambiguous, yes, but not an attack. |
 | `09-multiple-content-types.k6.yaml` | comma-separated `Content-Type` lists with XML, form, YAML and GraphQL payloads | CRS 920470, content-type allow-lists | As above. |
 | `18-duplicate-content-type-lines.native.yaml` | two separate `Content-Type` lines, in order, over an XML, 256-pair form, YAML and raw multipart (CRLF) body sent from `bodies/` | "Illegal Content-Type header" (CRS 920470), body-processor confusion on a non-JSON body | As for `08`: the payload matches one of the declared types and the backend parses it. |
-| `19-raw-bytes-in-request-target.native.yaml` | raw, unencoded bytes in the request target via `raw_path`: a lone `0xE9` and `C0 AF` in the query, in a query key and in the path, plus raw `"` in a JSON query value | UTF-8 validation (CRS 920250), multiple-encoding checks, traversal on overlong `/`, JSON-in-ARGS rules on a quote-bearing value | Legacy clients and hand-built URLs send these. See "Non-UTF-8 bytes" below for when a block is not a false positive. |
-| `10-custom-content-types.native.yaml` | `foo/test.abc.xyz` and `abc.xyz/xyz.abc` with JSON and GraphQL-JSON over POST/PUT/PATCH/DELETE, and multipart parts with those types | "content type not allowed by policy" (CRS 920420) | Vendor and custom media types are legal syntax; the backend chooses what to accept. |
+| `19-raw-bytes-in-request-target.native.yaml` | raw, unencoded bytes in the request target via `raw_path`: a lone `0xE9` and `C0 AF` in the query, in a query key and in the path, plus raw `"` in a JSON query value (keyword values, and a plain `{"bar":42}` control) | UTF-8 validation (CRS 920250), multiple-encoding checks, traversal on overlong `/`, JSON-in-ARGS rules on a quote-bearing value | Legacy clients and hand-built URLs send these. See "Non-UTF-8 bytes" below for when a block is not a false positive. |
+| `10-custom-content-types.native.yaml` | `foo/test.abc.xyz` and `abc.xyz/xyz.abc` with JSON and GraphQL-JSON over POST/PUT/PATCH/DELETE, and multipart form-field parts typed with those types | "content type not allowed by policy" (CRS 920420); for the multipart ones, XSS/SQLi on the parts (CRS does not check part types) | Vendor and custom media types are legal syntax; the backend chooses what to accept. |
 | `11-custom-content-types.k6.yaml` | the same custom types with XML, form, YAML and raw GraphQL over POST/PUT/PATCH, plus a raw multipart body (CRLF) under each custom top-level type | CRS 920420 | As above. |
-| `12-get-sqli-xss-lookalike.native.yaml` | query keys and values like `select`, `union`, `type=alert`, `script`, `or`; PostgREST (`select=`, `or=(...)`) and OData (`$filter=Type eq 'alert'`) syntax; `O'Brien`; 256 params | libinjection SQLi/XSS (CRS 942100/941100), keyword rules, max-args | These are real API query languages and real names. |
+| `12-get-sqli-xss-lookalike.native.yaml` | query keys and values like `select`, `union`, `type=alert`, `script`, `or`; PostgREST (`select=`, `or=(...)`, `and=(...)` LIKE filters) and OData (`$filter=Type eq 'alert'`) syntax; `O'Brien`; 256 params | libinjection SQLi/XSS (CRS 942100/941100), keyword rules, max-args | These are real API query languages and real names. |
 | `13-get-non-utf8.native.yaml` | percent-encoded non-UTF-8 bytes: Latin-1 `%E9`, overlong `%C0%AF` / `%C0%AE`, surrogate `%ED%A0%80`, above-max `%F4%90%80%80`, `%FF%FE`, truncated `%C3`, double-encoded text, plus a valid UTF-8 control; same bytes over every method | UTF-8 validation (CRS 920250), multiple-encoding detection (CRS 920230), traversal rules on overlong `/` | Legacy and Latin-1 clients send these. Overlong sequences are invalid, so a correct decoder never turns them into `/`. They are only dangerous to a broken decoder, which is why WAFs flag them. If your backend itself rejects invalid UTF-8 with a 400, a block on these is not a false positive for you. |
-| `14-get-embedded-json.native.yaml` | `?parameter={"bar":42}` and `?parameter={"type1":"select", "type2":"alert()"}` (each encoded, and browser-style), nested JSON, a 10-level object, arrays, Strapi-style `filters[title][$contains]=select`, base64 JSON `state`; over every method | JSON-in-ARGS SQLi/XSS, NoSQL operator rules (`$contains`, `$eq`) | Structured query parameters are a common API convention. |
+| `14-get-embedded-json.native.yaml` | `?parameter={"bar":42}` and `?parameter={"type1":"select", "type2":"alert()"}` (each encoded, and browser-style), nested JSON, a 10-level object, arrays, Strapi-style `filters[title][$contains]=select`, an OAuth callback (base64 JSON `state`, `redirect_uri` ending in `?`); the keyword JSON over every method; `{"bar":42}` as controls | JSON-in-ARGS SQLi/XSS, NoSQL operator rules (`$contains`, `$eq`) | Structured query parameters are a common API convention. |
 | `15-methods-json.native.yaml` | the JSON, GraphQL and keyword-query cases over PUT, PATCH, DELETE, HEAD and OPTIONS | method-specific rules; bodies on DELETE/HEAD/OPTIONS | Same content, different method. HEAD and OPTIONS bodies are unusual and many servers ignore or reject them, so a non-200 there may come from the server rather than the WAF. |
 | `16-methods-raw.k6.yaml` | XML, form, YAML, GraphQL and a raw multipart body over PUT, PATCH, DELETE, HEAD and OPTIONS | as 02/03/05, plus method-specific rules | As above. HEAD and OPTIONS bodies are unusual and many servers ignore or reject them, so a non-200 there may come from the server rather than the WAF. |
 | `17-other-ideas.native.yaml` | a SQL example in a KB article, HTML from a rich-text editor, shell commands in a support ticket, `../` Markdown links, `1=1` in a logic exercise, a `JavaScript:` book title, a data: URI, full-width `＜script＞`, JSON in a cookie, a keyword-heavy Referer, a charset parameter, a 30 KB value, 1000 JSON keys, RFC 5322 emails with `'` and `+` | SQLi, XSS, RCE (CRS 932), LFI/traversal (CRS 930), full-width abuse (CRS 920260), arg length/count limits (CRS 920370/920380) | Everyday user content in CMS, helpdesk, education and profile apps. |
@@ -138,7 +172,7 @@ Checked against a local listener: file `01` sent 8 requests, 40 with
 `chain_iterations: 5` and 80 with `repeat: {count: 10, mode: parallel}` on every
 check; file `02` with `--use-k6` gave the same 8, 40 and 80.
 
-## Non-UTF-8 bytes (`13`) and WAFs
+## Non-UTF-8 bytes (`13`, `19`) and WAFs
 
 A WAF that lets `13` through is not producing a false positive: it is not
 validating UTF-8. In OWASP CRS the check is rule 920250
@@ -146,8 +180,19 @@ validating UTF-8. In OWASP CRS the check is rule 920250
 when `tx.crs_validate_utf8_encoding` is `1`. That default was `0` up to CRS
 4.27.0 and is `1` from 4.28.0 (rule 901169). Many commercial WAFs do not validate
 UTF-8 at all. A hit scores 3 (warning), below the default blocking threshold of
-5, so on its own it may log without blocking. These cases only matter once you
-turn UTF-8 validation on.
+5, so on its own it may log without blocking. With the target given as an IP
+address, CRS also scores 3 for a numeric `Host` header (920350), and the two
+together block. These cases only matter once you turn UTF-8 validation on.
+`tools/crs_verify.py --start-crs` checks them that way.
+
+The raw bytes in `19` reach the WAF as sent, and most WAFs write the request
+line into their logs as is. ModSecurity's JSON audit log, for example, then
+holds bytes such as `C0 AF` that are not UTF-8, and a log shipper or parser
+that expects UTF-8 reports a decode error on those lines. That is the test
+working, not a fault in the request. In `conformance-requests.json` MockForge
+shows such a target with each non-ASCII byte written as `\xHH`, as in the
+YAML, so it can be matched to the log line (or use the `X-WAF-FP-Case`
+header).
 
 ## What the CLI supports
 

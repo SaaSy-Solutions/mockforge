@@ -153,6 +153,9 @@ def validate_body(c, where, body=None):
         # A Content-Type list: the payload matches one of the listed types.
         sniff_and_parse(body, where)
         return
+    if ct.startswith("multipart/form-data"):
+        validate_multipart_fields(body, ct, where)
+        return
     if "json" in ct.split(",")[0] or (ct in ("foo/test.abc.xyz", "abc.xyz/xyz.abc") and body.lstrip().startswith(("{", "["))):
         if "graphql" in ct.split(",")[0] and not body.lstrip().startswith("{"):
             parse_graphql(body, where)
@@ -181,6 +184,35 @@ def validate_body(c, where, body=None):
     else:
         # A comma list whose payload matches the second type, or a custom type.
         sniff_and_parse(body, where)
+
+
+def validate_multipart_fields(body, ct, where):
+    """A multipart/form-data body: CRLF line endings, the boundary from the header,
+    and each part parsed by its own Content-Type. A part with a filename is a file
+    upload, which WAFs running OWASP CRS do not inspect, so every part here must be
+    a form field (#79)."""
+    m = re.search(r'boundary=("?)([^";]+)\1', ct)
+    if not m:
+        raise ValueError("multipart Content-Type without a boundary")
+    boundary = m.group(2)
+    if "\r\n" not in body or re.search(r"(?<!\r)\n", body.split(f"--{boundary}--")[0]):
+        raise ValueError("multipart body must use CRLF line endings")
+    parse_multipart(body, where, boundary)
+    for i, part in enumerate(body.split(f"--{boundary}")[1:-1]):
+        head, _, content = part[2:].partition("\r\n\r\n")
+        content = content[:-2] if content.endswith("\r\n") else content
+        if "filename=" in head:
+            raise ValueError(f"part {i} has a filename (a file upload, which CRS does not inspect); make it a field")
+        pm = re.search(r"(?im)^Content-Type:\s*(.+)$", head)
+        part_ct = pm.group(1).strip() if pm else "text/plain"
+        sub = {"name": f"part{i}", "body": content, "headers": {"Content-Type": part_ct}}
+        if part_ct.lower().startswith("multipart/"):
+            parse_multipart(content.replace("\r\n", "\n"), f"{where}/part{i}")
+            stats["embedded"] += 1
+        elif part_ct.lower().startswith("text/plain"):
+            pass
+        else:
+            validate_body(sub, f"{where}/part{i}")
 
 
 def validate_path(c, where):

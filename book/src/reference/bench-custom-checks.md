@@ -146,7 +146,8 @@ HTTP/1.1 client rather than reqwest, because reqwest lowercases names and
 groups repeats. That client sends exactly the headers you list, plus `Host`
 and `Content-Length` when you do not list them (no `Accept`, no
 `User-Agent`). It does not follow redirects, does not use proxy settings,
-and opens one connection per request. It honours `--skip-tls-verify`. It
+and opens one connection per request. It honours `--insecure`, including for
+servers with an X.509 v1 self-signed certificate. It
 cannot send `upload`/`uploads` (use `body_file` with a multipart body and a
 `Content-Type: multipart/form-data; boundary=...` header instead), and the
 bench refuses the combination at load time.
@@ -175,6 +176,11 @@ Percent-encoded input (`%C0%AF`, `%E9`) needs no `raw_path`; a plain `path`
 passes it through unchanged. A plain `path` is parsed as a URL, so a literal
 space in it is sent as `%20` and a `"` as `%22`; use `raw_path` to send a raw
 `"`.
+
+In `--export-requests` output (`conformance-requests.json`) a `raw_path` check's
+`url` is the target that was sent, with any byte that is not printable ASCII
+written as `\xHH` and a backslash as `\\`, as in the YAML. A header sent more
+than once (a header list) shows as an array of its values in send order.
 
 ### Per-executor behaviour
 

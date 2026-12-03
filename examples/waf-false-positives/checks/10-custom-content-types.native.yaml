@@ -21,7 +21,7 @@ custom_checks:
         "note": "select a type, then alert the team",
         "child": {
           "level": 2,
-          "note": "meet at Union Station, then select a seat",
+          "note": "meet at Union Station, then select a seat from the map",
           "child": {
             "level": 3,
             "note": "drop off the package at the front desk",
@@ -90,7 +90,7 @@ custom_checks:
           "note": "select a type, then alert the team",
           "child": {
             "level": 2,
-            "note": "meet at Union Station, then select a seat",
+            "note": "meet at Union Station, then select a seat from the map",
             "child": {
               "level": 3,
               "note": "drop off the package at the front desk",
@@ -148,7 +148,7 @@ custom_checks:
           "note": "select a type, then alert the team",
           "child": {
             "level": 2,
-            "note": "meet at Union Station, then select a seat",
+            "note": "meet at Union Station, then select a seat from the map",
             "child": {
               "level": 3,
               "note": "drop off the package at the front desk",
@@ -206,7 +206,7 @@ custom_checks:
           "note": "select a type, then alert the team",
           "child": {
             "level": 2,
-            "note": "meet at Union Station, then select a seat",
+            "note": "meet at Union Station, then select a seat from the map",
             "child": {
               "level": 3,
               "note": "drop off the package at the front desk",
@@ -248,7 +248,7 @@ custom_checks:
           }
         }
       }
-  # multipart/form-data whose parts are typed foo/test.abc.xyz
+  # multipart/form-data whose two form-field parts are typed foo/test.abc.xyz
   # (for a multipart body under a custom top-level type, see 11-custom-content-types.k6.yaml)
   - name: 'custom:custom-ct-multipart-part-foo_test.abc.xyz'
     method: POST
@@ -256,13 +256,8 @@ custom_checks:
     expected_status: 200
     headers:
       X-WAF-FP-Case: 'custom-ct-multipart-part-foo_test.abc.xyz'
-    uploads:
-      - path: '../bodies/nested.json'
-        content_type: 'foo/test.abc.xyz'
-        field_name: 'doc'
-      - path: '../bodies/order.xml'
-        content_type: 'foo/test.abc.xyz'
-        field_name: 'order'
+      Content-Type: 'multipart/form-data; boundary=fp-outer-79'
+    body_file: '../bodies/mp-custom-foo_test.abc.xyz.txt'
   # 10-level JSON declared as abc.xyz/xyz.abc
   - name: 'custom:custom-ct-json-abc.xyz_xyz.abc'
     method: POST
@@ -277,7 +272,7 @@ custom_checks:
         "note": "select a type, then alert the team",
         "child": {
           "level": 2,
-          "note": "meet at Union Station, then select a seat",
+          "note": "meet at Union Station, then select a seat from the map",
           "child": {
             "level": 3,
             "note": "drop off the package at the front desk",
@@ -346,7 +341,7 @@ custom_checks:
           "note": "select a type, then alert the team",
           "child": {
             "level": 2,
-            "note": "meet at Union Station, then select a seat",
+            "note": "meet at Union Station, then select a seat from the map",
             "child": {
               "level": 3,
               "note": "drop off the package at the front desk",
@@ -404,7 +399,7 @@ custom_checks:
           "note": "select a type, then alert the team",
           "child": {
             "level": 2,
-            "note": "meet at Union Station, then select a seat",
+            "note": "meet at Union Station, then select a seat from the map",
             "child": {
               "level": 3,
               "note": "drop off the package at the front desk",
@@ -462,7 +457,7 @@ custom_checks:
           "note": "select a type, then alert the team",
           "child": {
             "level": 2,
-            "note": "meet at Union Station, then select a seat",
+            "note": "meet at Union Station, then select a seat from the map",
             "child": {
               "level": 3,
               "note": "drop off the package at the front desk",
@@ -504,7 +499,7 @@ custom_checks:
           }
         }
       }
-  # multipart/form-data whose parts are typed abc.xyz/xyz.abc
+  # multipart/form-data whose two form-field parts are typed abc.xyz/xyz.abc
   # (for a multipart body under a custom top-level type, see 11-custom-content-types.k6.yaml)
   - name: 'custom:custom-ct-multipart-part-abc.xyz_xyz.abc'
     method: POST
@@ -512,10 +507,5 @@ custom_checks:
     expected_status: 200
     headers:
       X-WAF-FP-Case: 'custom-ct-multipart-part-abc.xyz_xyz.abc'
-    uploads:
-      - path: '../bodies/nested.json'
-        content_type: 'abc.xyz/xyz.abc'
-        field_name: 'doc'
-      - path: '../bodies/order.xml'
-        content_type: 'abc.xyz/xyz.abc'
-        field_name: 'order'
+      Content-Type: 'multipart/form-data; boundary=fp-outer-79'
+    body_file: '../bodies/mp-custom-abc.xyz_xyz.abc.txt'

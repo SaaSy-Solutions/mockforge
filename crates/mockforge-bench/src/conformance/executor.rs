@@ -232,11 +232,81 @@ struct CheckResult {
 struct CapturedExchange {
     method: String,
     url: String,
-    request_headers: HashMap<String, String>,
+    /// Name to value; a name sent more than once (a header list, #1767)
+    /// maps to the array of its values in send order.
+    request_headers: serde_json::Map<String, serde_json::Value>,
     request_body: String,
     response_status: u16,
     response_headers: HashMap<String, String>,
     response_body: String,
+}
+
+/// The longest prefix of `s` that is at most `max` bytes and ends on a
+/// character boundary, so truncating a body never panics on multi-byte text.
+fn truncate_at_char_boundary(s: &str, max: usize) -> &str {
+    if s.len() <= max {
+        return s;
+    }
+    let mut end = max;
+    while !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    &s[..end]
+}
+
+/// Request headers for the export: name to value, and a name that repeats
+/// (case-insensitively, as HTTP compares them) to the array of its values in
+/// send order, so two `Content-Type` lines show as two (#79).
+fn report_headers(headers: &[(String, String)]) -> serde_json::Map<String, serde_json::Value> {
+    let mut out = serde_json::Map::new();
+    for (name, value) in headers {
+        let key = out.keys().find(|k| k.eq_ignore_ascii_case(name)).cloned();
+        match key.and_then(|k| out.get_mut(&k)) {
+            Some(serde_json::Value::Array(vals)) => vals.push(value.clone().into()),
+            Some(existing) => {
+                let first = existing.take();
+                *existing = serde_json::Value::Array(vec![first, value.clone().into()]);
+            }
+            None => {
+                out.insert(name.clone(), value.clone().into());
+            }
+        }
+    }
+    out
+}
+
+/// Bytes of a request target as text: printable ASCII as is, a backslash as
+/// `\\`, anything else as `\xHH` (the `raw_path` escape syntax), so a target
+/// with invalid UTF-8 is shown exactly instead of being lost or mangled.
+fn escape_target_bytes(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len());
+    for &b in bytes {
+        match b {
+            b'\\' => out.push_str("\\\\"),
+            0x21..=0x7e => out.push(b as char),
+            _ => out.push_str(&format!("\\x{b:02X}")),
+        }
+    }
+    out
+}
+
+/// The URL the report shows for a check: the request URL, or for a
+/// `raw_path` check the target that goes on the wire (escaped, see
+/// [`escape_target_bytes`]) after the target's origin and base path.
+fn report_url(base_url: &str, check: &ConformanceCheck, url: String) -> String {
+    let Some(segs) = check.wire.as_ref().and_then(|w| w.raw_path.as_ref()) else {
+        return url;
+    };
+    let mut target = Vec::new();
+    for seg in segs {
+        match seg {
+            super::custom::RawSeg::Bytes(b) => target.extend_from_slice(b),
+            super::custom::RawSeg::Token(t) => {
+                target.extend_from_slice(format!("${{{t}}}").as_bytes())
+            }
+        }
+    }
+    format!("{}{}", base_url.trim_end_matches('/'), escape_target_bytes(&target))
 }
 
 /// Native conformance executor using reqwest
@@ -1166,6 +1236,10 @@ impl NativeConformanceExecutor {
         let url = format!("{}{}", base_url.trim_end_matches('/'), check.path);
 
         let mut request = self.client.request(check.method.clone(), &url);
+        // What the report shows as the URL. For a `raw_path` check it is the
+        // target actually sent, with non-printable and non-ASCII bytes
+        // written as `\xHH` (#79): `check.path` is only a label there.
+        let url = report_url(&base_url, check, url);
 
         // Add headers
         for (name, value) in &check.headers {
@@ -1362,7 +1436,7 @@ impl NativeConformanceExecutor {
             Some(CapturedExchange {
                 method: check.method.to_string(),
                 url: url.clone(),
-                request_headers: check.headers.iter().cloned().collect(),
+                request_headers: report_headers(&check.headers),
                 // Round 45 (#79) — Srikanth on 0.3.189: showed a 13MB
                 // multipart upload getting cut mid-PEM at the 2000-byte
                 // cap. Bump to 64KB so a single PEM cert + headers fits
@@ -1373,7 +1447,7 @@ impl NativeConformanceExecutor {
                 request_body: if req_body_str.len() > 65536 {
                     format!(
                         "{}\n<truncated at 65536 bytes; full body was {} bytes>",
-                        &req_body_str[..65536],
+                        truncate_at_char_boundary(&req_body_str, 65536),
                         req_body_str.len()
                     )
                 } else {
@@ -1384,7 +1458,7 @@ impl NativeConformanceExecutor {
                 response_body: if resp_body.len() > 65536 {
                     format!(
                         "{}\n<truncated at 65536 bytes; full body was {} bytes>",
-                        &resp_body[..65536],
+                        truncate_at_char_boundary(&resp_body, 65536),
                         resp_body.len()
                     )
                 } else {
@@ -1427,7 +1501,7 @@ impl NativeConformanceExecutor {
                     status,
                     headers: resp_headers,
                     body: if resp_body.len() > 500 {
-                        format!("{}...", &resp_body[..500])
+                        format!("{}...", truncate_at_char_boundary(&resp_body, 500))
                     } else {
                         resp_body
                     },
@@ -3094,6 +3168,48 @@ custom_checks:
             body: None,
             validation: CheckValidation::ExactStatus(200),
         }
+    }
+
+    // #79: the export showed `check.path` for a `raw_path` check, so the raw
+    // bytes that went out (C0 AF, a lone E9) were invisible in the report.
+    #[test]
+    fn report_url_shows_raw_path_bytes_escaped() {
+        let check = wire_check(vec![], Some("/waf-fp/encoding?sep=\\xC0\\xAF&a=\\\\b"));
+        let url = report_url("https://waf.example/base/", &check, "unused".into());
+        assert_eq!(url, "https://waf.example/base/waf-fp/encoding?sep=\\xC0\\xAF&a=\\\\b");
+        let plain = wire_check(vec![("A", "1")], None);
+        assert_eq!(report_url("http://h", &plain, "http://h/p".into()), "http://h/p");
+    }
+
+    // #79: two Content-Type lines (a header list) were collapsed to the last
+    // one in conformance-requests.json.
+    #[test]
+    fn report_headers_keeps_repeated_names() {
+        let h = vec![
+            ("X-WAF-FP-Case".to_string(), "dup".to_string()),
+            ("Content-Type".to_string(), "application/json".to_string()),
+            ("content-type".to_string(), "application/xml".to_string()),
+            ("Content-Type".to_string(), "text/plain".to_string()),
+        ];
+        let out = serde_json::Value::Object(report_headers(&h));
+        assert_eq!(
+            out,
+            serde_json::json!({
+                "X-WAF-FP-Case": "dup",
+                "Content-Type": ["application/json", "application/xml", "text/plain"],
+            })
+        );
+    }
+
+    // Slicing a body at a fixed byte offset panicked ("byte index 500 is not
+    // a char boundary") when a multi-byte character straddled it.
+    #[test]
+    fn truncate_at_char_boundary_never_splits_a_character() {
+        let body = format!("{}é tail", "a".repeat(499)); // é is bytes 499..501
+        assert_eq!(truncate_at_char_boundary(&body, 500), "a".repeat(499));
+        assert_eq!(truncate_at_char_boundary("short", 500), "short");
+        let cjk = "語".repeat(30_000);
+        assert!(truncate_at_char_boundary(&cjk, 65536).len() <= 65536);
     }
 
     fn ctx_with(var: &str, value: &str) -> ChainContext {

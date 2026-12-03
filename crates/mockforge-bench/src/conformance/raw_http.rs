@@ -218,32 +218,32 @@ impl rustls::client::danger::ServerCertVerifier for NoVerify {
         Ok(rustls::client::danger::ServerCertVerified::assertion())
     }
 
+    // Not checked either: checking the handshake signature parses the
+    // certificate, and webpki rejects some that `--insecure` must accept, such
+    // as the X.509 v1 self-signed certificates many appliances and WAF images
+    // ship ("UnsupportedCertVersion"). The reqwest path accepted those while
+    // this one failed every `raw_path` / header-list check (#79).
     fn verify_tls12_signature(
         &self,
-        message: &[u8],
-        cert: &rustls::pki_types::CertificateDer<'_>,
-        dss: &rustls::DigitallySignedStruct,
+        _message: &[u8],
+        _cert: &rustls::pki_types::CertificateDer<'_>,
+        _dss: &rustls::DigitallySignedStruct,
     ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
-        rustls::crypto::verify_tls12_signature(
-            message,
-            cert,
-            dss,
-            &self.0.signature_verification_algorithms,
-        )
+        Ok(rustls::client::danger::HandshakeSignatureValid::assertion())
     }
 
+    // Not checked either: checking the handshake signature parses the
+    // certificate, and webpki rejects some that `--insecure` must accept, such
+    // as the X.509 v1 self-signed certificates many appliances and WAF images
+    // ship ("UnsupportedCertVersion"). The reqwest path accepted those while
+    // this one failed every `raw_path` / header-list check (#79).
     fn verify_tls13_signature(
         &self,
-        message: &[u8],
-        cert: &rustls::pki_types::CertificateDer<'_>,
-        dss: &rustls::DigitallySignedStruct,
+        _message: &[u8],
+        _cert: &rustls::pki_types::CertificateDer<'_>,
+        _dss: &rustls::DigitallySignedStruct,
     ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
-        rustls::crypto::verify_tls13_signature(
-            message,
-            cert,
-            dss,
-            &self.0.signature_verification_algorithms,
-        )
+        Ok(rustls::client::danger::HandshakeSignatureValid::assertion())
     }
 
     fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
@@ -460,6 +460,107 @@ fn find_subslice(hay: &[u8], needle: &[u8]) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // #79: with `--insecure`, the raw client (raw_path / header lists) still
+    // parsed the server certificate to check the handshake signature, and
+    // webpki refuses X.509 v1 certificates, the kind `openssl x509 -req`
+    // makes and many WAF images serve. Every such check failed with
+    // "UnsupportedCertVersion" while the reqwest path accepted the server.
+    #[tokio::test]
+    async fn insecure_raw_request_accepts_a_v1_certificate() {
+        use rustls::pki_types::pem::PemObject as _;
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+        let dir = tempfile::tempdir().unwrap();
+        let (key, csr, crt) =
+            (dir.path().join("k.pem"), dir.path().join("c.csr"), dir.path().join("c.pem"));
+        let openssl = |args: &[&str]| {
+            std::process::Command::new("openssl")
+                .args(args)
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status()
+                .map(|s| s.success())
+                .unwrap_or(false)
+        };
+        let p = |x: &std::path::PathBuf| x.to_str().unwrap().to_string();
+        let made = openssl(&["genrsa", "-out", &p(&key), "2048"])
+            && openssl(&[
+                "req",
+                "-new",
+                "-key",
+                &p(&key),
+                "-subj",
+                "/CN=waf.test",
+                "-out",
+                &p(&csr),
+            ])
+            && openssl(&[
+                "x509",
+                "-req",
+                "-in",
+                &p(&csr),
+                "-signkey",
+                &p(&key),
+                "-days",
+                "2",
+                "-out",
+                &p(&crt),
+            ]);
+        if !made {
+            eprintln!("skipping: the openssl command is not available");
+            return;
+        }
+        let certs = vec![rustls::pki_types::CertificateDer::from_pem_file(&crt).unwrap()];
+        let key = rustls::pki_types::PrivateKeyDer::from_pem_file(&key).unwrap();
+        // `with_single_cert` parses the certificate (and refuses v1), so serve
+        // it through a resolver that hands it out as is.
+        #[derive(Debug)]
+        struct Fixed(Arc<rustls::sign::CertifiedKey>);
+        impl rustls::server::ResolvesServerCert for Fixed {
+            fn resolve(
+                &self,
+                _hello: rustls::server::ClientHello<'_>,
+            ) -> Option<Arc<rustls::sign::CertifiedKey>> {
+                Some(self.0.clone())
+            }
+        }
+        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let signing_key = provider.key_provider.load_private_key(key).unwrap();
+        let certified = Arc::new(rustls::sign::CertifiedKey::new(certs, signing_key));
+        let server_cfg = rustls::ServerConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_no_client_auth()
+            .with_cert_resolver(Arc::new(Fixed(certified)));
+        let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(server_cfg));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let (tcp, _) = listener.accept().await.unwrap();
+            let mut tls = acceptor.accept(tcp).await.unwrap();
+            let mut buf = [0u8; 4096];
+            let _ = tls.read(&mut buf).await;
+            let _ = tls
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
+                .await;
+            let _ = tls.shutdown().await;
+        });
+
+        let base = url::Url::parse(&format!("https://127.0.0.1:{port}")).unwrap();
+        let req = RawRequest {
+            method: "GET",
+            target: b"/waf-fp/encoding?sep=\xc0\xaf",
+            headers: &[],
+            body: b"",
+        };
+        let opts = RawOptions {
+            skip_tls_verify: true,
+            guard: None,
+        };
+        let resp = send(&base, &req, opts).await.expect("insecure request to a v1-cert server");
+        assert_eq!(resp.status, 200);
+    }
 
     #[test]
     fn request_bytes_keep_header_order_repeats_and_case() {
