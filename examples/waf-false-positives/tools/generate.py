@@ -624,8 +624,9 @@ def main():
         check("get-surrogate", "GET", "/waf-fp/encoding?ch=%ED%A0%80",
               comment="ED A0 80 encodes U+D800, a UTF-16 surrogate; surrogates are not allowed in UTF-8\n"
                       "(CESU-8 / Java 'modified UTF-8' produce these)"),
-        check("get-above-max", "GET", "/waf-fp/encoding?ch=%F4%90%80%80",
-              comment="F4 90 80 80 would be U+110000, above the Unicode maximum, so invalid"),
+        check("get-above-max", "GET", "/waf-fp/encoding?ch=%F5%80%80%80",
+              comment="F5 80 80 80 would be U+140000, above the Unicode maximum (U+10FFFF), so invalid.\n"
+                      "(The smallest such sequence, F4 90 80 80, gets past ModSecurity's UTF-8 check.)"),
         check("get-invalid-lead-ff", "GET", "/waf-fp/encoding?b=%FF%FE",
               comment="FF and FE never appear in UTF-8 (they look like a UTF-16 BOM)"),
         check("get-truncated", "GET", "/waf-fp/encoding?city=Montr%C3",

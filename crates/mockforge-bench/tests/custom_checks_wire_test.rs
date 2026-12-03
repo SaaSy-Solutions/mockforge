@@ -654,6 +654,17 @@ async fn the_waf_false_positive_pack_loads_and_sends_on_both_executors() {
         let report = exec.execute().await.unwrap();
         assert!(report.failure_details().is_empty(), "{f:?}: {:?}", report.failure_details());
         assert_eq!(l.seen.lock().unwrap().len(), n, "{f:?}: native request count");
+        // #79: a multipart part with a filename is a file upload, and WAFs
+        // running OWASP CRS do not inspect file contents, so such a case can
+        // never be flagged. Every multipart payload in the pack is a field.
+        for c in l.seen.lock().unwrap().iter() {
+            let body = &c.raw[c.head_end()..];
+            assert!(
+                find(body, b"filename=").is_none(),
+                "{f:?}: a request sends a multipart file part, which CRS does not inspect: {}",
+                String::from_utf8_lossy(c.request_line())
+            );
+        }
 
         let has_uploads =
             cfg.custom_checks.iter().any(|c| c.upload.is_some() || !c.uploads.is_empty());

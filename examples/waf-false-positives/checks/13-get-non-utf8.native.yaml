@@ -58,10 +58,11 @@ custom_checks:
     expected_status: 200
     headers:
       X-WAF-FP-Case: 'get-surrogate'
-  # F4 90 80 80 would be U+110000, above the Unicode maximum, so invalid
+  # F5 80 80 80 would be U+140000, above the Unicode maximum (U+10FFFF), so invalid.
+  # (The smallest such sequence, F4 90 80 80, gets past ModSecurity's UTF-8 check.)
   - name: 'custom:get-above-max'
     method: GET
-    path: '/waf-fp/encoding?ch=%F4%90%80%80'
+    path: '/waf-fp/encoding?ch=%F5%80%80%80'
     expected_status: 200
     headers:
       X-WAF-FP-Case: 'get-above-max'
