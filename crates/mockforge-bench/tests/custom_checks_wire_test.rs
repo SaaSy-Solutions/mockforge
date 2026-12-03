@@ -658,6 +658,10 @@ async fn the_waf_false_positive_pack_loads_and_sends_on_both_executors() {
         // running OWASP CRS do not inspect file contents, so such a case can
         // never be flagged. Every multipart payload in the pack is a field.
         for c in l.seen.lock().unwrap().iter() {
+            let head = c.raw[..c.head_end()].to_ascii_lowercase();
+            if find(&head, b"content-type: multipart/").is_none() {
+                continue;
+            }
             let body = &c.raw[c.head_end()..];
             assert!(
                 find(body, b"filename=").is_none(),
