@@ -6,8 +6,8 @@ This guide covers how to run MockForge using Docker and Docker Compose for both 
 
 ### Pull the prebuilt image (fastest)
 
-Images are published to GitHub Container Registry on every push to
-`main` and on every semver tag. Currently `linux/amd64` only; arm64
+Images are published to GitHub Container Registry from protected `main`
+commits and `v*` release tags. Currently `linux/amd64` only; arm64
 builds are on the roadmap. No auth is needed to pull.
 
 ```bash
@@ -15,7 +15,7 @@ builds are on the roadmap. No auth is needed to pull.
 docker pull ghcr.io/saasy-solutions/mockforge:latest
 
 # Or pin a release
-docker pull ghcr.io/saasy-solutions/mockforge:0.3.116
+docker pull ghcr.io/saasy-solutions/mockforge:0.3.252
 
 # Run with the default example spec + admin UI
 docker run --rm -p 3000:3000 -p 3001:3001 -p 50051:50051 -p 9080:9080 \
