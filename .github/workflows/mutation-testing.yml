@@ -1,0 +1,176 @@
+name: Mutation Testing
+
+# Cron disabled — runner queue contention; manual workflow_dispatch still works.
+on:
+  workflow_dispatch:
+    inputs:
+      crate:
+        description: 'Specific crate to test (or "all" for all crates)'
+        required: false
+        default: 'mockforge-core'
+      timeout:
+        description: 'Timeout per mutant in seconds'
+        required: false
+        default: '60'
+
+# If a cron tick fires while the previous tick is still running, supersede the
+# older one — the input is just "latest main", no value in running both.
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  mutation-test:
+    name: Mutation Testing
+    runs-on: [self-hosted, linux, x64, rust]
+    timeout-minutes: 180
+
+    strategy:
+      fail-fast: false
+      matrix:
+        crate:
+          - mockforge-core
+          - mockforge-http
+          - mockforge-schema
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+
+      - name: Install Rust toolchain
+        uses: ./.github/actions/rust-toolchain
+
+      - name: Install protoc
+        run: 'dpkg -s protobuf-compiler libfontconfig1-dev libglib2.0-dev libgtk-3-dev libsoup2.4-dev libasound2-dev libwebkit2gtk-4.1-dev libjavascriptcoregtk-4.1-dev > /dev/null 2>&1 || { echo "::error::Required system deps missing on self-hosted runner. Run on the runner host: sudo apt-get install -y protobuf-compiler libfontconfig1-dev libglib2.0-dev libgtk-3-dev libsoup2.4-dev libasound2-dev libwebkit2gtk-4.1-dev libjavascriptcoregtk-4.1-dev"; exit 1; }'
+
+      - name: Install cargo-mutants
+        run: cargo install cargo-mutants
+
+      # No Swatinem/rust-cache: it wrote target tarballs to the org's billed
+      # GitHub storage. No shared CARGO_TARGET_DIR either: cargo-mutants
+      # builds each mutant in its own copied tree with its own target.
+
+      - name: Run mutation testing on ${{ matrix.crate }}
+        if: github.event.inputs.crate == 'all' || github.event.inputs.crate == matrix.crate || github.event.inputs.crate == ''
+        working-directory: crates/${{ matrix.crate }}
+        run: |
+          cargo mutants \
+            --timeout ${{ github.event.inputs.timeout || 60 }} \
+            --jobs 2 \
+            --output mutation-results \
+            --json mutation-report.json \
+            2>&1 | tee mutation-output.log
+
+      - name: Generate mutation score
+        if: always()
+        working-directory: crates/${{ matrix.crate }}
+        run: |
+          if [ -f mutation-report.json ]; then
+            # Parse JSON report to calculate mutation score
+            caught=$(jq '[.outcomes[] | select(.outcome == "Killed" or .outcome == "Timeout")] | length' mutation-report.json)
+            survived=$(jq '[.outcomes[] | select(.outcome == "Missed")] | length' mutation-report.json)
+            total=$((caught + survived))
+
+            if [ $total -gt 0 ]; then
+              score=$(echo "scale=2; $caught * 100 / $total" | bc)
+              echo "## 🧬 Mutation Testing Results for ${{ matrix.crate }}" >> $GITHUB_STEP_SUMMARY
+              echo "" >> $GITHUB_STEP_SUMMARY
+              echo "| Metric | Value |" >> $GITHUB_STEP_SUMMARY
+              echo "|--------|-------|" >> $GITHUB_STEP_SUMMARY
+              echo "| Caught (Killed/Timeout) | $caught |" >> $GITHUB_STEP_SUMMARY
+              echo "| Survived (Missed) | $survived |" >> $GITHUB_STEP_SUMMARY
+              echo "| Total Mutants | $total |" >> $GITHUB_STEP_SUMMARY
+              echo "| **Mutation Score** | **${score}%** |" >> $GITHUB_STEP_SUMMARY
+              echo "" >> $GITHUB_STEP_SUMMARY
+
+              # Set threshold (configurable)
+              threshold=70
+              if (( $(echo "$score < $threshold" | bc -l) )); then
+                echo "::warning::Mutation score ($score%) is below threshold ($threshold%)"
+              fi
+            fi
+          else
+            echo "No mutation report found" >> $GITHUB_STEP_SUMMARY
+          fi
+
+      - name: Upload mutation results
+        if: always()
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: mutation-results-${{ matrix.crate }}
+          path: |
+            crates/${{ matrix.crate }}/mutation-results/
+            crates/${{ matrix.crate }}/mutation-report.json
+            crates/${{ matrix.crate }}/mutation-output.log
+          # Handoff to aggregate-results in this run only.
+          retention-days: 1
+
+  aggregate-results:
+    name: Aggregate Mutation Results
+    needs: mutation-test
+    runs-on: [self-hosted, linux, x64, rust]
+    timeout-minutes: 15
+    if: always()
+
+    steps:
+      - name: Download all mutation results
+        uses: actions/download-artifact@v8
+        with:
+          pattern: mutation-results-*
+          path: results
+
+      - name: Generate combined report
+        run: |
+          echo "# 🧬 Mutation Testing Summary" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "| Crate | Caught | Survived | Score |" >> $GITHUB_STEP_SUMMARY
+          echo "|-------|--------|----------|-------|" >> $GITHUB_STEP_SUMMARY
+
+          total_caught=0
+          total_survived=0
+
+          for dir in results/mutation-results-*/; do
+            crate=$(basename "$dir" | sed 's/mutation-results-//')
+            if [ -f "$dir/mutation-report.json" ]; then
+              caught=$(jq '[.outcomes[] | select(.outcome == "Killed" or .outcome == "Timeout")] | length' "$dir/mutation-report.json")
+              survived=$(jq '[.outcomes[] | select(.outcome == "Missed")] | length' "$dir/mutation-report.json")
+              total=$((caught + survived))
+              if [ $total -gt 0 ]; then
+                score=$(echo "scale=2; $caught * 100 / $total" | bc)
+                echo "| $crate | $caught | $survived | ${score}% |" >> $GITHUB_STEP_SUMMARY
+                total_caught=$((total_caught + caught))
+                total_survived=$((total_survived + survived))
+              fi
+            fi
+          done
+
+          echo "" >> $GITHUB_STEP_SUMMARY
+          overall_total=$((total_caught + total_survived))
+          if [ $overall_total -gt 0 ]; then
+            overall_score=$(echo "scale=2; $total_caught * 100 / $overall_total" | bc)
+            echo "**Overall Mutation Score: ${overall_score}%**" >> $GITHUB_STEP_SUMMARY
+          fi
+
+      - name: Create issue for low mutation score
+        if: always()
+        uses: actions/github-script@v9
+        with:
+          script: |
+            // This runs only on scheduled workflows
+            if (context.eventName !== 'schedule') return;
+
+            // Check if there's an existing open issue
+            const { data: issues } = await github.rest.issues.listForRepo({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              labels: 'mutation-testing',
+              state: 'open'
+            });
+
+            // Only create issue if mutation score is significantly low
+            // This would need to read from the artifacts in a real implementation
+            console.log('Mutation testing completed. Review results in workflow summary.');

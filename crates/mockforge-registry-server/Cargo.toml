@@ -1,0 +1,246 @@
+[package]
+rust-version.workspace = true
+name = "mockforge-registry-server"
+version.workspace = true
+edition = "2021"
+resolver = "2"
+authors.workspace = true
+description = "Plugin registry server for MockForge"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/SaaSy-Solutions/mockforge"
+homepage = "https://mockforge.dev"
+documentation = "https://docs.rs/mockforge-registry-server"
+readme = "README.md"
+keywords = ["mock", "api", "testing", "registry", "plugin"]
+categories = ["development-tools", "web-programming"]
+publish = false
+
+[features]
+# Default build is the full multi-tenant SaaS server.
+default = ["saas"]
+
+# Bundles every SaaS-only integration. This is the ONLY supported build
+# configuration for this crate: `stripe`, `email`, `storage-s3`, and
+# `cache-redis` are referenced unconditionally across the crate, so a
+# slimmed-down build (`--no-default-features --features postgres`) does not
+# compile — a `compile_error!` in `lib.rs` enforces this with an actionable
+# message. This is intentional: `mockforge-registry-server` is the SaaS binary,
+# and the OSS-friendly registry library is `mockforge-registry-core` (consumed
+# by `mockforge-ui`). OSS consumers should depend on `mockforge-registry-core`,
+# not feature-slice this crate. Context: #644.
+saas = [
+  "postgres",
+  "storage-s3",
+  "stripe",
+  "email",
+  "oauth",
+  "saml",
+  "cache-redis",
+  "platform-signing-aws-kms",
+  "sentry",
+]
+
+# Server-side error tracking via Sentry. Delegates to the shared helper in
+# `mockforge-observability` (PR #643) so registry-server, mockforge-cli, and
+# any future binary share one source of truth on env var names + defaults.
+# No-op at runtime when SENTRY_DSN is unset, so this stays on in the saas
+# rollup without forcing OSS users to stand up a Sentry account.
+sentry = ["mockforge-observability/sentry"]
+
+# HSM-backed platform signing-root rotation via AWS KMS (Issue #550).
+# Off in OSS builds — the registry can still load + verify rotation
+# events emitted by the cloud control plane without minting them.
+platform-signing-aws-kms = ["mockforge-platform-signing/aws-kms"]
+
+# Storage backends. Exactly one should be enabled per consumer.
+postgres = ["sqlx/postgres"]
+sqlite = ["sqlx/sqlite"]
+
+# Object storage for plugin artifacts (AWS S3).
+storage-s3 = ["dep:aws-sdk-s3", "dep:aws-config"]
+
+# Stripe billing integration.
+stripe = ["dep:async-stripe"]
+
+# SMTP email sending for verification, password reset, invites.
+email = ["dep:lettre"]
+
+# OAuth 2.0 social login (Google, GitHub, etc.).
+oauth = ["dep:oauth2"]
+
+# SAML 2.0 SSO for enterprise customers.
+saml = ["dep:quick-xml", "dep:x509-parser", "dep:rustls-pemfile", "dep:bergshamra"]
+
+# Redis cache for sessions, rate limiting, and hot data.
+cache-redis = ["dep:redis"]
+
+[dependencies]
+# Web framework
+axum = { version = "0.8", features = ["ws", "multipart", "macros"] }
+tokio = { version = "1.52", features = ["full"] }
+tower = "0.5"
+tower-http = { version = "0.6", features = ["cors", "trace", "compression-full"] }
+
+# Database — storage backend enabled via features (`postgres` or `sqlite`).
+sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio-rustls", "uuid", "chrono", "migrate", "rust_decimal"] }
+
+# Serialization
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+serde_yaml = { version = "0.9" }
+
+# Authentication
+jsonwebtoken = "9.2"
+bcrypt = "0.15"
+totp-lite = "2.0" # TOTP (Time-based One-Time Password) for 2FA
+qrcode = "0.14" # QR code generation for 2FA setup
+data-encoding = "2.11" # Base32 encoding for TOTP secrets
+rand = { workspace = true } # Random number generation for tokens
+
+# Storage (feature: `storage-s3`)
+aws-sdk-s3 = { version = "1.124", optional = true, default-features = false, features = ["sigv4a", "http-1x", "default-https-client", "rt-tokio"] }
+aws-config = { version = "1.1", optional = true }
+
+# Utilities
+anyhow = "1.0"
+thiserror = "1.0"
+# CLI parsing for the one-shot operator binary (rotate-platform-key, #568).
+clap = { version = "4", features = ["derive"] }
+async-trait = "0.1"
+uuid = { version = "1.23", features = ["v4", "serde"] }
+chrono = { version = "0.4", features = ["serde"] }
+chrono-tz = "0.10"
+cron = "0.15"
+hickory-resolver = { version = "0.26", default-features = false, features = ["tokio", "system-config"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+rust_decimal = "1.42"
+
+# Config
+config = "0.14"
+dotenvy = "0.15"
+
+# Security
+ring = "0.17"
+hex = "0.4"
+base64 = { version = "0.21", features = ["default"] }
+sha2 = "0.10"
+hmac = "0.12" # Stripe webhook signature verification (#1456)
+sha1 = "0.10" # For TOTP (totp-lite 2.0 requires explicit hash types)
+
+# WASM artifact validation for the plugin security scanner worker.
+wasmparser = "0.239"
+
+# Ed25519 helpers for the publisher-key management handler (length check
+# + public_key bytes constant). Actual verification lives in the core crate.
+ed25519-dalek = { version = "3", default-features = false }
+
+# Canonical JSON (RFC 8785) for SBOM signature verification at publish
+# time. Sourced from `[workspace.dependencies]` so every JCS consumer
+# in the workspace locks onto the same version — bytes have to be
+# byte-identical across sign and verify or signatures silently reject.
+serde_jcs = { workspace = true }
+
+# OSV bulk-dump support for the osv_sync worker: per-ecosystem advisory
+# zips from https://osv.dev/data.
+zip = { version = "9.0.4", default-features = false, features = ["deflate"] }
+
+# Validation
+validator = { version = "0.20", features = ["derive"] }
+
+# Rate limiting
+governor = "0.6"
+# Redis (feature: `cache-redis`)
+redis = { version = "0.24", features = ["tokio-comp", "connection-manager"], optional = true }
+
+# SAML 2.0 for SSO (feature: `saml`)
+# Pulled in for the `saml` feature; the current SAML parse/emit path uses
+# regex + `format!` templates, so quick-xml is not yet called (kept for the
+# planned move to a real XML parser). Held at >= 0.41 to clear the
+# RUSTSEC-2026-0194 / -0195 DoS advisories on the direct dep (#919).
+quick-xml = { version = "0.41", features = ["serialize", "overlapped-lists"], optional = true }
+regex = "1.10"
+url = { workspace = true }
+urlencoding = "2.1"
+# X.509 certificate handling (feature: `saml`)
+x509-parser = { version = "0.17", optional = true }
+rustls-pemfile = { version = "2.0", optional = true }
+# XML-DSig verification for SAML (canonicalization, Reference digests, XSW position checks).
+# Default features off: no post-quantum, no PKCS#11, no legacy (SHA-1/MD5) algorithms.
+bergshamra = { version = "0.12", default-features = false, features = ["rustcrypto"], optional = true }
+
+# Internal dependencies
+mockforge-platform-signing = { path = "../mockforge-platform-signing" }
+mockforge-registry-core = { path = "../mockforge-registry-core", default-features = false, features = ["postgres"] }
+mockforge-analytics = { version = "0.3.239", path = "../mockforge-analytics" }
+mockforge-collab = { version = "0.3.239", path = "../mockforge-collab" }
+mockforge-core = { version = "0.3.239", path = "../mockforge-core" }
+mockforge-federation = { version = "0.3.239", path = "../mockforge-federation" }
+mockforge-scenarios = { version = "0.3.239", path = "../mockforge-scenarios" }
+mockforge-plugin-registry = { version = "0.3.239", path = "../mockforge-plugin-registry" }
+mockforge-observability = { version = "0.3.239", path = "../mockforge-observability", default-features = false, features = ["sysinfo", "log-shipper"] }
+mockforge-http = { version = "0.3.239", path = "../mockforge-http" }
+mockforge-openapi = { version = "0.3.239", path = "../mockforge-openapi" }
+# SSRF guard reused at the trigger_run handler — primary enforcement
+# before runs hit the Redis queue. The runner-side guard in
+# mockforge_bench::cloud_api is defense-in-depth.
+mockforge-bench = { path = "../mockforge-bench" }
+
+# Metrics
+prometheus = { version = "0.14", features = ["process"] }
+
+# HTTP client for Fly.io API. `stream` is also used by the OSV sync
+# worker so it can spool 100+ MB ecosystem dumps to a tempfile on disk
+# instead of buffering the whole body in memory.
+reqwest = { workspace = true, features = ["stream"] }
+
+# Real-time Fly runtime-log subscription (#556). Fly publishes log
+# lines on the `logs.<app>.<region>.<machine>` NATS subject; this
+# replaces the REST poll loop with a push subscription when the
+# registry server is reachable to Fly's internal NATS proxy
+# (`[fdaa::3]:4223`), and falls back to polling otherwise.
+async-nats = { version = "0.43", default-features = false, features = ["server_2_10", "ring"] }
+
+# `futures::StreamExt` adapters for the streaming download path.
+futures-util = "0.3"
+
+# `async_stream::stream!` macro — lets the runtime-logs SSE handler
+# express "phase 1: forward NATS messages, phase 2: drop into REST
+# polling fallback" as a single async block instead of an enum-based
+# state machine driven through `unfold`.
+async-stream = "0.3"
+
+# SMTP email sending (feature: `email`)
+lettre = { version = "0.11", features = ["tokio1-native-tls", "builder", "smtp-transport"], optional = true }
+
+# OAuth 2.0 (feature: `oauth`)
+oauth2 = { version = "4.4", default-features = false, optional = true }
+
+# Stripe payments (feature: `stripe`)
+async-stripe = { version = "0.41", default-features = false, features = ["runtime-tokio-hyper", "checkout", "webhook-events", "billing", "connect"], optional = true }
+
+# Tempfile handling for the scanner worker (writes artifacts to disk before
+# handing the path to the scanner subprocess).
+tempfile = "3"
+
+# OTLP gRPC trace receiver (#548). Same tonic 0.14 line as `mockforge-grpc`
+# so the workspace doesn't end up with two server-side tonic versions.
+# `opentelemetry-proto` ships the prost-generated `TraceService` server stubs
+# under the `gen-tonic` feature; `trace` narrows the proto modules compiled.
+tonic = { version = "0.14", default-features = false, features = ["server", "transport", "router"] }
+prost = "0.14"
+opentelemetry-proto = { version = "0.32", default-features = false, features = ["gen-tonic", "trace"] }
+
+[dev-dependencies]
+mockforge-registry-core = { path = "../mockforge-registry-core", default-features = false, features = ["sqlite"] }
+mockforge-test-runner = { path = "../mockforge-test-runner" }
+tokio-test = "0.4"
+reqwest = { workspace = true }
+serde_json = "1.0"
+chrono = { version = "0.4", features = ["serde"] }
+hex = "0.4"
+base64 = { version = "0.21", features = ["default"] }
+sha2 = "0.10"
+hmac = "0.12" # used by paid_flow_e2e.rs to forge Stripe webhook signatures
+uuid = { version = "1.23", features = ["v4"] }
+tempfile = "3"

@@ -1,0 +1,16 @@
+--fp-outer-79
+Content-Disposition: form-data; name="yaml"
+Content-Type: application/yaml
+
+order:
+  type: alert
+  select: [name, email]
+  union: true
+  note: "O'Brien's order -- ship by Friday"
+  script: |
+    echo "deploy started"
+    exit 0
+  where:
+    from: warehouse
+    or: front desk
+--fp-outer-79--

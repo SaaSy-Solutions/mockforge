@@ -1,0 +1,56 @@
+version: 2
+updates:
+  # Rust dependencies
+  - package-ecosystem: "cargo"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+      time: "09:00"
+    open-pull-requests-limit: 10
+    commit-message:
+      prefix: "deps"
+      include: "scope"
+    labels:
+      - "dependencies"
+      - "rust"
+    # Collapse the weekly batch into a single PR per category instead of
+    # one PR per crate. Without this, Mondays produce ~13 separate PRs
+    # and each fans out into 4 workflow runs (CI, Integration, Benchmarks,
+    # Load Test) — the self-hosted runner pool drowns. Major updates are
+    # ignored further down so they never appear here.
+    groups:
+      cargo-patch-and-minor:
+        applies-to: version-updates
+        update-types:
+          - "patch"
+          - "minor"
+      cargo-security:
+        applies-to: security-updates
+        patterns:
+          - "*"
+    ignore:
+      # Ignore major version updates for now
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
+
+  # GitHub Actions
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+      time: "09:00"
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: "ci"
+      include: "scope"
+    labels:
+      - "dependencies"
+      - "github-actions"
+    # Same rationale as cargo above — bundle every action bump into one PR.
+    groups:
+      github-actions:
+        applies-to: version-updates
+        patterns:
+          - "*"

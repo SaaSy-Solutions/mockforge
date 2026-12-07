@@ -1,0 +1,16 @@
+# MockForge Python Remote Plugin SDK: not yet on PyPI. It is vendored as
+# mockforge_plugin.py (see README / Dockerfile); it needs FastAPI + uvicorn.
+fastapi>=0.104.0
+uvicorn[standard]>=0.24.0
+
+# HTTP client for OAuth2 server communication
+requests>=2.31.0
+
+# Optional: Enhanced logging
+python-json-logger>=2.0.0
+
+# Optional: Redis for distributed token caching
+# redis>=5.0.0
+
+# Optional: Prometheus metrics
+# prometheus-client>=0.19.0

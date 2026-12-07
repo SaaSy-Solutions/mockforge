@@ -1,0 +1,215 @@
+# Rust
+**/target/
+**/*.rs.bk
+.cargo/credentials.toml
+
+# Claude Code session state
+.claude/settings.local.json
+.claude/scheduled_tasks.lock
+
+# Playwright MCP cache
+.playwright-mcp/
+
+# mdBook build output (book.toml sets build-dir = "book", so book/book/ is the output)
+book/book/
+
+# Fuzzing
+**/fuzz/corpus/
+**/fuzz/artifacts/
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# OS
+.DS_Store
+.DS_Store?
+._*
+.Spotlight-V100
+.Trashes
+ehthumbs.db
+Thumbs.db
+
+# Logs
+*.log
+server_output.log
+nextest-output.log
+
+# Runtime data
+pids
+*.pid
+*.seed
+*.pid.lock
+server_pid.txt
+
+# Coverage directory used by tools like istanbul
+coverage/
+
+# nyc test coverage
+.nyc_output
+
+# Dependency directories
+node_modules/
+
+# Optional npm cache directory
+.npm
+
+# Optional REPL history
+.node_repl_history
+
+# Output of 'npm pack'
+*.tgz
+
+# Yarn Integrity file
+.yarn-integrity
+
+# dotenv environment variables file
+.env
+.env.local
+.env.development.local
+.env.test.local
+.env.production.local
+
+# Temporary folders
+tmp/
+temp/
+
+# Editor directories and files
+.vscode/*
+!.vscode/extensions.json
+!.vscode/launch.json
+.vscode/settings.json
+.idea
+*.suo
+*.ntvs*
+*.njsproj
+*.sln
+*.sw?
+
+# Local development
+.env.local
+.env.development.local
+.env.test.local
+.env.production.local
+
+# Python
+__pycache__/
+
+# Claude Code hookify personal rules (ad-hoc per-developer rules stay local)
+.claude/hookify.*.local.md
+# ...except these curated team rules, which are shared/version-controlled.
+# (The hookify loader only globs `hookify.*.local.md`, so shared rules keep that
+# suffix and are un-ignored individually rather than renamed.)
+!.claude/hookify.reply-lint.local.md
+!.claude/hookify.protect-templates.local.md
+!.claude/hookify.protect-cargo-toml.local.md
+*.py[cod]
+*$py.class
+*.so
+.Python
+build/
+develop-eggs/
+dist/
+downloads/
+eggs/
+.eggs/
+lib/
+lib64/
+parts/
+sdist/
+var/
+wheels/
+*.egg-info/
+.installed.cfg
+*.egg
+
+# Testing
+.pytest_cache/
+.coverage
+htmlcov/
+.tox/
+
+# Mutation testing
+mutants.out/
+mutants-report.json
+.mutants.out.old/
+
+# Performance monitoring
+benchmark-report.md
+performance-dashboard.html
+
+# MockForge specific
+*.pcap
+*.har
+mock_data/
+recordings/
+replays/
+.mockforge/
+crates/mockforge-ui/ui/dist/
+
+# Local agent work directory
+.code/
+
+# Build artifacts and temporary files
+**/build-*.txt
+**/*.png
+server.log
+
+# Plugin marketplace (separate project)
+plugin-marketplace/
+examples/test-integration/playwright/playwright-report/
+examples/test-integration/playwright/test-results/
+# MockForge Collaboration SQLite databases
+crates/mockforge-collab/*.db
+crates/mockforge-collab/*.db-shm
+crates/mockforge-collab/*.db-wal
+
+# Artifacts the registry-server drops in the repo root when it is run from here
+# (scripts/rls-e2e-gate.sh boots it in-place). Twice nearly committed by accident.
+/mockforge-analytics.db
+/mockforge-analytics.db-shm
+/mockforge-analytics.db-wal
+/rls-gate-registry-server.pid
+/.rls-gate-state
+# Generated benchmark results
+bench-results/
+benchmarks/compare/.venv/
+# Analytics SQLite databases (generated at runtime)
+analytics.db
+analytics.db-shm
+analytics.db-wal
+crates/mockforge-ui/analytics.db
+crates/mockforge-ui/analytics.db-shm
+crates/mockforge-ui/analytics.db-wal
+vscode-extension/out/
+vscode-extension/*.vsix
+vscode-extension/.vscode-test/
+browser-extension/dist/
+browser-extension/*.zip
+
+# Pre-commit cache
+.cache/
+
+# Generated files
+desktop-app/gen/
+conformance-report.json
+
+# Test data (databases, fixtures)
+tests/data/
+
+# agent worktrees
+.worktrees/
+
+# Mutation testing output (file form; dir form already ignored above)
+mutants.out
+compile-check.db
+/.claude/worktrees/
+
+/crates/mockforge-ui/ui/.codex-dependency-owner.json
+benchmarks/compare/.tools/
+benchmarks/compare/generated/
+benchmarks/compare/results/*.json
+!benchmarks/compare/results/README.md

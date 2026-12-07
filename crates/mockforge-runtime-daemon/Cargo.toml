@@ -1,0 +1,46 @@
+[package]
+rust-version.workspace = true
+name = "mockforge-runtime-daemon"
+version.workspace = true
+edition = "2021"
+authors.workspace = true
+license = "MIT OR Apache-2.0"
+description = "Runtime daemon for zero-config auto-mock generation from 404s"
+repository = "https://github.com/SaaSy-Solutions/mockforge"
+homepage = "https://mockforge.dev"
+documentation = "https://docs.rs/mockforge-runtime-daemon"
+readme = "README.md"
+keywords = ["mock", "api", "testing", "daemon", "auto-generation"]
+categories = ["development-tools::testing", "web-programming"]
+
+[package.metadata.docs.rs]
+all-features = true
+rustdoc-args = ["--cfg", "docsrs"]
+
+[lints.rust]
+missing_docs = "warn"
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+serde_yaml = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
+anyhow = { workspace = true }
+thiserror = { workspace = true }
+axum = { workspace = true }
+uuid = { workspace = true, features = ["serde", "v4"] }
+chrono = { workspace = true }
+reqwest = { workspace = true, features = ["json"] }
+mockforge-core = { version = "0.3.239", path = "../mockforge-core" }
+mockforge-openapi = { path = "../mockforge-openapi" }
+mockforge-data = { version = "0.3.239", path = "../mockforge-data", optional = true }
+mockforge-scenarios = { version = "0.3.239", path = "../mockforge-scenarios" }
+
+[features]
+default = []
+ai = ["dep:mockforge-data"]
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "test-util"] }
+tower = { workspace = true }

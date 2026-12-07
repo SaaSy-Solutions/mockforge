@@ -1,0 +1,149 @@
+name: Code Coverage
+
+# Coverage of main, for Codecov. It was the last job of ci.yml, and the next
+# merge to main cancelled the run it was part of: on 2026-12-01 nine of the
+# day's first thirteen runs of main were cancelled by the one after them
+# before coverage finished, and coverage finished twice, at thirty and at
+# forty-two minutes, on the pool. It has a group of its own here, where a run
+# that has started is never cancelled: a newer run waits for it, and takes
+# the place of one that is still waiting. The job is the one that ran in
+# ci.yml, on the pool, where its instrumented build directory stays warm.
+#
+# It runs once a night and by hand. It ran for every push to main, and on
+# 2026-12-01 it filled the disk of the pool twice in a day: each time it
+# found its target directory reclaimed, grew by the 19 GiB it builds while
+# the other runners built too, and the runner died with no log (08:37 and
+# 22:25 UTC). A run that finds the disk short stops before it builds, and
+# says so.
+
+on:
+  schedule:
+    - cron: '17 2 * * *'
+  workflow_dispatch:
+
+concurrency:
+  group: code-coverage
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: 1
+  CARGO_BUILD_JOBS: "2"
+  RUSTUP_TOOLCHAIN: "1.96.0"
+  # Reality level for mock testing (1-5, default: 3)
+  # 1 = Static Stubs, 2 = Light Simulation, 3 = Moderate Realism,
+  # 4 = High Realism, 5 = Production Chaos
+  MOCKFORGE_REALITY_LEVEL: 3
+  # Allow in-memory auth for integration tests (cfg!(test) is false in integration tests)
+  MOCKFORGE_ALLOW_INMEMORY_AUTH: "true"
+  MOCKFORGE_ENABLE_DEV_AUTH: "true"
+  ENVIRONMENT: "development"
+
+jobs:
+  coverage:
+    name: Code Coverage
+    runs-on: [self-hosted, linux, x64, rust]
+    # Warm, the job takes 25 minutes; from an empty target directory about
+    # 45, and one on 2026-12-01 (18:15 UTC) was stopped at the old limit of
+    # 45 with its instrumented tests still running. The pool is shared, so
+    # the cold figure moves with what else runs on the host.
+    timeout-minutes: 75
+    # Per-PR runs took a full workspace rebuild with llvm-cov instrumentation
+    # (~15 min on a warm runner) for a signal that was never acted on at
+    # PR-review time. The trend is followed on main; if a PR needs
+    # per-branch coverage, use workflow_dispatch. A run puts its numbers in
+    # the summary of the run, and sends them to Codecov when the repository
+    # has a CODECOV_TOKEN secret.
+    # The instrumented workspace build is the largest thing this runner pool
+    # builds. Without these it filled the shared disk mid-run (2026-10-01) and
+    # the job died with no log. llvm-cov needs -C instrument-coverage, not
+    # debuginfo.
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+    steps:
+    - name: Set per-runner CARGO_HOME
+      # `runner.name` is unavailable in workflow- or job-level `env:` blocks
+      # (GH Actions context: `runner.*` is step-scoped). Writing to
+      # `$GITHUB_ENV` here exports it to every subsequent step in this job,
+      # including the rust-toolchain composite action and rust-cache.
+      run: echo "CARGO_HOME=/tmp/cargo-mockforge-${{ runner.name }}" >> "$GITHUB_ENV"
+
+    - name: Checkout repository
+      uses: actions/checkout@v7
+
+    - name: Install Rust toolchain
+      uses: ./.github/actions/rust-toolchain
+      with:
+        components: llvm-tools-preview
+
+    - name: Install protoc (protobuf compiler)
+      run: 'dpkg -s protobuf-compiler libfontconfig1-dev libglib2.0-dev libgtk-3-dev libsoup2.4-dev libasound2-dev libwebkit2gtk-4.1-dev libjavascriptcoregtk-4.1-dev > /dev/null 2>&1 || { echo "::error::Required system deps missing on self-hosted runner. Run on the runner host: sudo apt-get install -y protobuf-compiler libfontconfig1-dev libglib2.0-dev libgtk-3-dev libsoup2.4-dev libasound2-dev libwebkit2gtk-4.1-dev libjavascriptcoregtk-4.1-dev"; exit 1; }'
+    - name: Use runner-persistent cargo target on Hetzner
+      if: runner.environment == 'self-hosted'
+      env:
+        MOCKFORGE_RUNNER_TARGET_MAX_GB: ${{ vars.MOCKFORGE_RUNNER_TARGET_MAX_GB || '25' }}
+      run: bash scripts/ci/guard-runner-cargo-targets.sh && bash scripts/ci/runner-cargo-target.sh ci-coverage >> "$GITHUB_ENV"
+
+    # From an empty target directory the job builds about 19 GiB. Started
+    # where less is left, it does not fail: the runner dies, with no log,
+    # and every job on the host with it. The guard above reclaims under
+    # 20 GiB free and then lets the job run; this stops it instead.
+    - name: Stop where the disk cannot hold the build
+      env:
+        COVERAGE_MIN_FREE_GB: ${{ vars.MOCKFORGE_COVERAGE_MIN_FREE_GB || '25' }}
+      run: bash scripts/ci/require-disk-room.sh "${CARGO_TARGET_DIR:-.}" "$COVERAGE_MIN_FREE_GB"
+
+    - name: Install cargo-llvm-cov
+      run: cargo install cargo-llvm-cov
+
+    # The e2e protocol tests spawn `mockforge` and need the ws/grpc/mqtt
+    # features; see the matching step in the Test job.
+    - name: Build mockforge binary with all protocols (for e2e tests)
+      run: |
+        cargo build --bin mockforge --features all-protocols
+        cp "${CARGO_TARGET_DIR:-target}/debug/mockforge" "$RUNNER_TEMP/mockforge-all-protocols"
+
+    - name: Generate coverage report
+      run: cargo llvm-cov --workspace --exclude mockforge-desktop --lcov --output-path lcov.info
+      env:
+        MOCKFORGE_TEST_BINARY: ${{ runner.temp }}/mockforge-all-protocols
+
+    - name: Put the numbers in the summary of the run
+      run: bash scripts/ci/coverage-summary.sh lcov.info "$GITHUB_STEP_SUMMARY"
+
+    # Codecov takes no upload without a token, and said so on every run
+    # since at least 2026-10-12: "Token required - not valid tokenless
+    # upload". The step passed, as it was told not to fail, so the job
+    # reported an upload that had not happened. It runs now only where the
+    # token is, and fails when the upload does. Without the token the
+    # numbers of the run are in its summary.
+    - name: Upload coverage to Codecov
+      uses: codecov/codecov-action@v7
+      if: env.CODECOV_TOKEN != ''
+      env:
+        CODECOV_TOKEN: ${{ secrets.CODECOV_TOKEN }}
+      with:
+        files: lcov.info
+        # Only lcov.info. A search of the checkout also finds source files
+        # with "coverage" in their names, and sends them as reports.
+        disable_search: true
+        fail_ci_if_error: true
+
+    - name: Say when Codecov has no token
+      if: env.CODECOV_TOKEN == ''
+      env:
+        CODECOV_TOKEN: ${{ secrets.CODECOV_TOKEN }}
+      run: |
+        echo "::notice::Codecov was not updated: the repository has no CODECOV_TOKEN secret. The coverage of this run is in its summary."
+
+    # The instrumented build stays where cargo put it, in the target
+    # namespace of the runner, with the rest of what the job builds: 19 GiB
+    # in all on the pool, measured on 2026-12-01. The next run finds it
+    # warm, and grows by little; scripts/ci/guard-runner-cargo-targets.sh
+    # reclaims the namespace at the start of a job that finds it over its
+    # cap or the disk under the floor. A step here used to remove
+    # target/llvm-cov-target under the checkout, which is not where the
+    # build goes once CARGO_TARGET_DIR is set: it removed nothing.
+

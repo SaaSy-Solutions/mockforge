@@ -1,0 +1,93 @@
+{
+  "kind": "mockforge-webhooks",
+  "schema_version": 1,
+  "id": "clerk",
+  "title": "Clerk's webhooks",
+  "provider": "clerk",
+  "to": "http://127.0.0.1:4000/webhooks/clerk",
+  "secret": "whsec_YSBzZWNyZXQgbWFkZSB1cCBmb3IgdGhlIHRlc3Q=",
+  "events": [
+    {
+      "id": "user-created",
+      "title": "A user signed up",
+      "headers": {},
+      "body": {
+        "data": {
+          "id": "user_29w83sxmDNGwOuEthce5gg56FcC",
+          "object": "user",
+          "first_name": "Example",
+          "last_name": "Example",
+          "username": null,
+          "email_addresses": [
+            {
+              "id": "idn_29w83yL7CwVlJXylYLxcslromF1",
+              "email_address": "example@example.org",
+              "object": "email_address",
+              "verification": {
+                "status": "verified",
+                "strategy": "ticket"
+              }
+            }
+          ],
+          "primary_email_address_id": "idn_29w83yL7CwVlJXylYLxcslromF1",
+          "phone_numbers": [],
+          "external_accounts": [],
+          "external_id": "567772",
+          "password_enabled": true,
+          "two_factor_enabled": false,
+          "created_at": 1654012591514,
+          "updated_at": 1654012591835,
+          "last_sign_in_at": 1654012591514
+        },
+        "instance_id": "ins_123",
+        "object": "event",
+        "timestamp": 1654012591835,
+        "type": "user.created"
+      },
+      "on": {
+        "after": "0s"
+      }
+    },
+    {
+      "id": "user-updated",
+      "title": "A user's details changed",
+      "headers": {},
+      "body": {
+        "data": {
+          "id": "user_29w83sxmDNGwOuEthce5gg56FcC",
+          "object": "user",
+          "first_name": "Example",
+          "last_name": "Renamed",
+          "username": null,
+          "email_addresses": [
+            {
+              "id": "idn_29w83yL7CwVlJXylYLxcslromF1",
+              "email_address": "example@example.org",
+              "object": "email_address",
+              "verification": {
+                "status": "verified",
+                "strategy": "ticket"
+              }
+            }
+          ],
+          "primary_email_address_id": "idn_29w83yL7CwVlJXylYLxcslromF1",
+          "phone_numbers": [],
+          "external_accounts": [],
+          "external_id": "567772",
+          "password_enabled": true,
+          "two_factor_enabled": true,
+          "created_at": 1654012591514,
+          "updated_at": 1654012599000,
+          "last_sign_in_at": 1654012591514
+        },
+        "instance_id": "ins_123",
+        "object": "event",
+        "timestamp": 1654012599000,
+        "type": "user.updated"
+      },
+      "on": {
+        "after": "1s"
+      }
+    }
+  ]
+}

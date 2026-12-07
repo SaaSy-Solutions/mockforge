@@ -1,0 +1,250 @@
+[workspace]
+members = [
+    # Core foundation crates
+    "crates/mockforge-config",
+    "crates/mockforge-security-core",
+    "crates/mockforge-core",
+    "crates/mockforge-data",
+    "crates/mockforge-template-expansion",
+    "crates/mockforge-world-state",
+    "crates/mockforge-scenarios",
+
+    # Protocol implementations
+    "crates/mockforge-auth",
+    "crates/mockforge-http",
+    "crates/mockforge-grpc",
+    "crates/mockforge-ws",
+    "crates/mockforge-graphql",
+    "crates/mockforge-amqp",
+    "crates/mockforge-ftp",
+    "crates/mockforge-kafka",
+    "crates/mockforge-mqtt",
+    "crates/mockforge-smtp",
+    "crates/mockforge-tcp",
+
+    # Plugin system
+    "crates/mockforge-plugin-core",
+    "crates/mockforge-plugin-cli",
+    "crates/mockforge-plugin-egress",
+    "crates/mockforge-plugin-host",
+    "crates/mockforge-plugin-loader",
+    "crates/mockforge-plugin-registry",
+    "crates/mockforge-plugin-sdk",
+    "crates/mockforge-platform-signing",
+
+    # Observability & tracing
+    "crates/mockforge-observability",
+    "crates/mockforge-tracing",
+    "crates/mockforge-analytics",
+    "crates/mockforge-reporting",
+
+    # Foundation (no inter-crate deps — lowest level)
+    "crates/mockforge-foundation",
+
+    # Extracted from mockforge-core
+    "crates/mockforge-protocol",
+    "crates/mockforge-openapi",
+    "crates/mockforge-proxy",
+    "crates/mockforge-import",
+    "crates/mockforge-contracts",
+    "crates/mockforge-workspace",
+    "crates/mockforge-intelligence",
+
+    # Advanced features
+    "crates/mockforge-chaos",
+    "crates/mockforge-chaos-proxy",
+    "crates/mockforge-chaos-ml",
+    "crates/mockforge-chaos-orchestration",
+    "crates/mockforge-ai-core",
+    "crates/mockforge-behavioral-cloning",
+    "crates/mockforge-federation",
+    "crates/mockforge-performance",
+    "crates/mockforge-pipelines",
+    "crates/mockforge-recorder",
+    "crates/mockforge-route-chaos",
+
+    # SDK
+    "crates/mockforge-sdk",
+
+    # Testing & Benchmarking
+    "crates/mockforge-bench",
+    "crates/mockforge-test",
+    "crates/mockforge-test-runner",
+
+    # Infrastructure
+    "crates/mockforge-vbr",
+    "crates/mockforge-runtime-daemon",
+    "crates/mockforge-tunnel",
+    "crates/mockforge-collab",
+
+    # Main user-facing crates
+    "crates/mockforge-cli",
+    "crates/mockforge-ui",
+    "crates/mockforge-tui",
+
+    # Server applications
+    "crates/mockforge-k8s-operator",
+    "crates/mockforge-registry-core",
+    "crates/mockforge-registry-server",
+
+    # Examples and integration tests
+    "examples/plugins/response-graphql",
+    "examples/test-integration",
+    "test_openapi_demo",
+    "desktop-app",
+    "tests",
+]
+resolver = "2"
+# The vendored AWS signer retains its standalone upstream security tests.
+exclude = ["vendor/aws-sigv4"]
+
+# Workspace-wide package metadata
+[workspace.package]
+version = "0.3.252"
+edition = "2021"
+rust-version = "1.96.0"
+authors = ["MockForge LLC"]
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/SaaSy-Solutions/mockforge"
+homepage = "https://mockforge.dev"
+documentation = "https://docs.mockforge.dev"
+readme = "README.md"
+keywords = ["mock", "api", "testing", "grpc", "websocket"]
+categories = ["development-tools", "api-bindings", "web-programming"]
+
+# Configuration for docs.rs
+[workspace.metadata.docs.rs]
+all-features = true
+rustdoc-args = ["--cfg", "docsrs"]
+
+# Workspace-wide linting configuration
+[workspace.lints.rust]
+# Deny these lints
+unsafe_code = "deny"
+missing_docs = "warn"
+unreachable_pub = "warn"
+unused_qualifications = "warn"
+# Allow common development warnings
+dead_code = "warn"
+unused_variables = "warn"
+unused_imports = "warn"
+private_interfaces = "allow"
+
+[workspace.lints.clippy]
+# Useful pedantic lints (selected instead of blanket pedantic/nursery groups)
+needless_pass_by_value = "warn"
+redundant_closure_for_method_calls = "warn"
+manual_let_else = "warn"
+cloned_instead_of_copied = "warn"
+explicit_iter_loop = "warn"
+implicit_clone = "warn"
+map_unwrap_or = "warn"
+unnested_or_patterns = "warn"
+semicolon_if_nothing_returned = "warn"
+doc_markdown = "warn"
+# Useful nursery lints
+use_self = "warn"
+redundant_pub_crate = "warn"
+# Correctness / robustness
+unwrap_used = "warn"
+# Cargo lints
+cargo = { level = "warn", priority = -1 }
+# Allow multiple crate versions — transitive deps cause unavoidable duplicates
+multiple_crate_versions = "allow"
+
+# Common workspace dependencies
+[workspace.dependencies]
+# Serialization
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+serde_yaml = "0.9"
+toml = "0.8"
+# RFC 8785 (JCS) canonical JSON. Single-sourced here so the CLI signer
+# and the registry server verifier can never drift out of lock-step —
+# silent signature mismatches are the worst possible failure mode for
+# this feature.
+serde_jcs = "0.1"
+
+# Route matching
+matchit = "0.8"
+
+# Async runtime
+tokio = { version = "1.52", features = ["rt-multi-thread", "macros", "net", "time", "sync", "fs"] }
+futures = "0.3"
+async-trait = "0.1"
+
+# Logging
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["fmt"] }
+
+# HTTP/web framework
+axum = { version = "0.8", features = ["ws", "multipart"] }
+hyper = { version = "1.9", features = ["full"] }
+tower = "0.5"
+tower-http = { version = "0.6", features = ["fs", "cors", "trace", "compression-full"] }
+# Round 31 (#79 / Srikanth): default features pull in native-tls →
+# openssl-sys, which then refuses to build against system OpenSSL 1.0.2
+# (Ubuntu 16.04 and friends). Drop default-tls so the workspace stays on
+# rustls only; this also keeps `cargo install mockforge-cli` working on
+# older clients that lack OpenSSL 1.1+.
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+
+# OpenAPI specification handling
+openapiv3 = "2.2"
+
+# Error handling
+anyhow = "1"
+thiserror = "2.0"
+
+# Utility libraries
+regex = "1.10"
+once_cell = "1"
+url = "2.5"
+uuid = { version = "1.23", features = ["v4"] }
+chrono = { version = "0.4", features = ["serde"] }
+rand = "0.9"
+base64 = "0.22"
+hex = "0.4"
+itertools = "0.14"
+tempfile = "3.27"
+bytes = "1.5"
+socket2 = { version = "0.5", features = ["all"] }
+mime_guess = "2"
+urlencoding = "2.1"
+glob = "0.3"
+globwalk = "0.9"
+json-patch = "4.2"
+sysinfo = "0.37"
+parking_lot = "0.12"
+
+# Authentication libraries
+jsonwebtoken = "9.0"
+oauth2 = { version = "4.4", default-features = false }
+ring = "0.17"
+
+# Encryption libraries
+aes-gcm = "0.10"
+chacha20poly1305 = "0.10"
+argon2 = "0.5"
+hmac = "0.12"
+pbkdf2 = "0.12"
+blake3 = "1.5"
+sha2 = "0.10"
+
+# JSON Schema validation
+jsonschema = "0.33"
+
+# Protobuf reflection (paired with prost; bytes lives in the utility block above)
+prost-reflect = "0.16"
+
+# Development tools
+mdbook = "0.4"
+cargo-release = "0.25"
+cargo-audit = "0.18"
+cargo-llvm-cov = "0.6"
+criterion = { version = "0.5", features = ["html_reports"] }
+
+[patch.crates-io]
+# Temporary upstream security patch: smithy-lang/smithy-rs#4958.
+# Preserve SigV4a/MRAP support while requiring the patched bigint implementation.
+aws-sigv4 = { path = "vendor/aws-sigv4" }

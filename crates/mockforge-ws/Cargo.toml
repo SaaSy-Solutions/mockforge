@@ -1,0 +1,53 @@
+[package]
+rust-version.workspace = true
+name = "mockforge-ws"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "WebSocket protocol support for MockForge"
+repository.workspace = true
+homepage.workspace = true
+documentation.workspace = true
+readme.workspace = true
+keywords = ["websocket", "ws", "api", "mock", "testing"]
+categories = ["development-tools::testing", "web-programming::websocket"]
+
+[lints.rust]
+missing_docs = "deny"
+
+[dependencies]
+axum = { workspace = true }
+tokio = { workspace = true }
+futures = "0.3"
+futures-util = "0.3"
+serde = { workspace = true }
+serde_json = { workspace = true }
+regex = { workspace = true }
+jsonpath = "0.1"
+tracing = { workspace = true }
+uuid = { workspace = true }
+chrono = { workspace = true }
+fastrand = "2.4"
+async-trait = { workspace = true }
+thiserror = "2.0"
+tokio-tungstenite = { version = "0.28", features = ["rustls-tls-native-roots"] }
+mockforge-core = { version = "0.3.239", path = "../mockforge-core" }
+mockforge-foundation = { path = "../mockforge-foundation" }
+mockforge-openapi = { path = "../mockforge-openapi" }
+mockforge-data = { version = "0.3.239", path = "../mockforge-data" }
+mockforge-observability = { version = "0.3.239", path = "../mockforge-observability" }
+mockforge-tracing = { version = "0.3.239", path = "../mockforge-tracing" }
+opentelemetry = { version = "0.22", features = ["trace"] }
+
+[dev-dependencies]
+tokio = { version = "1.52", features = ["macros", "rt-multi-thread"] }
+futures-util = "0.3"
+tokio-tungstenite = { version = "0.28", features=["rustls-tls-native-roots"] }
+axum = { version = "0.8" }
+opentelemetry_sdk = "0.22"
+tempfile = "3.27"
+
+[features]
+default = []
+data-faker = []

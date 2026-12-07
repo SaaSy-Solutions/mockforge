@@ -1,0 +1,18 @@
+{
+  "fingerprint": {
+    "method": "GET",
+    "path": "/api/users",
+    "query_params": {},
+    "headers": {}
+  },
+  "timestamp": "2024-01-15T10:30:00Z",
+  "status_code": 200,
+  "response_headers": {
+    "content-type": "application/json"
+  },
+  "response_body": "{\"users\": [{\"id\": 1, \"name\": \"John Doe\"}, {\"id\": 2, \"name\": \"Jane Smith\"}]}",
+  "metadata": {
+    "smoke_test": "true",
+    "name": "Get Users Endpoint"
+  }
+}

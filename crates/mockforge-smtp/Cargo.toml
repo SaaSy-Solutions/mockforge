@@ -1,0 +1,55 @@
+[package]
+rust-version.workspace = true
+name = "mockforge-smtp"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "SMTP mocking support for MockForge"
+repository.workspace = true
+homepage.workspace = true
+documentation = "https://docs.mockforge.dev"
+readme = "README.md"
+keywords = ["smtp", "email", "mock", "testing", "api"]
+categories = ["development-tools", "email"]
+
+[dependencies]
+# MockForge protocol support
+mockforge-protocol = { version = "0.3.252", path = "../mockforge-protocol", features = ["scripting"] }
+
+# Standard workspace dependencies
+tokio = { workspace = true, features = ["net", "io-util"] }
+async-trait = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+serde_yaml = { workspace = true }
+tracing = { workspace = true }
+anyhow = { workspace = true }
+thiserror = { workspace = true }
+
+# SMTP-specific dependencies
+mail-parser = "0.11"
+chrono = { workspace = true }
+uuid = { workspace = true }
+regex = { workspace = true }
+tokio-rustls = "0.26"
+rustls-pemfile = "2"
+rustls = { version = "0.23", features = ["ring"] }
+base64 = { workspace = true }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["test-util", "macros"] }
+tempfile = "3.27"
+criterion = { workspace = true }
+# Real SMTP client for the end-to-end regression test — sends a message
+# via the mock server and we then inspect the captured mailbox.
+# `rustls-tls` enables lettre's TLS support against the STARTTLS-upgraded
+# mock; `dangerous-tls` (via rustls crate below) lets tests accept the
+# self-signed cert we generate with `rcgen` at test setup.
+lettre = { version = "0.11", default-features = false, features = ["smtp-transport", "builder", "tokio1", "tokio1-rustls-tls", "pool"] }
+# Generate a self-signed cert/key for the STARTTLS test.
+rcgen = "0.13"
+
+[[bench]]
+name = "smtp_benchmarks"
+harness = false

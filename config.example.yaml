@@ -1,0 +1,406 @@
+# MockForge Configuration Example
+# This file demonstrates all available configuration options
+
+# HTTP server configuration
+http:
+  port: 3000
+  host: "0.0.0.0"
+  openapi_spec: null  # OpenAPI spec file for HTTP server
+  cors_enabled: true
+  request_timeout_secs: 30
+  # Validation controls
+  request_validation: "enforce"   # off|warn|enforce
+  aggregate_validation_errors: true
+  validate_responses: false       # warn-only logging
+  # Expand simple tokens in mock responses and media examples
+  # Tokens: {{uuid}}, {{now}}, {{rand.int}}, {{rand.float}}
+  # Can also be toggled via env MOCKFORGE_RESPONSE_TEMPLATE_EXPAND=true|false
+  response_template_expand: false
+  skip_admin_validation: true     # don't validate admin endpoints under mount path
+  validation_overrides:
+    "POST /users/{id}": "warn"
+    "GET /internal/health": "off"
+
+# WebSocket server configuration
+websocket:
+  port: 3001
+  host: "0.0.0.0"
+  replay_file: null  # Path to WebSocket replay file
+  connection_timeout_secs: 300
+
+# gRPC server configuration
+grpc:
+  port: 50051
+  host: "0.0.0.0"
+  proto_dir: null  # Directory containing .proto files
+  tls: null  # TLS configuration (optional)
+
+# Admin UI configuration
+admin:
+   enabled: false
+   port: 9080
+   host: "127.0.0.1"
+   api_enabled: true
+   auth_required: false
+   username: null
+   password: null
+   prometheus_url: "http://localhost:9090"
+   # Optional: mount Admin UI under HTTP server instead of separate port
+   # When set (e.g., "/admin"), the Admin UI will be available at
+   #   http://<http-host>:<http-port><mount_path>/
+   # and APIs at
+   #   <mount_path>/__mockforge/*
+   mount_path: null
+   # Toggle Admin API endpoints under __mockforge
+   # api_enabled: true  # Already defined above
+
+# Core MockForge configuration
+core:
+  latency_enabled: true
+  failures_enabled: false
+  overrides_enabled: true
+  traffic_shaping_enabled: false  # Enable traffic shaping (bandwidth + burst loss)
+  # Failure injection configuration
+  failure_config:
+    global_error_rate: 0.0  # Global error rate (0.0 to 1.0)
+    default_status_codes: [500, 502, 503, 504]  # Default status codes for failures
+    # Per-tag error rates and status overrides
+    tag_configs:
+      auth:
+        error_rate: 0.05  # 5% error rate for auth operations
+        status_codes: [401, 403]  # Custom status codes for auth failures
+        error_message: "Authentication failed"
+      payments:
+        error_rate: 0.02  # 2% error rate for payment operations
+        status_codes: [402, 503]  # Custom status codes for payment failures
+        error_message: "Payment processing failed"
+      analytics:
+        error_rate: 0.0  # No errors for analytics
+    # Tag filtering (optional)
+    include_tags: []  # If empty, all tags are included
+    exclude_tags: ["health", "metrics"]  # Exclude these tags from failure injection
+  proxy:
+    enabled: true
+    target_url: "http://api.example.com"
+    timeout_seconds: 30
+    follow_redirects: true
+    headers: {}
+    prefix: "/proxy"
+    passthrough_by_default: false
+    # Enable migration pipeline features
+    migration_enabled: true
+    # Group-level migration mode overrides
+    # Groups allow you to toggle multiple routes together
+    migration_groups:
+      "api-v1": "mock"      # All v1 routes start with mock
+      "api-v2": "shadow"    # All v2 routes in shadow mode (compare real vs mock)
+      "legacy": "real"      # Legacy routes already migrated to real
+    rules:
+      # Example: Route with migration mode
+      - pattern: "/api/users/*"
+        upstream_url: "https://api.example.com"
+        migration_mode: "mock"  # Start with mock
+        migration_group: "api-v1"  # Belongs to api-v1 group
+      # Example: Route in shadow mode (proxy + generate mock for comparison)
+      - pattern: "/api/orders/*"
+        upstream_url: "https://api.example.com"
+        migration_mode: "shadow"  # Compare real vs mock responses
+        migration_group: "api-v2"
+      # Example: Route already migrated to real backend
+      - pattern: "/api/legacy/*"
+        upstream_url: "https://api.example.com"
+        migration_mode: "real"  # Always use real backend
+        migration_group: "legacy"
+      # Example: Route without migration (uses auto/default behavior)
+      - pattern: "/api/public/*"
+        upstream_url: "https://api.example.com"
+        migration_mode: "auto"  # Use existing priority chain
+      # Example: Conditional proxying - only proxy admin requests
+      - pattern: "/api/admin/*"
+        upstream_url: "https://admin-api.example.com"
+        condition: "$.user.role == 'admin'"  # JSONPath condition
+      # Example: Conditional proxying - only proxy authenticated requests
+      - pattern: "/api/protected/*"
+        upstream_url: "https://protected-api.example.com"
+        condition: "header[authorization] != ''"  # Header condition
+      # Example: Conditional proxying - complex condition
+      - pattern: "/api/orders/*"
+        upstream_url: "https://orders-api.example.com"
+        condition: "AND(header[authorization] != '', $.order.amount > 1000)"  # Multiple conditions
+
+# Reality Continuum configuration
+# Gradually transition from mock to real backend data by blending responses
+reality_continuum:
+  enabled: false  # Enable Reality Continuum feature
+  default_ratio: 0.0  # Default blend ratio (0.0 = 100% mock, 1.0 = 100% real)
+  transition_mode: "manual"  # manual, time_based, or scheduled
+  merge_strategy: "field_level"  # field_level, weighted, or body_blend
+
+  # Time-based progression schedule (optional, used when transition_mode is time_based or scheduled)
+  time_schedule:
+    start_time: "2025-01-01T00:00:00Z"  # RFC3339 timestamp
+    end_time: "2025-02-01T00:00:00Z"     # RFC3339 timestamp
+    start_ratio: 0.0                     # Blend ratio at start time
+    end_ratio: 1.0                       # Blend ratio at end time
+    curve: "linear"                       # linear, exponential, or sigmoid
+
+  # Per-route blend ratio overrides
+  routes:
+    - pattern: "/api/users/*"
+      ratio: 0.5                          # 50% real, 50% mock for user endpoints
+      group: "api-v1"                     # Optional: migration group
+      enabled: true
+    - pattern: "/api/orders/*"
+      ratio: 0.3                          # 30% real, 70% mock for order endpoints
+      enabled: true
+
+  # Group-level blend ratio overrides
+  groups:
+    "api-v1": 0.0                        # All routes in api-v1 group use 0% real
+    "api-v2": 0.5                        # All routes in api-v2 group use 50% real
+
+  # ============================================================================
+  # Per-Route Configuration: Fault Injection & Latency
+  # ============================================================================
+  # Configure fault injection and latency on a per-route basis
+  routes:
+    # Example: High-latency payment endpoint with occasional failures
+    - path: "/api/payments/process"
+      method: "POST"
+      response:
+        status: 200
+        body:
+          message: "Payment processed"
+      latency:
+        enabled: true
+        probability: 1.0
+        fixed_delay_ms: 500
+        jitter_percent: 20.0
+        distribution: "normal"  # fixed, normal, exponential, uniform
+        mean_ms: 500.0
+        std_dev_ms: 100.0
+      fault_injection:
+        enabled: true
+        probability: 0.05  # 5% chance of failure
+        fault_types:
+          - type: "http_error"
+            status_code: 503
+            message: "Payment service temporarily unavailable"
+          - type: "timeout"
+            duration_ms: 5000
+            message: "Payment processing timeout"
+
+    # Example: Unreliable user service
+    - path: "/api/users/{user_id}"
+      method: "GET"
+      response:
+        status: 200
+        body:
+          id: "{{user_id}}"
+          name: "John Doe"
+      fault_injection:
+        enabled: true
+        probability: 0.1  # 10% chance of failure
+        fault_types:
+          - type: "http_error"
+            status_code: 500
+            message: "Internal server error"
+          - type: "connection_error"
+            message: "Connection refused"
+          - type: "partial_response"
+            truncate_percent: 50.0
+
+    # Example: Slow search endpoint with exponential latency
+    - path: "/api/search"
+      method: "GET"
+      response:
+        status: 200
+        body:
+          results: []
+      latency:
+        enabled: true
+        probability: 0.8  # 80% of requests get latency
+        distribution: "exponential"
+        lambda: 0.001  # Mean delay of 1000ms
+        jitter_percent: 15.0
+
+  default_latency:
+    base_ms: 50
+    jitter_ms: 20
+    distribution: "fixed"  # fixed, normal, or pareto
+    # For normal distribution:
+    # std_dev_ms: 10.0
+    # For pareto distribution:
+    # pareto_shape: 2.0
+    min_ms: 10           # Minimum latency bound
+    max_ms: 5000         # Maximum latency bound (optional)
+    tag_overrides:
+      auth: 100
+      analytics: 200
+
+  # Traffic shaping configuration
+  traffic_shaping:
+    # Bandwidth throttling configuration
+    bandwidth:
+      enabled: false
+      max_bytes_per_sec: 1048576  # 1 MB/s (0 = unlimited)
+      burst_capacity_bytes: 10485760  # 10 MB burst capacity
+      tag_overrides:
+        # High-priority endpoints get higher bandwidth
+        "high-priority": 5242880  # 5 MB/s for high-priority requests
+        "streaming": 10485760     # 10 MB/s for streaming endpoints
+
+    # Burst loss configuration (simulates intermittent connectivity issues)
+    burst_loss:
+      enabled: false
+      burst_probability: 0.1  # 10% chance of entering loss burst
+      burst_duration_ms: 5000  # 5 second bursts
+      loss_rate_during_burst: 0.5  # 50% packet loss during burst
+      recovery_time_ms: 30000  # 30 second recovery between bursts
+      tag_overrides:
+        # Unstable mobile connection simulation
+        "mobile":
+          burst_probability: 0.3
+          burst_duration_ms: 10000
+          loss_rate_during_burst: 0.8
+          recovery_time_ms: 60000
+        # Satellite connection with longer delays
+        "satellite":
+          burst_probability: 0.2
+          burst_duration_ms: 15000
+          loss_rate_during_burst: 0.6
+          recovery_time_ms: 120000
+
+# Example environment variables for traffic shaping:
+# MOCKFORGE_TRAFFIC_SHAPING_ENABLED=true
+# MOCKFORGE_BANDWIDTH_ENABLED=true
+# MOCKFORGE_BANDWIDTH_MAX_BYTES_PER_SEC=1048576
+# MOCKFORGE_BURST_LOSS_ENABLED=true
+# MOCKFORGE_BURST_LOSS_PROBABILITY=0.1
+
+# Logging configuration
+logging:
+  level: "info"
+  json_format: false
+  file_path: null  # Optional log file path
+  max_file_size_mb: 10
+  max_files: 5
+
+# Data generation configuration
+data:
+  default_rows: 100
+  default_format: "json"
+  locale: "en"
+  templates: {}  # Custom faker templates
+  rag:
+    enabled: false
+    api_endpoint: null
+    api_key: null
+    model: null
+    context_window: 4000
+
+# Latency profiles (optional external file)
+# Can be loaded from a separate file: latency_profiles: "config/latency.yaml"
+# Example latency configuration:
+# operation:getUser:
+#   fixed_ms: 120
+#   jitter_ms: 80
+#   fail_p: 0.0
+#
+# tag:Payments:
+#   fixed_ms: 200
+#   jitter_ms: 300
+#   fail_p: 0.05
+#   fail_status: 503
+
+# Request/Response overrides (optional external file)
+# Can be loaded from a separate file: overrides: "config/overrides.yaml"
+# Example overrides configuration with conditional filtering:
+# - targets: ["operation:getUser"]
+#   when: "$.user.role"  # Only apply if user has a role field
+#   patch:
+#     - op: add
+#       path: /metadata/requestId
+#       value: "{{uuid}}"
+#     - op: replace
+#       path: /user/createdAt
+#       value: "{{now}}"
+#     - op: add
+#       path: /user/score
+#       value: "{{rand.float}}"
+# - targets: ["tag:Payments"]
+#   when: "header[authorization]=Bearer admin-token"  # Only apply for admin users
+#   patch:
+#     - op: replace
+#       path: /payment/status
+#       value: "FAILED"
+# - targets: ["operation:getOrder"]
+#   when: "$.request.query.status=pending"  # Only apply for pending orders
+#   patch:
+#     - op: add
+#       path: /order/processingDelay
+#       value: "2 hours"
+# - targets: ["path:/api/xml/*"]
+#   when: "/order[@status='urgent']"  # XPath for XML responses
+#   patch:
+#     - op: replace
+#       path: /order/priority
+#       value: "HIGH"
+
+# Drift Budget and Contract Monitoring Configuration
+drift_budget:
+  # Whether drift budget tracking is enabled
+  enabled: true
+  
+  # Default budget applied to all endpoints
+  default_budget:
+    max_breaking_changes: 0
+    max_non_breaking_changes: 10
+    severity_threshold: "high"
+    enabled: true
+    # Optional: percentage-based budget (takes precedence over absolute counts)
+    # max_field_churn_percent: 10.0  # Max 10% field churn
+    # time_window_days: 30  # Monthly window for percentage calculations
+  
+  # Per-workspace budgets (key: workspace_id)
+  per_workspace_budgets:
+    # "workspace-1":
+    #   max_breaking_changes: 0
+    #   max_non_breaking_changes: 5
+    #   enabled: true
+  
+  # Per-service budgets (key: service_name or OpenAPI tag)
+  per_service_budgets:
+    # "user-service":
+    #   max_breaking_changes: 0
+    #   max_non_breaking_changes: 15
+    #   max_field_churn_percent: 5.0
+    #   time_window_days: 30
+    #   enabled: true
+  
+  # Per-tag budgets (key: OpenAPI tag name)
+  per_tag_budgets:
+    # "users":
+    #   max_breaking_changes: 0
+    #   max_non_breaking_changes: 8
+    #   enabled: true
+  
+  # Per-endpoint budgets (key: "{method} {endpoint}")
+  per_endpoint_budgets:
+    # "POST /api/users":
+    #   max_breaking_changes: 0
+    #   max_non_breaking_changes: 3
+    #   enabled: true
+  
+  # Breaking change detection rules
+  breaking_change_rules:
+    - type: "severity"
+      severity: "high"
+      include_higher: true
+      enabled: true
+    - type: "mismatch_type"
+      mismatch_type: "missing_required_field"
+      enabled: true
+  
+  # Number of days to retain incident history
+  incident_retention_days: 90

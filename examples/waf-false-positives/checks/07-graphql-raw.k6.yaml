@@ -1,0 +1,67 @@
+# Raw application/graphql bodies.
+#
+# Raw XML / form / YAML / GraphQL bodies, sent as written by both executors. Run
+# with the default (native) executor, or with k6 by adding --use-k6:
+#   mockforge bench --conformance --conformance-custom checks/07-graphql-raw.k6.yaml \
+#     --target https://your-waf.example.com --export-requests --output results/07-graphql-raw
+# expected_status 200 means "the backend accepted it". A WAF block (403, 406,
+# a challenge page...) on any of these is a false positive.
+
+custom_checks:
+  # raw application/graphql body over POST
+  - name: 'custom:graphql-raw-post'
+    method: POST
+    path: '/waf-fp/graphql'
+    expected_status: 200
+    headers:
+      X-WAF-FP-Case: 'graphql-raw-post'
+      Content-Type: 'application/graphql'
+    body: |-
+      query SelectOrders($type: String = "alert", $first: Int = 10) {
+        orders(type: $type, first: $first, where: {status: "union"}) {
+          id
+          script
+          note
+          customer {
+            name
+          }
+        }
+      }
+  # raw application/graphql body over PUT
+  - name: 'custom:graphql-raw-put'
+    method: PUT
+    path: '/waf-fp/graphql'
+    expected_status: 200
+    headers:
+      X-WAF-FP-Case: 'graphql-raw-put'
+      Content-Type: 'application/graphql'
+    body: |-
+      query SelectOrders($type: String = "alert", $first: Int = 10) {
+        orders(type: $type, first: $first, where: {status: "union"}) {
+          id
+          script
+          note
+          customer {
+            name
+          }
+        }
+      }
+  # raw application/graphql body over PATCH
+  - name: 'custom:graphql-raw-patch'
+    method: PATCH
+    path: '/waf-fp/graphql'
+    expected_status: 200
+    headers:
+      X-WAF-FP-Case: 'graphql-raw-patch'
+      Content-Type: 'application/graphql'
+    body: |-
+      query SelectOrders($type: String = "alert", $first: Int = 10) {
+        orders(type: $type, first: $first, where: {status: "union"}) {
+          id
+          script
+          note
+          customer {
+            name
+          }
+        }
+      }

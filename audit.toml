@@ -1,0 +1,170 @@
+# Ignored advisories for `cargo audit`. Consumed by
+# `scripts/precommit/cargo_audit.py`, which reads this file and passes each
+# ID as `--ignore` to cargo-audit (the cargo-audit CLI has no native config
+# file support).
+#
+# The list holds for every lockfile of the repository, not the root's
+# alone: the wrapper audits each, and refuses one that a member of the root
+# workspace carries, which cargo never reads, and one that cargo would
+# change for the manifests it resolves (#1631).
+#
+# When adding an entry, include a short reason explaining why it can't be
+# fixed by upgrading. Periodically re-check: `scripts/precommit/cargo_audit.py`
+# will still pass once an ignored advisory is resolved upstream, but the
+# entry should be removed to keep the list honest.
+
+[advisories]
+ignore = [
+    # See docs/security/thrift-advisory-2026-0435.md for the reviewed call path.
+    { id = "RUSTSEC-2026-0435", reason = "thrift binary input allocation is unreachable: the sole consumer, opentelemetry-jaeger 0.21 agent exporter, sends one-way compact UDP messages and uses TNoopChannel for input; reassess on exporter/dependency changes" },
+
+    # lopdf stack overflow on deeply nested PDF objects (published
+    # 2026-06-21). Pulled in only through `printpdf` for mockforge-
+    # reporting's PDF export; we don't parse untrusted PDFs server-
+    # side, only emit them. Clears once printpdf bumps its lopdf pin.
+    { id = "RUSTSEC-2026-0187", reason = "lopdf stack overflow on deeply nested PDFs — only on the mockforge-reporting PDF emit path; we don't parse untrusted PDFs" },
+
+    # quick-xml < 0.41.0 DoS advisories (published 2026-07-02, fixed in
+    # >=0.41.0). #919 assumed the only <0.41 path was registry-server's direct
+    # SAML dep parsing untrusted XML, but that turned out wrong on two counts:
+    # (1) the SAML code parses via regex (`extract_xml_value`), not quick-xml,
+    # so the direct dep was UNUSED — now bumped to 0.41 anyway so any future
+    # use is safe; (2) the vulnerable 0.31 in the tree is really pulled by
+    # `azure_core` 0.21 (the feature-gated Azure blob-storage SDK), which
+    # parses TRUSTED Azure responses, not untrusted user input. That plus the
+    # transitive 0.37/0.38/0.39 can't reach 0.41 without an azure-SDK / upstream
+    # bump, so these stay ignored. DoS-only (not RCE), no untrusted-XML path.
+    { id = "RUSTSEC-2026-0194", reason = "quick-xml quadratic runtime on duplicate attrs (DoS) — remaining <0.41 copies are azure-SDK (trusted XML) + transitive; no untrusted-XML path (#919)" },
+    { id = "RUSTSEC-2026-0195", reason = "quick-xml unbounded namespace allocation (DoS) — remaining <0.41 copies are azure-SDK (trusted XML) + transitive; no untrusted-XML path (#919)" },
+
+    # rustls-webpki pinned at multiple versions by transitive deps
+    # (aws-sdk via rustls 0.21, rumqttc via rustls 0.22, axum-server via
+    # rustls 0.23). Can't resolve without coordinated upstream bumps.
+    { id = "RUSTSEC-2026-0098", reason = "rustls-webpki URI name constraints — pinned by transitive deps across 3 rustls majors" },
+    { id = "RUSTSEC-2026-0099", reason = "rustls-webpki wildcard name constraints — pinned by transitive deps across 3 rustls majors" },
+    { id = "RUSTSEC-2026-0104", reason = "rustls-webpki CRL parsing panic — pinned by transitive deps across 3 rustls majors" },
+
+    # rkyv 0.7.46, reached only as an UNENABLED optional feature of
+    # rust_decimal. This one is not reachable in anything we build, and
+    # unlike the entries above it is not waiting on an upstream bump —
+    # there is nothing to bump to:
+    #
+    #   * rust_decimal's `rkyv` feature is `["dep:rkyv"]`, pure opt-in. Its
+    #     defaults are ["serde", "std"].
+    #   * We depend on rust_decimal with default features and never enable
+    #     `rkyv`; sqlx-postgres pulls it with default-features = false and
+    #     only ["std"].
+    #   * rust_decimal 1.42.1 is the LATEST release and still requires
+    #     `rkyv ^0.7.46`, so the advisory's ">=0.8.17" has no path here.
+    #
+    # Cargo.lock is feature-agnostic: it records optional dependencies that
+    # no feature selection enables, and cargo-audit scans the lockfile, so
+    # it reports crates that are never compiled. Re-verify with:
+    #
+    #   cargo tree --workspace -e normal | grep -c rkyv     # expect 0
+    #   cargo tree -i rkyv                                  # expect "nothing to print"
+    #
+    # Drop this entry if either of those starts returning rkyv (someone
+    # enabled the feature), or once rust_decimal ships an rkyv 0.8 release.
+    # h2 0.3.27 only. The 0.4.x instance, which is what actually serves HTTP here
+    # (hyper 1.x / axum), IS patched: bumped 0.4.15 -> 0.4.17 in the same change.
+    #
+    # 0.3.27 arrives ONLY through the AWS SDK client path:
+    #   h2 0.3.27 <- aws-smithy-http-client <- aws-smithy-runtime
+    #             <- aws-config / aws-sdk-kms <- mockforge-platform-signing,
+    #                                            mockforge-registry-server
+    #
+    # It is genuinely compiled (unlike the rkyv entry below), so this is a real
+    # ignore rather than a lockfile artifact. Two reasons it is defensible:
+    #
+    #   * There is nothing to upgrade to. 0.3.27 IS the latest 0.3.x; upstream
+    #     patched only the 0.4 line (`patched = [">= 0.4.16"]`), and the AWS
+    #     crates pin `h2 ^0.3.24` behind their legacy hyper-0.14 path.
+    #   * The flaw is queueing unbounded EMPTY DATA FRAMES FROM A PEER. On this
+    #     path we are the CLIENT, and the peer is an AWS KMS/STS endpoint over
+    #     TLS. Exploiting it would require controlling AWS's own responses.
+    #     Advisory is rated LOW severity for this reason.
+    #
+    # Retire this once the AWS SDK drops its hyper-0.14 path (`cargo tree -i
+    # h2@0.3.27` goes empty), or if h2 ever backports to 0.3.x.
+    { id = "RUSTSEC-2026-0258", reason = "h2 0.3.27 empty-DATA-frame DoS (LOW) — client-only via aws-sdk; 0.3.x is unpatched upstream (fix is 0.4.16+, and our 0.4 instance is bumped to 0.4.17)" },
+
+    # azure_core 0.21 writes the `authorization` header value to logs
+    # (published 2026-08-15, fixed in >=0.22.0). The legacy azure_storage /
+    # azure_storage_blobs / azure_identity line ends at 0.21 — there is no
+    # 0.22 release; the fix is migrating to the rewritten Azure SDK
+    # (azure_storage_blob 1.x), a breaking API change tracked separately.
+    # Reached only via mockforge-collab's optional `azure` feature for
+    # workspace-backup export to Azure Blob Storage.
+    { id = "RUSTSEC-2026-0275", reason = "azure_core 0.21 logs authorization header — no 0.22 release of the legacy azure_storage/azure_identity crates; needs migration to the rewritten Azure SDK (optional azure backup feature only)" },
+
+    # suppaftp 5.4.0 CRLF injection in client control-channel arguments
+    # (published 2026-08-18, fixed in >=10.0.2). Pulled only as the FTP
+    # *client* used by mockforge-ftp tests against our own mock server.
+    # The mock server is not this crate. 10.x is a breaking API jump with
+    # no 5.x backport.
+    { id = "RUSTSEC-2026-0271", reason = "suppaftp CRLF in client commands — test-only FTP client against our own mock server; fix is 10.x (breaking) with no 5.x backport" },
+    # rustls-webpki 0.102.8: may accept distrusted emSign intermediates. The
+    # 0.103 line is patched (lockfile now on 0.103.16). 0.102.x has no patched
+    # release; it remains only through rumqttc 0.25.1 (latest, mockforge-mqtt
+    # client) and async-nats 0.43 (registry-server). Remove once those move to
+    # rustls-webpki 0.103.
+    { id = "RUSTSEC-2026-0382", reason = "rustls-webpki 0.102.8 distrusted emSign intermediates; no patched 0.102.x, pulled by rumqttc 0.25.1 (latest) and async-nats 0.43; 0.103 copies are patched" },
+
+    # --- 2026-10-29 RustSec DB batch (fix/rustsec-audit-batch-20261029). Patch-
+    # bumped pulldown-cmark 0.13.5, libz-sys 1.1.31 and event-listener 5.4.2 to
+    # clear RUSTSEC-2026-0414/0418/0221; the rest below have no in-line fix
+    # (unmaintained, a major bump the dependent doesn't allow yet, or the
+    # wasmtime-36.x-pinned zstd-safe 7.2.4 copy).
+    { id = "RUSTSEC-2024-0429", reason = "glib VariantStrIter Iterator unsoundness — fix is glib 0.20 (major); 0.18.5 is pinned transitively, no in-line patch" },
+    { id = "RUSTSEC-2026-0002", reason = "lru IterMut stacked-borrows violation — fixed 0.16.3 (the 0.16.4 copy is already past it); the remaining 0.12.5 copy has no 0.12 patch; transitive" },
+    { id = "RUSTSEC-2026-0253", reason = "lru LruCache::pop use-after-free — fix is lru 0.18.2 (major bump); the 0.12.5/0.16.4 copies are pinned transitively" },
+    { id = "RUSTSEC-2026-0008", reason = "git2 Buf deref UB — fix git2 0.20.4/0.21 (major); 0.19.0 pinned transitively" },
+    { id = "RUSTSEC-2026-0183", reason = "git2 Remote::list UB — fix git2 0.21 (major); 0.19.0 pinned transitively" },
+    { id = "RUSTSEC-2026-0184", reason = "git2 BlameHunk Signature UB — fix git2 0.21 (major); 0.19.0 pinned transitively" },
+    { id = "RUSTSEC-2026-0097", reason = "rand custom-logger unsoundness — only the rand 0.7.3 copy is affected and has no 0.7 patch; the 0.8/0.9/0.10 copies in the tree are already fixed; transitive" },
+    { id = "RUSTSEC-2021-0145", reason = "atty potential unaligned read (unmaintained) — transitive; no fix; low risk, clears when dependents drop atty" },
+    { id = "RUSTSEC-2024-0375", reason = "atty unmaintained — transitive; no fix" },
+    { id = "RUSTSEC-2024-0384", reason = "instant unmaintained — transitive (wasm time shim); no fix" },
+    { id = "RUSTSEC-2024-0436", reason = "paste unmaintained — build-time proc-macro, transitive; no fix" },
+    { id = "RUSTSEC-2024-0449", reason = "unsafe-libyaml unmaintained — transitive via serde_yaml; no fix" },
+    { id = "RUSTSEC-2025-0057", reason = "fxhash unmaintained — transitive; no fix" },
+    { id = "RUSTSEC-2025-0119", reason = "number_prefix unmaintained — transitive; no fix" },
+    { id = "RUSTSEC-2025-0123", reason = "opentelemetry-jaeger unmaintained — optional tracing export; no fix" },
+    { id = "RUSTSEC-2025-0134", reason = "rustls-pemfile unmaintained — transitive; no fix" },
+    { id = "RUSTSEC-2025-0141", reason = "bincode unmaintained — transitive; no fix" },
+    { id = "RUSTSEC-2026-0173", reason = "proc-macro-error2 unmaintained — build-time proc-macro, transitive; no fix" },
+    { id = "RUSTSEC-2026-0174", reason = "http-types Authorization/WwwAuthenticate ASCII-invariant — unmaintained, no fix; transitive, not on an untrusted-auth-parse path in mockforge" },
+    { id = "RUSTSEC-2026-0192", reason = "ttf-parser unmaintained — transitive (PDF/report fonts); no fix" },
+    { id = "RUSTSEC-2026-0370", reason = "zvariant unmaintained — transitive via zbus; no fix" },
+    { id = "RUSTSEC-2026-0371", reason = "zbus_names unmaintained — transitive via zbus; no fix" },
+    { id = "RUSTSEC-2026-0372", reason = "zvariant_derive unmaintained — transitive via zbus; no fix" },
+    { id = "RUSTSEC-2026-0459", reason = "C SQLite CVE in libsqlite3-sys 0.30 (medium); sqlx 0.8 pins ^0.30, fix needs the sqlx 0.9 upgrade (#1552). Low exposure: mockforge only opens its own SQLite stores (analytics, collab, federation) at operator-configured paths or in memory, via sqlx-parameterized queries; it never opens caller-supplied SQLite files or runs caller-supplied SQL" },
+
+    # curve25519-dalek 4.1.3: an arithmetic bug in scalar multiplication in the
+    # AVX-512 backend (published 2026-11-29; fixed in 5.1.0, and 4.x has no fix).
+    # Two copies were in the lock. The 5.0.0 one (ed25519-dalek 3 and
+    # x25519-dalek 3, through kryptering) is bumped to 5.1.0. The 4.1.3 one
+    # stays through crates that have no release on the dalek crates' 3.x line
+    # yet: bergshamra-keys 0.12.0, whose every release asks for ed25519-dalek
+    # ^2.1 and x25519-dalek ^2.0, and nkeys 0.4.5, which asks for ed25519-dalek
+    # ^2.0.0 and comes through async-nats. The five crates of this workspace
+    # that used ed25519-dalek 2 directly (mockforge-contracts, -plugin-cli,
+    # -plugin-host, -registry-core, -registry-server) are on ed25519-dalek 3,
+    # and so on the fixed line.
+    #
+    # Not reachable in what is built here. The advisory says 4.0.0 to 4.1.3
+    # use that backend only on a NIGHTLY build, on a CPU with avx512ifma and
+    # avx512vl, and names "use stable" as the workaround. Every build here is
+    # the pinned stable toolchain (rust-toolchain.toml, CI, MSRV 1.96.0), and
+    # nothing sets target-cpu, an avx512 target feature or
+    # curve25519_dalek_backend (.cargo/config.toml, the Dockerfiles, the
+    # workflows). Re-verify with:
+    #
+    #   cargo tree -i curve25519-dalek@4.1.3 -e normal,build
+    #   grep -rn -i 'target-cpu\|avx512\|curve25519_dalek_backend' .cargo Dockerfile* .github
+    #
+    # Retire this once bergshamra-keys and nkeys release on the 3.x line, and
+    # the crates here take those releases: the tree above goes empty.
+    { id = "RUSTSEC-2026-0620", reason = "curve25519-dalek 4.1.3 AVX-512 scalar-multiplication bug: 4.x has no fix (5.1.0 is, and the 5.0.0 copy is bumped to it); the backend is compiled only by a nightly build, and every build here is the pinned stable toolchain; the copy comes through ed25519-dalek 2.2 and x25519-dalek 2.0.1, which bergshamra-keys 0.12.0 and nkeys 0.4.5 require and no release of theirs is off yet (nkeys through async-nats); the crates of this workspace are on ed25519-dalek 3" },
+]

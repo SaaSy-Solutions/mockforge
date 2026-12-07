@@ -1,0 +1,482 @@
+@import "tailwindcss";
+
+/* The portal toggle owns dark mode, independently of the OS preference. */
+@custom-variant dark (&:where(.dark, .dark *));
+
+/* Map CSS variables defined in :root / .dark below into Tailwind v4 utilities.
+   `inline` keeps the var() reference so `.dark` class swaps work automatically. */
+@theme inline {
+  --color-background: hsl(var(--background));
+  --color-foreground: hsl(var(--foreground));
+  --color-card: hsl(var(--card));
+  --color-card-foreground: hsl(var(--card-foreground));
+  --color-popover: hsl(var(--popover));
+  --color-popover-foreground: hsl(var(--popover-foreground));
+  --color-primary: hsl(var(--primary));
+  --color-primary-foreground: hsl(var(--primary-foreground));
+  --color-secondary: hsl(var(--secondary));
+  --color-secondary-foreground: hsl(var(--secondary-foreground));
+  --color-muted: hsl(var(--muted));
+  --color-muted-foreground: hsl(var(--muted-foreground));
+  --color-accent: hsl(var(--accent));
+  --color-accent-foreground: hsl(var(--accent-foreground));
+  --color-destructive: hsl(var(--destructive));
+  --color-destructive-foreground: hsl(var(--destructive-foreground));
+  --color-border: hsl(var(--border));
+  --color-input: hsl(var(--input));
+  --color-ring: hsl(var(--ring));
+
+  /* Background and text hierarchy — referenced as bg-bg-* / text-text-* across
+     the UI (Dialog, Card, Tabs, ThemeToggle, etc.). Without these mappings
+     Tailwind v4 emits no utility class and the elements render transparent. */
+  --color-bg-primary: hsl(var(--bg-primary));
+  --color-bg-secondary: hsl(var(--bg-secondary));
+  --color-bg-tertiary: hsl(var(--bg-tertiary));
+  --color-bg-overlay: hsl(var(--bg-overlay));
+  --color-text-primary: hsl(var(--text-primary));
+  --color-text-secondary: hsl(var(--text-secondary));
+  --color-text-tertiary: hsl(var(--text-tertiary));
+  --color-text-inverse: hsl(var(--text-inverse));
+
+  /* Brand and status palettes — referenced via bg-brand-*, text-success-*,
+     border-danger-*, ring-warning-*, etc. Light/dark swap is driven by the
+     :root/.dark variable definitions below. */
+  --color-brand: hsl(var(--brand));
+  --color-brand-50: hsl(var(--brand-50));
+  --color-brand-100: hsl(var(--brand-100));
+  --color-brand-200: hsl(var(--brand-200));
+  --color-brand-300: hsl(var(--brand-300));
+  --color-brand-400: hsl(var(--brand-400));
+  --color-brand-500: hsl(var(--brand-500));
+  --color-brand-600: hsl(var(--brand-600));
+  --color-brand-700: hsl(var(--brand-700));
+  --color-brand-800: hsl(var(--brand-800));
+  --color-brand-900: hsl(var(--brand-900));
+
+  --color-success: hsl(var(--success));
+  --color-success-50: hsl(var(--success-50));
+  --color-success-100: hsl(var(--success-100));
+  --color-success-400: hsl(var(--success-400));
+  --color-success-500: hsl(var(--success-500));
+  --color-success-600: hsl(var(--success-600));
+  --color-success-700: hsl(var(--success-700));
+  --color-success-900: hsl(var(--success-900));
+
+  --color-warning: hsl(var(--warning));
+  --color-warning-50: hsl(var(--warning-50));
+  --color-warning-100: hsl(var(--warning-100));
+  --color-warning-400: hsl(var(--warning-400));
+  --color-warning-500: hsl(var(--warning-500));
+  --color-warning-600: hsl(var(--warning-600));
+  --color-warning-700: hsl(var(--warning-700));
+  --color-warning-900: hsl(var(--warning-900));
+
+  --color-danger: hsl(var(--danger));
+  --color-danger-50: hsl(var(--danger-50));
+  --color-danger-100: hsl(var(--danger-100));
+  --color-danger-400: hsl(var(--danger-400));
+  --color-danger-500: hsl(var(--danger-500));
+  --color-danger-600: hsl(var(--danger-600));
+  --color-danger-700: hsl(var(--danger-700));
+  --color-danger-900: hsl(var(--danger-900));
+
+  --color-info: hsl(var(--info));
+  --color-info-50: hsl(var(--info-50));
+  --color-info-100: hsl(var(--info-100));
+  --color-info-400: hsl(var(--info-400));
+  --color-info-500: hsl(var(--info-500));
+  --color-info-600: hsl(var(--info-600));
+  --color-info-700: hsl(var(--info-700));
+  --color-info-900: hsl(var(--info-900));
+
+  /* Typography */
+  --font-sans: Geist, Inter, ui-sans-serif, system-ui, sans-serif;
+  --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+
+  /* Animations — declared as utilities so `animate-fade-in`, `animate-fade-in-up`
+     resolve in Tailwind v4 without a JS config. */
+  --animate-fade-in: fade-in 200ms ease-out;
+  --animate-fade-in-up: fade-in-up 0.3s ease-out forwards;
+  --animate-fade-in-scale: fade-in-scale 0.3s cubic-bezier(0.4, 0, 0.2, 1);
+
+  @keyframes fade-in {
+    from { opacity: 0; }
+    to { opacity: 1; }
+  }
+  @keyframes fade-in-up {
+    0% { opacity: 0; transform: translateY(10px); }
+    100% { opacity: 1; transform: translateY(0); }
+  }
+  @keyframes fade-in-scale {
+    0% { opacity: 0; transform: scale(0.96); }
+    100% { opacity: 1; transform: scale(1); }
+  }
+}
+
+/* Modern design tokens via CSS variables */
+@layer base {
+  :root {
+    /* base */
+    --background: 0 0% 100%;
+    --foreground: 222 24% 14%;
+
+    --card: 0 0% 100%;
+    --card-foreground: 222 24% 14%;
+
+    --popover: 0 0% 100%;
+    --popover-foreground: 222 24% 14%;
+
+    --primary: 24 86% 42%;
+    --primary-foreground: 0 0% 100%;
+
+    --secondary: 220 14% 95%;
+    --secondary-foreground: 222 24% 14%;
+
+    --muted: 220 14% 95.5%;
+    --muted-foreground: 220 9% 42%;
+
+    --accent: 220 14% 95.5%;
+    --accent-foreground: 222 24% 14%;
+
+    --destructive: 0 84% 50%;
+    --destructive-foreground: 0 0% 98%;
+
+    --border: 220 13% 90%;
+    --input: 220 13% 88%;
+    --ring: 24 86% 45%;
+
+    --radius: 12px;
+
+    /* Enhanced MockForge Brand Colors */
+    --brand: 24 86% 42%;
+    --brand-50: 24 100% 97%;
+    --brand-100: 24 95% 92%;
+    --brand-200: 24 90% 84%;
+    --brand-300: 24 85% 70%;
+    --brand-400: 24 85% 55%;
+    --brand-500: 24 86% 42%;
+    --brand-600: 24 88% 36%;
+    --brand-700: 24 92% 30%;
+    --brand-800: 24 95% 24%;
+    --brand-900: 24 98% 18%;
+
+    /* Enhanced Status Colors - WCAG AA Compliant */
+    --success: 142 76% 36%;
+    --success-50: 142 100% 97%;
+    --success-100: 142 90% 92%;
+    --success-400: 142 70% 45%;
+    --success-500: 142 76% 36%;
+    --success-600: 142 78% 32%;
+    --success-700: 142 80% 26%;
+    --success-900: 142 85% 14%;
+
+    --warning: 42 96% 50%;
+    --warning-50: 42 100% 96%;
+    --warning-100: 42 95% 90%;
+    --warning-400: 42 96% 60%;
+    --warning-500: 42 96% 50%;
+    --warning-600: 42 98% 45%;
+    --warning-700: 30 92% 30%;
+    --warning-900: 42 95% 18%;
+
+    --danger: 0 84% 50%;
+    --danger-50: 0 100% 97%;
+    --danger-100: 0 95% 92%;
+    --danger-400: 0 84% 60%;
+    --danger-500: 0 84% 50%;
+    --danger-600: 0 86% 45%;
+    --danger-700: 0 86% 38%;
+    --danger-900: 0 80% 18%;
+
+    --info: 217 91% 60%;
+    --info-50: 217 100% 97%;
+    --info-100: 217 95% 92%;
+    --info-400: 217 91% 70%;
+    --info-500: 217 91% 60%;
+    --info-600: 217 93% 55%;
+    --info-700: 221 83% 40%;
+    --info-900: 217 80% 18%;
+
+    /* Background Hierarchy */
+    --bg-primary: 0 0% 100%;
+    --bg-secondary: 220 20% 98%;
+    --bg-tertiary: 220 14% 96%;
+    --bg-overlay: 0 0% 0% / 0.5;
+
+    /* Text Hierarchy */
+    --text-primary: 222 24% 14%;
+    --text-secondary: 220 9% 38%;
+    --text-tertiary: 220 8% 50%;
+    --text-inverse: 0 0% 100%;
+  }
+
+  .dark {
+    --background: 222 14% 6%;
+    --foreground: 220 14% 96%;
+
+    --card: 222 13% 8.5%;
+    --card-foreground: 220 14% 96%;
+
+    --popover: 222 13% 10%;
+    --popover-foreground: 220 14% 96%;
+
+    --primary: 24 86% 52%;
+    --primary-foreground: 220 15% 7%;
+
+    --secondary: 222 10% 15%;
+    --secondary-foreground: 220 14% 96%;
+
+    --muted: 222 10% 14%;
+    --muted-foreground: 220 9% 66%;
+
+    --accent: 222 10% 15%;
+    --accent-foreground: 220 14% 96%;
+
+    --destructive: 0 84% 60%;
+    --destructive-foreground: 220 15% 7%;
+
+    --border: 222 9% 18%;
+    --input: 222 9% 20%;
+    --ring: 24 86% 52%;
+
+    /* Dark Mode Brand Scale */
+    --brand: 24 86% 52%;
+    --brand-50: 24 15% 12%;
+    --brand-100: 24 20% 18%;
+    --brand-500: 24 86% 52%;
+    --brand-600: 24 88% 48%;
+
+    /* Dark Mode Status Colors */
+    --success: 142 76% 48%;
+    --success-50: 142 15% 12%;
+    --success-100: 142 20% 18%;
+    --success-500: 142 76% 48%;
+    --success-600: 142 78% 42%;
+
+    --warning: 42 96% 60%;
+    --warning-50: 42 15% 12%;
+    --warning-100: 42 20% 18%;
+    --warning-500: 42 96% 60%;
+    --warning-600: 42 98% 55%;
+    --warning-700: 42 96% 70%;
+
+    --danger: 0 84% 60%;
+    --danger-50: 0 15% 12%;
+    --danger-100: 0 20% 18%;
+    --danger-500: 0 84% 60%;
+    --danger-600: 0 86% 55%;
+
+    --info: 217 91% 65%;
+    --info-50: 217 15% 12%;
+    --info-100: 217 20% 18%;
+    --info-500: 217 91% 65%;
+    --info-600: 217 93% 60%;
+    --info-700: 217 91% 75%;
+
+    /* Dark Mode Background Hierarchy */
+    --bg-primary: 222 13% 8.5%;
+    --bg-secondary: 222 14% 6%;
+    --bg-tertiary: 222 10% 12%;
+    --bg-overlay: 0 0% 0% / 0.7;
+
+    /* Dark Mode Text Hierarchy */
+    --text-primary: 220 14% 96%;
+    --text-secondary: 220 10% 78%;
+    --text-tertiary: 220 8% 62%;
+    --text-inverse: 220 15% 7%;
+  }
+
+  * {
+    border-color: hsl(var(--border));
+  }
+
+  body {
+    background-color: hsl(var(--background));
+    color: hsl(var(--foreground));
+    font-family: Geist, Inter, ui-sans-serif, system-ui, sans-serif;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+}
+
+/* Component utilities */
+@layer utilities {
+  .card {
+    background-color: hsl(var(--card));
+    color: hsl(var(--card-foreground));
+    border-radius: 0.75rem;
+    box-shadow: 0 1px 2px 0 rgb(0 0 0 / 0.04);
+    padding: 1.25rem;
+    border: 1px solid hsl(var(--border));
+  }
+
+  /* Product UI keeps hover feedback functional: a border/background shift,
+     never a lift, scale or slide. Operators scan these surfaces all day. */
+  .card-hover {
+    transition: border-color 150ms ease, box-shadow 150ms ease;
+  }
+
+  .card-hover:hover {
+    border-color: hsl(var(--foreground) / 0.18);
+    box-shadow: 0 1px 3px 0 rgb(0 0 0 / 0.06);
+  }
+
+  .btn-hover {
+    transition: background-color 150ms ease, border-color 150ms ease, color 150ms ease;
+  }
+
+  .list-item-hover,
+  .nav-item-hover,
+  .table-row-hover {
+    transition: background-color 150ms ease;
+  }
+
+  .list-item-hover:hover,
+  .nav-item-hover:hover,
+  .table-row-hover:hover {
+    background-color: hsl(var(--muted) / 0.6);
+  }
+
+  /* Loading states */
+  .loading-shimmer {
+    background: linear-gradient(
+      90deg,
+      hsl(var(--muted)) 25%,
+      hsl(var(--muted-foreground) / 0.1) 50%,
+      hsl(var(--muted)) 75%
+    );
+    background-size: 200% 100%;
+    animation: loading-shimmer 1.5s infinite;
+  }
+
+  @keyframes loading-shimmer {
+    0% { background-position: 200% 0; }
+    100% { background-position: -200% 0; }
+  }
+
+  /* Legacy entrance classes — kept as no-ops so existing markup is calm. */
+  .spring-bounce,
+  .spring-in,
+  .elastic-bounce,
+  .spring-hover {
+    animation: none;
+  }
+
+  /* Spacing utilities */
+  .section-gap {
+    padding-top: 1.5rem;
+    padding-bottom: 1.5rem;
+  }
+
+  .content-gap {
+    margin-top: 1rem;
+  }
+
+  /* Page rhythm helpers used by older screens. */
+  .content-width {
+    width: 100%;
+  }
+
+  .space-section {
+    margin-bottom: 1.5rem;
+  }
+
+  .space-component > :not([hidden]) ~ :not([hidden]) {
+    margin-top: 1rem;
+  }
+
+  .content-gap > :not([hidden]) ~ :not([hidden]) {
+    margin-top: 1rem;
+  }
+
+  /* Custom scrollbar */
+  .custom-scrollbar::-webkit-scrollbar {
+    width: 6px;
+  }
+
+  .custom-scrollbar::-webkit-scrollbar-track {
+    background: transparent;
+  }
+
+  .custom-scrollbar::-webkit-scrollbar-thumb {
+    background-color: hsl(var(--border));
+    border-radius: 3px;
+  }
+
+  .custom-scrollbar::-webkit-scrollbar-thumb:hover {
+    background-color: hsl(var(--muted-foreground));
+  }
+}
+
+/* High-contrast mode — triggered by preferences.theme.highContrast. Pushes
+   muted text and borders to full contrast for improved legibility. */
+.high-contrast {
+  --muted-foreground: 220 10% 20%;
+  --text-secondary: 220 10% 20%;
+  --text-tertiary: 220 10% 25%;
+  --border: 220 15% 40%;
+  --input: 220 15% 40%;
+}
+.high-contrast.dark,
+.dark.high-contrast {
+  --muted-foreground: 210 25% 92%;
+  --text-secondary: 210 25% 92%;
+  --text-tertiary: 210 20% 82%;
+  --border: 215 20% 65%;
+  --input: 215 20% 65%;
+}
+.high-contrast *:focus-visible {
+  outline: 3px solid hsl(var(--ring));
+  outline-offset: 2px;
+}
+
+/* Grid items emitted by the MUI shim. The shim sets `--gs-xs/sm/md/lg/xl`
+   as inline custom properties; this CSS reads the appropriate one per
+   breakpoint, falling through to xs when no override exists — same
+   behaviour as MUI's responsive Grid. */
+.mui-grid-item { grid-column: var(--gs-xs, auto); }
+@media (min-width: 640px) {
+  .mui-grid-item { grid-column: var(--gs-sm, var(--gs-xs, auto)); }
+}
+@media (min-width: 768px) {
+  .mui-grid-item { grid-column: var(--gs-md, var(--gs-sm, var(--gs-xs, auto))); }
+}
+@media (min-width: 1024px) {
+  .mui-grid-item { grid-column: var(--gs-lg, var(--gs-md, var(--gs-sm, var(--gs-xs, auto)))); }
+}
+@media (min-width: 1280px) {
+  .mui-grid-item { grid-column: var(--gs-xl, var(--gs-lg, var(--gs-md, var(--gs-sm, var(--gs-xs, auto))))); }
+}
+
+/* Honour reduced-motion everywhere: no entrance animations, instant
+   transitions. Skeleton shimmer degrades to a static fill. */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+/* Legacy neutral text shares the portal's readable theme tokens. Keep surfaces and
+   status colors independent; these rules cover custom dialogs as well as pages. */
+html :is(.text-gray-400, .text-gray-500, .text-gray-600, .text-slate-400, .text-slate-500, .text-text-tertiary) {
+  color: hsl(var(--muted-foreground));
+}
+html.dark :is(.dark\:text-gray-300, .dark\:text-gray-400, .dark\:text-gray-500, .dark\:text-slate-400) {
+  color: hsl(var(--muted-foreground));
+}
+html :is(input, textarea)::placeholder {
+  color: hsl(var(--muted-foreground));
+  opacity: 1;
+}
+/* A disabled control remains distinct without fading its text into its surface. */
+html button:disabled {
+  background-color: hsl(var(--muted));
+  color: hsl(var(--muted-foreground));
+  opacity: 1;
+  box-shadow: none;
+}

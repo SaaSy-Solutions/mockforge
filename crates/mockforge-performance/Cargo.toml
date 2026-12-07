@@ -1,0 +1,28 @@
+[package]
+rust-version.workspace = true
+name = "mockforge-performance"
+version.workspace = true
+edition = "2021"
+authors.workspace = true
+license = "MIT OR Apache-2.0"
+description = "Performance Mode - Lightweight load simulation with RPS control and bottleneck simulation"
+repository = "https://github.com/SaaSy-Solutions/mockforge"
+homepage = "https://mockforge.dev"
+documentation = "https://docs.rs/mockforge-performance"
+readme = "README.md"
+keywords = ["mock", "api", "performance", "load", "simulation"]
+categories = ["development-tools", "api-bindings"]
+
+[dependencies]
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true }
+chrono = { workspace = true, features = ["serde"] }
+uuid = { workspace = true, features = ["v4"] }
+tokio = { workspace = true, features = ["sync", "time"] }
+tracing = { workspace = true }
+anyhow = { workspace = true }
+async-trait = { workspace = true }
+mockforge-core = { version = "0.3.239", path = "../mockforge-core" }
+
+[dev-dependencies]
+tokio-test = "0.4"

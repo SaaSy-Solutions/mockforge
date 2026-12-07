@@ -1,0 +1,62 @@
+{
+  "kind": "mockforge-webhooks",
+  "schema_version": 1,
+  "id": "discord",
+  "title": "An app's events",
+  "provider": "discord",
+  "to": "http://127.0.0.1:4000/webhooks/discord",
+  "secret": "4ccd089b28ff96da9db6c346ec114e0f5b8a319f35aba624da8cf6ed4fb8a6fb",
+  "events": [
+    {
+      "id": "application-authorized",
+      "title": "The app was authorized",
+      "headers": {},
+      "body": {
+        "version": 1,
+        "application_id": "1234560123453231555",
+        "type": 1,
+        "event": {
+          "type": "APPLICATION_AUTHORIZED",
+          "timestamp": "2024-10-18T14:42:53.064834",
+          "data": {
+            "integration_type": 1,
+            "scopes": [
+              "applications.commands"
+            ]
+          }
+        }
+      },
+      "on": {
+        "after": "0s"
+      }
+    },
+    {
+      "id": "entitlement-create",
+      "title": "An entitlement was created",
+      "headers": {},
+      "body": {
+        "version": 1,
+        "application_id": "1234560123453231555",
+        "type": 1,
+        "event": {
+          "type": "ENTITLEMENT_CREATE",
+          "timestamp": "2024-10-18T18:41:21.109604",
+          "data": {
+            "application_id": "1234560123453231555",
+            "consumed": false,
+            "deleted": false,
+            "gift_code_flags": 0,
+            "id": "1234505980407808808",
+            "promotion_id": null,
+            "sku_id": "123489045643835123",
+            "type": 4,
+            "user_id": "111178765189277770"
+          }
+        }
+      },
+      "on": {
+        "after": "1s"
+      }
+    }
+  ]
+}

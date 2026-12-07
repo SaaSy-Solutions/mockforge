@@ -1,0 +1,173 @@
+name: Release binaries
+
+# Linux and macOS builds of the mockforge CLI. One job per target, on the
+# GitHub-hosted runner of the OS and architecture it packages, so no cross
+# toolchain is involved and nothing waits for the Hetzner pool. The Windows
+# job in Release builds the same way, hosted, in about 35 minutes.
+#
+# A cold build takes 16 to 20 minutes on three of the runners and about an
+# hour on Intel macOS, the slowest of the four. That job sets the time at
+# which a release has all of its binaries.
+#
+# Release calls this for every v* tag. A manual run with a tag attaches the
+# binaries to that release, which backfills one that shipped without them. A
+# manual run without a tag only builds and keeps the binaries as artifacts of
+# the run, which is how a change here is tried before it meets a release.
+#
+# The binaries carry the same default features as the Windows zip and as
+# `cargo install mockforge-cli`, the path Release smoke-tests.
+
+on:
+  workflow_call:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag to build and attach the binaries to (for example v0.3.252). Leave empty to only build.
+        type: string
+        required: false
+        default: ''
+
+permissions:
+  contents: write
+
+env:
+  # The release being built. Empty for a manual run without a tag.
+  RELEASE_TAG: ${{ inputs.tag || (github.ref_type == 'tag' && github.ref_name) || '' }}
+
+jobs:
+  binaries:
+    name: ${{ matrix.target }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Ubuntu 22.04 for its glibc 2.35: a binary linked against a newer
+          # one does not start on Debian 12, RHEL 9 or Amazon Linux 2023.
+          - os: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+          - os: ubuntu-22.04-arm
+            target: aarch64-unknown-linux-gnu
+          - os: macos-15-intel
+            target: x86_64-apple-darwin
+          - os: macos-15
+            target: aarch64-apple-darwin
+    # One build at a time for a target and a release. concurrency.group
+    # cannot read env, so the tag is spelled out again here.
+    concurrency:
+      group: release-binaries-${{ matrix.target }}-${{ inputs.tag || (github.ref_type == 'tag' && github.ref_name) || github.run_id }}
+      cancel-in-progress: false
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+
+      - name: Install Rust toolchain
+        uses: ./.github/actions/rust-toolchain
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Free disk space (Linux)
+        if: runner.os == 'Linux'
+        # Toolkits the runner image preinstalls and this build does not use.
+        run: sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /opt/hostedtoolcache/CodeQL
+
+      - name: Install build dependencies (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y pkg-config libssl-dev protobuf-compiler build-essential g++ cmake
+
+      - name: Install build dependencies (macOS)
+        if: runner.os == 'macOS'
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+        run: brew install pkg-config openssl@3 protobuf cmake
+
+      - name: Install the admin UI's dependencies
+        # crates/mockforge-ui/build.rs builds the admin UI with pnpm through
+        # Corepack and, when that fails, embeds placeholder files instead. A
+        # release binary gets the UI, so a failed install stops the build here.
+        # Corepack takes the pinned pnpm version from the package.json of the
+        # working directory; from the repository root it fetches the latest.
+        working-directory: crates/mockforge-ui/ui
+        run: corepack pnpm install --frozen-lockfile
+
+      - name: Build mockforge-cli
+        run: cargo build --release --bin mockforge --target "${{ matrix.target }}"
+
+      - name: Check the binary starts and carries its libraries
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          binary="target/${TARGET}/release/mockforge"
+          "${binary}" --version
+          if [ -n "${RELEASE_TAG}" ]; then
+            "${binary}" --version | grep -q "${RELEASE_TAG#v}"
+          fi
+          # A download carries the binary alone. A library it links outside
+          # the platform's own would be missing on the user's machine.
+          if [ "$RUNNER_OS" = "macOS" ]; then
+            otool -L "${binary}"
+            otool -l "${binary}" | grep -A 3 LC_BUILD_VERSION | grep minos || true
+            foreign=$(otool -L "${binary}" | tail -n +2 | awk '{print $1}' \
+              | grep -v -E '^/(usr/lib|System)/' || true)
+          else
+            getconf GNU_LIBC_VERSION
+            ldd "${binary}"
+            # Allowed: the C runtime, its loader and zlib. Every glibc system
+            # has them; anything else would be missing on the user's machine.
+            foreign=$(ldd "${binary}" | awk '{ for (i = 1; i <= NF; i++) if ($i ~ /^\//) print $i }' \
+              | xargs -r -n 1 basename | sort -u \
+              | grep -v -E '^(ld-[a-z0-9-]+|ld64|libc|libm|libgcc_s|libdl|libpthread|librt|libresolv|libz)\.' || true)
+          fi
+          if [ -n "${foreign}" ]; then
+            echo "::error::the binary links libraries the download does not carry: ${foreign}"
+            exit 1
+          fi
+
+      - name: Package the archive
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          stage="$(mktemp -d)"
+          cp "target/${TARGET}/release/mockforge" "${stage}/"
+          cp README.md "${stage}/"
+          asset="mockforge-${RELEASE_TAG:-untagged}-${TARGET}"
+          # COPYFILE_DISABLE keeps macOS tar from adding ._* entries.
+          COPYFILE_DISABLE=1 tar -czf "${asset}.tar.gz" -C "${stage}" mockforge README.md
+          if command -v sha256sum > /dev/null; then
+            sha256sum "${asset}.tar.gz" > "${asset}.tar.gz.sha256"
+          else
+            shasum -a 256 "${asset}.tar.gz" > "${asset}.tar.gz.sha256"
+          fi
+          # What a download gives the user: unpack it and start it.
+          unpack="$(mktemp -d)"
+          tar -xzf "${asset}.tar.gz" -C "${unpack}"
+          "${unpack}/mockforge" --version
+          cat "${asset}.tar.gz.sha256"
+
+      - name: Attach the archive to the release
+        if: env.RELEASE_TAG != ''
+        uses: softprops/action-gh-release@v3
+        with:
+          tag_name: ${{ env.RELEASE_TAG }}
+          files: |
+            mockforge-${{ env.RELEASE_TAG }}-${{ matrix.target }}.tar.gz
+            mockforge-${{ env.RELEASE_TAG }}-${{ matrix.target }}.tar.gz.sha256
+
+      - name: Keep the archive with the run
+        if: env.RELEASE_TAG == ''
+        uses: actions/upload-artifact@v7
+        with:
+          name: mockforge-untagged-${{ matrix.target }}
+          path: |
+            mockforge-untagged-${{ matrix.target }}.tar.gz
+            mockforge-untagged-${{ matrix.target }}.tar.gz.sha256
+          if-no-files-found: error
+          retention-days: 1

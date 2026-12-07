@@ -1,0 +1,379 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*.*.*'
+
+# Serialize releases — never abort an in-flight release mid-publish.
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+env:
+  # The release and registry-install builds share the host with other jobs.
+  CARGO_BUILD_JOBS: "2"
+
+jobs:
+  release:
+    name: Create Release
+    runs-on: [self-hosted, linux, x64, "${{ vars.MOCKFORGE_RELEASE_RUNNER_LABEL || 'rust' }}"]
+    # Cold workspace tests and two install-path builds exceeded two hours
+    # in the last successful release. Keep the bounded build parallelism.
+    timeout-minutes: 360
+    env:
+      # sccache's GHA backend was removed: it wrote compile caches to the
+      # org's billed GitHub storage. The warm target on the runner disk
+      # (scripts/ci/runner-cargo-target.sh) replaces it. Empty disables any
+      # wrapper inherited from the runner host's .env.
+      RUSTC_WRAPPER: ""
+      CARGO_INCREMENTAL: "0"
+    steps:
+    - name: Set per-runner CARGO_HOME on Hetzner
+      # Keep rustup/cargo state off the shared `actions` user's ~/.cargo (#1191).
+      if: runner.environment == 'self-hosted'
+      run: echo "CARGO_HOME=/tmp/cargo-mockforge-${{ runner.name }}" >> "$GITHUB_ENV"
+
+    - name: Checkout repository
+      uses: actions/checkout@v7
+
+    - name: Install Rust toolchain
+      uses: ./.github/actions/rust-toolchain
+
+    - name: Verify system dependencies on Hetzner
+      run: 'dpkg -s protobuf-compiler libfontconfig1-dev libglib2.0-dev libgtk-3-dev libsoup2.4-dev libasound2-dev libwebkit2gtk-4.1-dev libjavascriptcoregtk-4.1-dev > /dev/null 2>&1 || { echo "::error::Required system deps missing on self-hosted runner. Run on the runner host: sudo apt-get install -y protobuf-compiler libfontconfig1-dev libglib2.0-dev libgtk-3-dev libsoup2.4-dev libasound2-dev libwebkit2gtk-4.1-dev libjavascriptcoregtk-4.1-dev"; exit 1; }'
+
+    - name: Use runner-persistent cargo target on Hetzner
+      # Replaces Swatinem/rust-cache: no target or registry tarballs in
+      # GitHub cache storage. See scripts/ci/runner-cargo-target.sh.
+      if: runner.environment == 'self-hosted'
+      env:
+        MOCKFORGE_RUNNER_TARGET_MAX_GB: ${{ vars.MOCKFORGE_RUNNER_TARGET_MAX_GB || '25' }}
+      run: bash scripts/ci/guard-runner-cargo-targets.sh && bash scripts/ci/runner-cargo-target.sh release >> "$GITHUB_ENV"
+
+    # mockforge-cli's default features do NOT include `ws`/`grpc`/`mqtt` (see
+    # crates/mockforge-cli/Cargo.toml). The mockforge-integration-tests crate
+    # spawns this binary as a subprocess for e2e tests and tries to connect
+    # to the WS / gRPC ports — without the protocol features compiled in,
+    # nothing is listening and the tests fail with `Connection refused`.
+    # The cross-platform-test job in ci.yml had this same step (added in
+    # PR #208) but it was never replicated here, so every release tag has
+    # been red on the `Run tests` step. The pre-built debug binary takes
+    # precedence in mockforge-test's binary-resolution order, which is why
+    # building it here (as `dev` profile) before `cargo test --release`
+    # is the right shape.
+    - name: Build mockforge binary with all protocols
+      run: cargo build --bin mockforge --features all-protocols
+
+    - name: Check bundled CLI tools
+      run: python3 scripts/bundle_cli_tools.py --check
+
+    - name: Run tests
+      run: cargo test --workspace --release
+    - name: Build release binaries
+      run: cargo build --workspace --release
+    - name: Verify bundled tools from release binary
+      run: python3 scripts/verify_installed_tools.py --binary "${CARGO_TARGET_DIR:-target}/release/mockforge"
+
+    # Hard gate against v0.3.142-class failures: `cargo build --workspace`
+    # passed for that release but `cargo install mockforge-cli` failed in
+    # users' hands because workspace feature unification masked an ungated
+    # import in mockforge-http. 18 crates were yanked. This step reproduces
+    # the install-path build so the same break aborts the tag BEFORE we
+    # publish anything. No untrusted input is interpolated here — the
+    # script is a static file in the repo.
+    - name: Smoke-test cargo install path
+      env:
+        SMOKE_INSTALL_TARGET_DIR: ${{ runner.environment == 'self-hosted' && env.CARGO_TARGET_DIR || '' }}
+      run: scripts/smoke-test-install.sh
+
+    - name: Generate changelog
+      id: changelog
+      env:
+        REF_NAME: ${{ github.ref_name }}
+        REPO: ${{ github.repository }}
+      run: |
+        # Generate changelog from git tags
+        echo "## What's Changed" >> changelog.md
+        echo "" >> changelog.md
+
+        # Get commits since last tag
+        if git describe --tags --abbrev=0 HEAD^ 2>/dev/null; then
+          PREVIOUS_TAG=$(git describe --tags --abbrev=0 HEAD^)
+          git log --pretty=format:"- %s (%h)" ${PREVIOUS_TAG}..HEAD >> changelog.md
+        else
+          git log --pretty=format:"- %s (%h)" >> changelog.md
+        fi
+
+        echo "" >> changelog.md
+        echo "**Full Changelog**: https://github.com/${REPO}/compare/${PREVIOUS_TAG}...${REF_NAME}" >> changelog.md
+
+    - name: Create GitHub Release
+      uses: softprops/action-gh-release@v3
+      with:
+        tag_name: ${{ github.ref_name }}
+        name: Release ${{ github.ref_name }}
+        body_path: changelog.md
+        draft: false
+        prerelease: ${{ contains(github.ref_name, 'rc') || contains(github.ref_name, 'alpha') || contains(github.ref_name, 'beta') }}
+
+    # Last step, and never fatal: a trim problem must not block a good release.
+    - name: Trim runner release target
+      if: always() && runner.environment == 'self-hosted'
+      continue-on-error: true
+      env:
+        MOCKFORGE_RELEASE_TARGET_MAX_GB: ${{ vars.MOCKFORGE_RELEASE_TARGET_MAX_GB || '40' }}
+      run: bash scripts/ci/trim-runner-cargo-target.sh
+
+  release-windows:
+    name: Windows binaries (#884)
+    runs-on: windows-latest
+    needs: release
+    steps:
+    - name: Checkout repository
+      uses: actions/checkout@v7
+
+    - name: Install Rust toolchain
+      uses: ./.github/actions/rust-toolchain
+
+    - name: Build mockforge-cli (x86_64-pc-windows-msvc)
+      run: cargo build --release --bin mockforge
+
+    - name: Sign binary (Azure Trusted Signing)
+      # Signing keeps SmartScreen quiet on first run. Runs only when the
+      # org configures the Trusted Signing secrets; otherwise the release
+      # ships unsigned and this step says so explicitly.
+      env:
+        AZURE_TENANT_ID: ${{ secrets.AZURE_TRUSTED_SIGNING_TENANT_ID }}
+        AZURE_CLIENT_ID: ${{ secrets.AZURE_TRUSTED_SIGNING_CLIENT_ID }}
+        AZURE_CLIENT_SECRET: ${{ secrets.AZURE_TRUSTED_SIGNING_CLIENT_SECRET }}
+        AZURE_CODE_SIGNING_NAME: ${{ secrets.AZURE_TRUSTED_SIGNING_NAME }}
+        AZURE_CODE_SIGNING_ACCOUNT_URL: ${{ secrets.AZURE_TRUSTED_SIGNING_ACCOUNT_URL }}
+      if: env.AZURE_TENANT_ID != '' && env.AZURE_CLIENT_ID != '' && env.AZURE_CLIENT_SECRET != ''
+      shell: pwsh
+      run: |
+        dotnet tool install --global Azure.SigningCli --version 3.*
+        $exe = "target/release/mockforge.exe"
+        Azure.SigningCli code trusted-signing `
+          -b $exe `
+          -d "$env:AZURE_CODE_SIGNING_ACCOUNT_URL" `
+          -c "$env:AZURE_CODE_SIGNING_NAME" `
+          --tenant-id "$env:AZURE_TENANT_ID" `
+          --client-id "$env:AZURE_CLIENT_ID" `
+          --client-secret "$env:AZURE_CLIENT_SECRET"
+        if ($LASTEXITCODE -ne 0) { throw "signing failed" }
+
+    - name: Package release zip
+      shell: pwsh
+      run: |
+        New-Item -ItemType Directory -Path dist | Out-Null
+        Copy-Item target/release/mockforge.exe dist/
+        Copy-Item README.md dist/ -ErrorAction SilentlyContinue
+        Compress-Archive -Path dist/* -DestinationPath "mockforge-${{ github.ref_name }}-x86_64-pc-windows-msvc.zip"
+
+    - name: Upload Windows asset to the release
+      uses: softprops/action-gh-release@v3
+      with:
+        tag_name: ${{ github.ref_name }}
+        files: mockforge-${{ github.ref_name }}-x86_64-pc-windows-msvc.zip
+
+  release-binaries:
+    name: Linux and macOS binaries
+    # Linux x86_64 and aarch64, macOS x86_64 and aarch64. The called workflow
+    # says why each builds on its own GitHub-hosted runner. A called workflow
+    # does not inherit CARGO_BUILD_JOBS from above, which limits the builds on
+    # the shared self-hosted host: each of these gets the whole of its runner.
+    needs: release
+    uses: ./.github/workflows/release-binaries.yml
+
+  publish:
+    name: Publish to crates.io
+    runs-on: [self-hosted, linux, x64, "${{ vars.MOCKFORGE_RELEASE_RUNNER_LABEL || 'rust' }}"]
+    timeout-minutes: 360
+    # Publishing to crates.io
+    # with broken tests yanks our reputation, not just our deploy.
+    needs: release
+    if: '!contains(github.ref_name, ''rc'') && !contains(github.ref_name, ''alpha'') && !contains(github.ref_name, ''beta'')'
+    steps:
+    - name: Set per-runner CARGO_HOME on Hetzner
+      # Keep rustup/cargo state off the shared `actions` user's ~/.cargo (#1191).
+      if: runner.environment == 'self-hosted'
+      run: echo "CARGO_HOME=/tmp/cargo-mockforge-${{ runner.name }}" >> "$GITHUB_ENV"
+
+    - name: Checkout repository
+      uses: actions/checkout@v7
+
+    - name: Install Rust toolchain
+      uses: ./.github/actions/rust-toolchain
+
+    - name: Use runner-persistent cargo target on Hetzner
+      # Replaces Swatinem/rust-cache: no target or registry tarballs in
+      # GitHub cache storage. See scripts/ci/runner-cargo-target.sh.
+      if: runner.environment == 'self-hosted'
+      env:
+        MOCKFORGE_RUNNER_TARGET_MAX_GB: ${{ vars.MOCKFORGE_RUNNER_TARGET_MAX_GB || '25' }}
+      run: bash scripts/ci/guard-runner-cargo-targets.sh && bash scripts/ci/runner-cargo-target.sh release-publish >> "$GITHUB_ENV"
+
+    - name: Publish crates
+      # Delegates to scripts/publish-crates.sh, which:
+      #   - iterates workspace crates in topologically-sorted dep order,
+      #   - adds `version = ".."` to path deps so cargo publish accepts
+      #     them (crates.io rejects path-only deps),
+      #   - flips `publish = false` -> true for internal crates pulled in
+      #     transitively (e.g. mockforge-registry-core),
+      #   - parses the `Retry-After` value on crates.io 429s and sleeps
+      #     before retrying instead of silently dropping the publish,
+      #   - polls crates.io until each new version is actually indexed
+      #     before publishing dependents.
+      # One source of truth for both CI and local "release-from-laptop" flows.
+      env:
+        CARGO_REGISTRY_TOKEN: ${{ secrets.CRATES_IO_TOKEN }}
+      run: |
+        chmod +x scripts/publish-crates.sh
+        scripts/publish-crates.sh
+
+    - name: Verify installation from crates.io
+      run: |
+        version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')
+        install_root=$(mktemp -d "${RUNNER_TEMP}/mockforge-installed.XXXXXXXX")
+        cargo install mockforge-cli --version "=$version" --locked --root "$install_root"
+        python3 scripts/verify_installed_tools.py --binary "$install_root/bin/mockforge"
+
+  # Docker image publishing lives in .github/workflows/docker-build.yml
+  # (multi-arch push to ghcr.io/saasy-solutions/mockforge on every push to
+  # main and on semver tags). GHCR is the canonical registry for MockForge
+  # images; we do not publish to Docker Hub.
+
+  helm:
+    name: Package and Publish Helm Chart
+    runs-on: [self-hosted, linux, x64, "${{ vars.MOCKFORGE_RELEASE_RUNNER_LABEL || 'rust' }}"]
+    timeout-minutes: 15
+    # Same release gating rationale as publish.
+    needs: release
+    if: '!contains(github.ref_name, ''rc'') && !contains(github.ref_name, ''alpha'') && !contains(github.ref_name, ''beta'')'
+    permissions:
+      contents: write
+    steps:
+    - name: Checkout repository
+      uses: actions/checkout@v7
+      with:
+        fetch-depth: 0
+
+    - name: Install Helm
+      uses: azure/setup-helm@v5
+      with:
+        version: '3.13.0'
+
+    - name: Extract version from tag
+      id: version
+      run: |
+        VERSION=${GITHUB_REF_NAME#v}
+        echo "version=$VERSION" >> $GITHUB_OUTPUT
+        echo "Extracted version: $VERSION"
+
+    - name: Update Helm chart version and appVersion
+      env:
+        VERSION: ${{ steps.version.outputs.version }}
+      run: |
+        sed -i "s/^version:.*/version: $VERSION/" helm/mockforge/Chart.yaml
+        sed -i "s/^appVersion:.*/appVersion: \"$VERSION\"/" helm/mockforge/Chart.yaml
+
+        echo "Updated Chart.yaml:"
+        cat helm/mockforge/Chart.yaml
+
+    - name: Lint Helm chart
+      run: |
+        helm lint helm/mockforge
+
+    - name: Package Helm chart
+      run: |
+        mkdir -p .helm-release
+        helm package helm/mockforge --destination .helm-release
+        echo "Packaged charts:"
+        ls -la .helm-release/
+
+    - name: Generate Helm repository index
+      env:
+        REPO: ${{ github.repository }}
+        REF_NAME: ${{ github.ref_name }}
+      run: |
+        cd .helm-release
+        helm repo index . --url "https://github.com/${REPO}/releases/download/${REF_NAME}"
+
+    - name: Upload Helm chart to GitHub Release
+      uses: softprops/action-gh-release@v3
+      with:
+        files: |
+          .helm-release/*.tgz
+          .helm-release/index.yaml
+      env:
+        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+    - name: Checkout or create gh-pages branch
+      run: |
+        git config user.name "github-actions[bot]"
+        git config user.email "github-actions[bot]@users.noreply.github.com"
+        git fetch origin gh-pages:gh-pages 2>/dev/null || true
+        if git rev-parse --verify gh-pages 2>/dev/null; then
+          git worktree add gh-pages gh-pages
+        else
+          git worktree add --detach gh-pages
+          cd gh-pages
+          git checkout --orphan gh-pages
+          git rm -rf . 2>/dev/null || true
+          git commit --allow-empty -m "Initialize gh-pages branch"
+        fi
+
+    - name: Update Helm repository on GitHub Pages
+      env:
+        OWNER: ${{ github.repository_owner }}
+      run: |
+        # Copy packaged chart to gh-pages
+        mkdir -p gh-pages/charts
+        cp .helm-release/*.tgz gh-pages/charts/
+
+        # Generate index for all charts
+        cd gh-pages
+        helm repo index charts --url "https://${OWNER}.github.io/mockforge/charts" --merge charts/index.yaml || helm repo index charts --url "https://${OWNER}.github.io/mockforge/charts"
+
+        # Create README if it doesn't exist
+        if [ ! -f charts/README.md ]; then
+          cat > charts/README.md <<EOF
+        # MockForge Helm Chart Repository
+
+        ## Usage
+
+        Add the repository:
+        \`\`\`bash
+        helm repo add mockforge https://${OWNER}.github.io/mockforge/charts
+        helm repo update
+        \`\`\`
+
+        Install MockForge:
+        \`\`\`bash
+        helm install mockforge mockforge/mockforge
+        \`\`\`
+
+        ## Available Charts
+
+        - **mockforge**: Main application chart
+
+        ## Documentation
+
+        For full documentation, visit: https://mockforge.dev
+        EOF
+        fi
+
+    - name: Commit and push to gh-pages
+      env:
+        VERSION: ${{ steps.version.outputs.version }}
+      run: |
+        cd gh-pages
+        git config user.name "github-actions[bot]"
+        git config user.email "github-actions[bot]@users.noreply.github.com"
+        git add charts/
+        git commit -m "Release Helm chart version $VERSION" || echo "No changes to commit"
+        git push origin gh-pages || echo "No changes to push"

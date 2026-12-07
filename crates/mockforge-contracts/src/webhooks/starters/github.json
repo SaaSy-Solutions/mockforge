@@ -1,0 +1,83 @@
+{
+  "kind": "mockforge-webhooks",
+  "schema_version": 1,
+  "id": "github",
+  "title": "GitHub's webhooks",
+  "provider": "github",
+  "to": "http://127.0.0.1:4000/webhooks/github",
+  "secret": "It's a Secret to Everybody",
+  "events": [
+    {
+      "id": "push",
+      "title": "A push to main",
+      "headers": {
+        "X-GitHub-Hook-ID": "292430182",
+        "X-GitHub-Delivery": "72d3162e-cc78-11e3-81ab-4c9367dc0958",
+        "X-GitHub-Hook-Installation-Target-Type": "repository",
+        "X-GitHub-Hook-Installation-Target-ID": "79929171",
+        "X-GitHub-Event": "push"
+      },
+      "body": {
+        "ref": "refs/heads/main",
+        "before": "9049f1265b7d61be4a89044a2dc07f485e6870d3",
+        "after": "0d1a7e1c3e6b2e8a5d9c4f7b1e2a3d4c5f6e7a8b",
+        "created": false,
+        "deleted": false,
+        "forced": false,
+        "base_ref": null,
+        "commits": [],
+        "head_commit": null,
+        "pusher": {
+          "name": "octocat",
+          "email": "octocat@github.com"
+        },
+        "repository": {
+          "id": 1296269,
+          "full_name": "octocat/Hello-World",
+          "owner": {
+            "login": "octocat",
+            "id": 1
+          }
+        },
+        "sender": {
+          "login": "octocat",
+          "id": 1
+        }
+      },
+      "on": {
+        "after": "0s"
+      }
+    },
+    {
+      "id": "ping",
+      "title": "The hello of a new webhook",
+      "headers": {
+        "X-GitHub-Hook-ID": "292430182",
+        "X-GitHub-Delivery": "72d3162e-cc78-11e3-81ab-4c9367dc0958",
+        "X-GitHub-Hook-Installation-Target-Type": "repository",
+        "X-GitHub-Hook-Installation-Target-ID": "79929171",
+        "X-GitHub-Event": "ping"
+      },
+      "body": {
+        "zen": "Design for equality.",
+        "hook_id": 292430182,
+        "hook": {},
+        "repository": {
+          "id": 1296269,
+          "full_name": "octocat/Hello-World",
+          "owner": {
+            "login": "octocat",
+            "id": 1
+          }
+        },
+        "sender": {
+          "login": "octocat",
+          "id": 1
+        }
+      },
+      "on": {
+        "after": "1s"
+      }
+    }
+  ]
+}

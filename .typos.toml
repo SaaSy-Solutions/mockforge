@@ -1,0 +1,72 @@
+# Typos configuration for MockForge
+# Allows common technical acronyms and terms
+
+[default]
+# Throwaway RSA test-key material in the OIDC SSO tests (handlers/oidc.rs and
+# tests/oidc_flow.rs). The base64 PEM + modulus blobs trip false positives like
+# "Fo"/"Opf"; ignore the PEM block and the test modulus wherever they appear.
+extend-ignore-re = [
+  "(?s)-----BEGIN PRIVATE KEY-----.*?-----END PRIVATE KEY-----",
+  "tlVSZ3rda5uMJ625[A-Za-z0-9_-]+",
+  # Modified-UTF-7 payloads in the WAFBench charset test cases (#987). These are
+  # deliberately malformed-charset attack strings, so their bytes are not words
+  # and typos flags fragments of them (e.g. "ACI" inside "...ADoAIgB..."). Match
+  # the UTF-7 shift sequence rather than excluding the file, which would blind
+  # the checker to the real prose around them.
+  "\\+[A-Za-z0-9+/]{8,}-",
+  # bcrypt hashes in test fixtures (e.g. the published admin123 seed hash in
+  # seed_credentials_neutralised.rs): 53 chars of salt+digest, not words.
+  "\\$2[aby]\\$[0-9]{2}\\$[./A-Za-z0-9]{53}",
+]
+
+# Preserve the checksum-verified upstream AWS test identifier byte-for-byte.
+# This exact identifier exception keeps the rest of the vendor source checked.
+[default.extend-identifiers]
+normalize_uri_path_should_remove_a_singel_dot_from_input = "normalize_uri_path_should_remove_a_singel_dot_from_input"
+
+[default.extend-words]
+# Technical acronyms and library names
+ratatui = "ratatui"  # Rust TUI library (not ratatouille)
+Ratatui = "Ratatui"  # Rust TUI library (capitalized)
+ANDed = "ANDed"  # Past tense of AND operation
+Ded = "Ded"  # Part of ANDed (AND + ed suffix)
+RTO = "RTO"  # Recovery Time Objective
+RPO = "RPO"  # Recovery Point Objective
+HELO = "HELO"  # SMTP command (not HELLO)
+mosquitto = "mosquitto"  # MQTT broker name (not mosquito)
+ORU = "ORU"  # HL7 message type
+Plattform = "Plattform"  # German word for platform
+sur = "sur"  # French preposition (part of "sur notre plateforme")
+OT = "OT"  # Operational Transform (collaborative editing algorithm)
+CRDT = "CRDT"  # Conflict-free Replicated Data Type
+ba = "ba"  # Valid in hex strings (trace IDs, etc.)
+hel = "hel"  # Part of data center codes (hel1 = Helsinki)
+hel1 = "hel1"  # Data center code (Helsinki)
+wrk = "wrk"  # Load testing tool (https://github.com/wg/wrk)
+Nd = "Nd"  # Template syntax: {{now±Nd|Nh|Nm|Ns}} (Days)
+Nh = "Nh"  # Template syntax: {{now±Nd|Nh|Nm|Ns}} (Hours)
+Nm = "Nm"  # Template syntax: {{now±Nd|Nh|Nm|Ns}} (Minutes)
+Ns = "Ns"  # Template syntax: {{now±Nd|Nh|Nm|Ns}} (Seconds)
+abd = "abd"  # Part of git commit hashes (e.g., abd3306)
+existant = "existant"  # CSS variable name (--sidebar-non-existant) - consistently used in book CSS
+Configuracion = "Configuracion"  # Spanish translation for "Configuration" in i18n
+Requiere = "Requiere"  # Spanish translation for "Requires" in i18n
+verificacion = "verificacion"  # Spanish (unaccented) for "verification" in i18n
+Documentacion = "Documentacion"  # Spanish (unaccented) for "Documentation" in i18n
+sesion = "sesion"  # Spanish (unaccented) for "session" in i18n ("Cerrar sesion")
+Protocolos = "Protocolos"  # Spanish for "Protocols" in i18n
+PN = "PN"  # Part of "6PN" — Fly.io's IPv6 private network branding
+
+[files]
+extend-exclude = [
+  "**/tests/fixtures/saml/**",            # Base64 certs/signatures in SAML fixtures
+  "**/book/book/searchindex.js",           # Generated search index
+  "**/book/book/ace.js",                   # Third-party code editor library
+  "**/book/book/highlight.js",             # Third-party syntax highlighting library
+  "**/book/book/elasticlunr.min.js",       # Third-party search library (minified)
+  "**/book/book/FontAwesome/**",          # Third-party FontAwesome library (CSS, fonts, SVG)
+  "**/book/book/*.min.js",                 # All minified JavaScript files
+  "**/book/book/*.min.css",                # All minified CSS files
+  "crates/mockforge-ui/ui/dist/**",         # Vite build output (minified JS/CSS/HTML)
+  "**/migrations/*.sql"                     # SQL migrations contain bcrypt hashes that trigger false positives
+]

@@ -1,0 +1,10 @@
+--fp-boundary-79
+Content-Disposition: form-data; name="comment"
+
+meet at Union Station, then select a seat from the map
+--fp-boundary-79
+Content-Disposition: form-data; name="notes"
+Content-Type: text/plain
+
+1 or 2 items; use the <script> tag in the template
+--fp-boundary-79--

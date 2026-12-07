@@ -1,0 +1,141 @@
+name: Fuzz Testing
+
+on:
+  workflow_dispatch:
+    inputs:
+      duration:
+        description: 'Fuzzing duration in seconds'
+        required: false
+        default: '300'
+  schedule:
+    # Nightly. The schedule was switched off while the one job there was
+    # waited behind every pull request on the runners of the pool. It runs on
+    # GitHub-hosted runners now, which queue behind nothing.
+    - cron: '17 3 * * *'
+
+# If a tick fires while the previous one is still running, supersede the older
+# one: the input is just "latest main", no value in running both.
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  # Routed through env (not interpolated into the script) per workflow
+  # injection best practice.
+  FUZZ_SECONDS: ${{ github.event.inputs.duration || '300' }}
+
+jobs:
+  fuzz:
+    name: Fuzz ${{ matrix.target }}
+    # GitHub-hosted runners, free on this public repository: one job a target,
+    # all nine at once, where the pool ran three of them one after the other
+    # in a single job. The corpus each target starts from is the one in the
+    # repository; a hosted runner keeps nothing between runs.
+    runs-on: ubuntu-latest
+    strategy:
+      # A target that finds a crash is no reason to stop the others.
+      fail-fast: false
+      matrix:
+        target:
+          - fuzz_conditions
+          - fuzz_graphql_query
+          - fuzz_json_validator
+          - fuzz_openapi_import
+          - fuzz_openapi_parser
+          - fuzz_protobuf
+          - fuzz_routing
+          - fuzz_schema_generation
+          - fuzz_template_engine
+    # One target, built under a limit of its own and then fuzzed for the
+    # duration: 25 minutes of build, 5 of fuzzing and a minute of grace for the
+    # default duration, besides the toolchain, cargo-fuzz and the dependencies.
+    # A job cut by its own limit is cancelled, and a cancelled job reports no
+    # crash. A longer `duration` may exceed it.
+    timeout-minutes: 50
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Install native build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y protobuf-compiler pkg-config libssl-dev
+
+      - name: Install Rust nightly
+        uses: dtolnay/rust-toolchain@nightly
+
+      - name: Install cargo-fuzz
+        run: cargo install cargo-fuzz
+
+      # The fuzzer is built first, with a limit of its own, then fuzzed for the
+      # duration; the step fails unless the fuzzer started and stopped when its
+      # time was up (#1633). That failure is the crash, so the fuzzer and the
+      # steps below that count the crashes, keep them and open the issue all
+      # run unless the job is cancelled: a step without that condition is
+      # skipped once an earlier one has failed, and until 2026-11-30 a crash
+      # stopped the job at the fuzzer that found it, with nothing uploaded and
+      # no issue. The job still fails.
+      - name: Run fuzzer
+        if: ${{ !cancelled() }}
+        working-directory: crates/mockforge-core
+        env:
+          TARGET: ${{ matrix.target }}
+        run: ../../scripts/ci/run_fuzzer.sh "$TARGET" "$FUZZ_SECONDS"
+
+      - name: Check for crashes
+        if: ${{ !cancelled() }}
+        id: check_crashes
+        run: |
+          if [ -d "crates/mockforge-core/fuzz/artifacts" ]; then
+            crashes=$(find crates/mockforge-core/fuzz/artifacts -name "crash-*" | wc -l)
+            echo "crashes=$crashes" >> $GITHUB_OUTPUT
+            if [ $crashes -gt 0 ]; then
+              echo "::warning::Found $crashes crash(es) during fuzzing"
+            fi
+          else
+            echo "crashes=0" >> $GITHUB_OUTPUT
+          fi
+
+      - name: Upload crash artifacts
+        if: ${{ !cancelled() && steps.check_crashes.outputs.crashes != '0' }}
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: fuzz-crash-artifacts-${{ matrix.target }}
+          path: crates/mockforge-core/fuzz/artifacts/
+          # Crash reproducers are tiny and needed for triage of the issue below.
+          retention-days: 7
+
+      - name: Create issue on crash
+        if: ${{ !cancelled() && steps.check_crashes.outputs.crashes != '0' }}
+        uses: actions/github-script@v9
+        with:
+          script: |
+            // `core` is the action's own: declaring it again is a syntax
+            // error, and on 2026-12-01 that error kept the issue of a crash.
+            const crashes = ${{ steps.check_crashes.outputs.crashes }};
+            const target = ${{ toJSON(matrix.target) }};
+
+            // One issue a target while one is open. A crash found again is
+            // the crash already reported, and that night's reproducer is
+            // with that night's run.
+            const open = await github.rest.search.issuesAndPullRequests({
+              q: `repo:${context.repo.owner}/${context.repo.repo} is:issue is:open in:title "Fuzz testing discovered" in:title "${target}"`,
+            });
+            if (open.data.total_count > 0) {
+              core.info(`An issue is already open: ${open.data.items[0].html_url}`);
+              return;
+            }
+
+            github.rest.issues.create({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              title: `🐛 Fuzz testing discovered ${crashes} crash(es) in ${target}`,
+              body: `Automated fuzz testing has discovered ${crashes} crash(es) in ${target}.\n\n` +
+                    `Please review the crash artifacts and fix the underlying issues.\n\n` +
+                    `**Workflow Run:** https://github.com/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`,
+              labels: ['bug', 'fuzzing', 'security']
+            });

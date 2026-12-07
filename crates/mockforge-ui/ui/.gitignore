@@ -1,0 +1,41 @@
+# Logs
+logs
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+lerna-debug.log*
+
+node_modules
+dist
+dist-ssr
+*.local
+
+# Never commit a real .env.production — it flips the bundle into cloud mode
+# and breaks the OSS / docker-compose login flow. Cloud builds should copy
+# the sibling .env.production.example locally or set these vars in CI.
+.env.production
+
+# Editor directories and files
+.vscode/*
+!.vscode/extensions.json
+.idea
+.DS_Store
+*.suo
+*.ntvs*
+*.njsproj
+*.sln
+*.sw?
+
+# Playwright
+/test-results/
+/playwright-report/
+/playwright/.cache/
+/e2e/screenshots/
+/.auth/
+
+# Coverage
+/coverage/
+/.nyc_output/
+.vercel

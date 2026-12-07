@@ -1,0 +1,61 @@
+[package]
+rust-version.workspace = true
+name = "mockforge-tunnel"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "Tunneling service for exposing local MockForge servers via public URLs"
+repository.workspace = true
+homepage.workspace = true
+documentation.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
+# Previously internal, now published to crates.io
+
+[[bin]]
+name = "tunnel-server"
+path = "src/bin/tunnel-server.rs"
+required-features = ["server"]
+
+[dependencies]
+tokio = { workspace = true, features = ["full"] }
+tokio-tungstenite = "0.23"
+axum = { workspace = true }
+hyper = { workspace = true }
+reqwest = { workspace = true, features = ["json"] }
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true }
+serde_yaml = "0.9"
+url = { workspace = true }
+uuid = { workspace = true, features = ["v4"] }
+tracing = { workspace = true }
+anyhow = "1.0"
+async-trait = "0.1"
+bytes = { workspace = true }
+futures = "0.3"
+tokio-util = { version = "0.7", features = ["codec"] }
+thiserror = "1.0"
+chrono = { version = "0.4", features = ["serde"] }
+tracing-subscriber = { version = "0.3", features = ["env-filter"], optional = true }
+sqlx = { version = "0.8", features = ["runtime-tokio-rustls", "sqlite"], optional = true }
+governor = { version = "0.8", features = ["std"], optional = true }
+rustls = { version = "0.23", optional = true }
+rustls-pemfile = { version = "2.0", optional = true }
+tokio-rustls = { version = "0.26", optional = true }
+# URL-encoding for the registry validation path; only pulled when the
+# cloud-validation feature is enabled.
+urlencoding = { version = "2.1", optional = true }
+
+[features]
+default = []
+server = ["tracing-subscriber", "sqlx", "governor", "rustls", "rustls-pemfile", "tokio-rustls"]
+# Cloud validation against the mockforge-registry-server's tunnel
+# reservations. When enabled, RegistryTunnelStore can wrap any other
+# TunnelStoreTrait impl and validate subdomain claims against the
+# registry's internal API before serving them.
+cloud-validation = ["server", "urlencoding"]
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["full"] }

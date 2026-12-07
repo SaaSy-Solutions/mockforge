@@ -1,0 +1,960 @@
+//! Multitenant routing middleware for hosted mocks
+//!
+//! Routes requests to the correct mock service based on org/project/env.
+//! Also handles custom-domain routing for `*.mocks.mockforge.dev`.
+
+use axum::{
+    body::HttpBody,
+    extract::{Path, State},
+    http::{HeaderMap, Method, StatusCode, Uri},
+    response::{IntoResponse, Response},
+    routing::any,
+    Router,
+};
+use uuid::Uuid;
+
+use crate::error::ApiError;
+use crate::middleware::org_rate_limit::record_proxy_usage;
+use crate::models::{HostedMock, Organization, Plan, UsageCounter};
+use crate::redis::{current_month_period, RedisPool};
+use crate::AppState;
+
+/// Fallback monthly request limit when an org's `limits_json` has no
+/// `requests_per_30d` entry. Matches the Free plan default — conservative
+/// enough that legacy orgs without the field don't get unbounded traffic.
+const DEFAULT_REQUESTS_PER_30D: i64 = 10_000;
+
+/// Default body cap (10 MB) when an org's `limits_json` has no
+/// `mock_request_body_mb` entry. Conservative fail-safe — only triggers for
+/// orgs created before the limit field existed; the migration intent is for
+/// every org to carry an explicit plan default.
+const DEFAULT_MOCK_REQUEST_BODY_MB: i64 = 10;
+
+/// Default RPS cap when an org's `limits_json` has no `mock_rps_limit` entry.
+/// Same rationale as the body cap default.
+const DEFAULT_MOCK_RPS_LIMIT: i64 = 100;
+
+/// Default overage-ceiling multiplier for hosted-mock monthly request quotas.
+///
+/// `0` means **no monthly cutoff**: once an org passes its `requests_per_30d`
+/// allotment its mocks keep responding. This matches the public pricing
+/// promise — "mocks keep responding if you exceed your request limit
+/// (notification sent but no cutoff)". Usage is still metered and the
+/// 75/90/100% usage alerts still fire (the "notification sent" half), while the
+/// per-second RPS cap and request-body cap remain the always-on infra floors.
+///
+/// Operators can re-introduce a hard ceiling for abuse protection by setting
+/// `MOCKFORGE_HOSTED_OVERAGE_CEILING_MULT` to a positive integer N, which cuts
+/// off proxy traffic once monthly usage reaches `N ×` the plan limit.
+const DEFAULT_OVERAGE_CEILING_MULT: i64 = 0;
+
+/// Path-based hosted-mock URL with nothing after the slug.
+const MOCK_ROUTE: &str = "/mocks/{org_id}/{slug}";
+/// The same with a trailing slash; the wildcard below needs a non-empty path.
+const MOCK_ROUTE_SLASH: &str = "/mocks/{org_id}/{slug}/";
+/// Path-based hosted-mock URL with a sub-path proxied to the deployment.
+const MOCK_SUBPATH_ROUTE: &str = "/mocks/{org_id}/{slug}/{*path}";
+
+/// Captures shared by both mock routes. Extracted by name, so the wildcard
+/// `path` capture is ignored here: a 2-tuple extractor rejected every
+/// sub-path request with a 500 before the handler ran (#1280). The proxied
+/// path comes from the raw URI so percent-encoding survives.
+#[derive(serde::Deserialize)]
+struct MockRoute {
+    org_id: String,
+    slug: String,
+}
+
+/// Multitenant router that routes requests to deployed mock services
+pub struct MultitenantRouter;
+
+impl MultitenantRouter {
+    /// Create router for multitenant mock routing
+    /// Routes are nested under `/mocks/` to avoid conflicts with API routes
+    pub fn create_router() -> Router<AppState> {
+        Router::new()
+            .route(MOCK_SUBPATH_ROUTE, any(Self::route_request))
+            .route(MOCK_ROUTE_SLASH, any(Self::route_request))
+            .route(MOCK_ROUTE, any(Self::route_request))
+    }
+
+    /// Route request to the appropriate mock service
+    async fn route_request(
+        State(state): State<AppState>,
+        method: Method,
+        Path(MockRoute {
+            org_id: org_id_str,
+            slug,
+        }): Path<MockRoute>,
+        uri: Uri,
+        headers: HeaderMap,
+        body: axum::body::Body,
+    ) -> Result<Response, StatusCode> {
+        // Parse org_id
+        let org_id = Uuid::parse_str(&org_id_str).map_err(|e| {
+            tracing::warn!("Invalid org_id '{}': {}", org_id_str, e);
+            StatusCode::BAD_REQUEST
+        })?;
+
+        // Find deployment
+        let deployment = HostedMock::find_by_slug(state.db.pool(), org_id, &slug)
+            .await
+            .map_err(|e| {
+                tracing::error!("Database error looking up deployment {}/{}: {}", org_id, slug, e);
+                StatusCode::INTERNAL_SERVER_ERROR
+            })?
+            .ok_or(StatusCode::NOT_FOUND)?;
+
+        // Check if deployment is active
+        if !matches!(deployment.status(), crate::models::DeploymentStatus::Active) {
+            return Err(StatusCode::SERVICE_UNAVAILABLE);
+        }
+
+        // Cloudflare-served mocks are metered and rate limited at the edge.
+        // Proxying them here would count every request twice and drop
+        // WebSocket upgrades, so send the client to the edge URL instead.
+        if crate::deployment::cloudflare::is_cloudflare(&deployment) {
+            if let Err(error) =
+                super::cloudflare::require_paid_plan(state.db.pool(), deployment.org_id).await
+            {
+                return Ok(error.into_response());
+            }
+            if let Some(ref edge_url) = deployment.deployment_url {
+                let path = uri.path();
+                let rest =
+                    path.strip_prefix(&format!("/mocks/{}/{}", org_id_str, slug)).unwrap_or("");
+                let location = build_target_url(edge_url, rest, uri.query());
+                return Ok((
+                    StatusCode::TEMPORARY_REDIRECT,
+                    [(axum::http::header::LOCATION, location)],
+                )
+                    .into_response());
+            }
+        }
+
+        // Admit Free requests under their hard monthly cap. Paid requests keep
+        // the existing soft-overage policy and optional abuse ceiling.
+        let admission = match enforce_monthly_quota(&state, deployment.org_id).await {
+            Ok(counted) => counted,
+            Err(response) => return Ok(response),
+        };
+
+        // Resolve plan-derived per-deployment caps (#450) and enforce the RPS
+        // bucket before we touch the body. Body cap is applied inside
+        // `proxy_request`.
+        let limits = admission.limits;
+        enforce_rps(state.redis.as_ref(), deployment.id, limits.rps).await?;
+
+        let path_after_slug = uri
+            .path()
+            .strip_prefix(&format!("/mocks/{}/{}", org_id_str, slug))
+            .unwrap_or("/");
+        let path_after_slug = if path_after_slug.is_empty() {
+            "/"
+        } else {
+            path_after_slug
+        };
+        if super::local_runtime::is_local(&deployment) {
+            ensure_local_reservation(&state, &deployment).await?;
+            let response = super::local_runtime::serve(
+                &deployment,
+                method,
+                path_after_slug,
+                uri.query(),
+                headers,
+                body,
+                limits.max_body_bytes,
+            )
+            .await?;
+            bump_proxy_usage(
+                &state,
+                deployment.org_id,
+                &response,
+                admission.request_already_counted,
+            );
+            return Ok(response);
+        }
+
+        // Get the target base URL (prefer internal_url for Fly.io internal routing)
+        let base_url = deployment
+            .internal_url
+            .as_ref()
+            .or(deployment.deployment_url.as_ref())
+            .ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
+
+        // Extract path from URI (strip /mocks/:org_id/:slug prefix)
+        let path = uri.path();
+        let path_after_slug =
+            path.strip_prefix(&format!("/mocks/{}/{}", org_id_str, slug)).unwrap_or("/");
+
+        // Build target URL
+        let target_url = build_target_url(base_url, path_after_slug, uri.query());
+
+        let response =
+            proxy_request(method, headers, body, &target_url, limits.max_body_bytes).await?;
+        bump_proxy_usage(&state, deployment.org_id, &response, admission.request_already_counted);
+        Ok(response)
+    }
+}
+
+/// Custom domain fallback handler.
+///
+/// When `MOCKFORGE_MOCKS_DOMAIN` is set (e.g., `mocks.mockforge.dev`), the
+/// registry server handles requests to `<slug>.mocks.mockforge.dev` by looking
+/// up the deployment by slug and proxying to its internal URL.
+///
+/// This is used as the router's fallback handler so it only fires when no
+/// other route matches.
+pub async fn custom_domain_fallback(
+    State(state): State<AppState>,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+    body: axum::body::Body,
+) -> Result<Response, StatusCode> {
+    let mocks_domain = match std::env::var("MOCKFORGE_MOCKS_DOMAIN") {
+        Ok(d) => d,
+        Err(_) => return Err(StatusCode::NOT_FOUND),
+    };
+
+    // Extract host from headers (strip port if present)
+    let host = headers.get("host").and_then(|v| v.to_str().ok()).unwrap_or("");
+    let host = host.split(':').next().unwrap_or(host);
+
+    // Check if host matches <slug>.<mocks_domain>
+    let slug = match host.strip_suffix(&format!(".{}", mocks_domain)) {
+        Some(s) if !s.is_empty() && !s.contains('.') => s,
+        _ => return Err(StatusCode::NOT_FOUND),
+    };
+
+    tracing::debug!("Custom domain proxy: {} -> slug '{}'", host, slug);
+
+    // Find deployment by slug across all orgs
+    let deployment = HostedMock::find_active_by_slug(state.db.pool(), slug)
+        .await
+        .map_err(|e| {
+            tracing::error!("Database error looking up deployment by slug '{}': {}", slug, e);
+            StatusCode::INTERNAL_SERVER_ERROR
+        })?
+        .ok_or(StatusCode::NOT_FOUND)?;
+
+    if super::cloudflare::is_cloudflare(&deployment) {
+        if let Err(error) =
+            super::cloudflare::require_paid_plan(state.db.pool(), deployment.org_id).await
+        {
+            return Ok(error.into_response());
+        }
+    }
+
+    // Apply the same Free hard cap and paid overage policy as path routing.
+    let admission = match enforce_monthly_quota(&state, deployment.org_id).await {
+        Ok(counted) => counted,
+        Err(response) => return Ok(response),
+    };
+
+    // Resolve plan-derived per-deployment caps (#450); body cap is applied
+    // inside `proxy_request`, RPS check fires here.
+    let limits = admission.limits;
+    enforce_rps(state.redis.as_ref(), deployment.id, limits.rps).await?;
+
+    if super::local_runtime::is_local(&deployment) {
+        ensure_local_reservation(&state, &deployment).await?;
+        let response = super::local_runtime::serve(
+            &deployment,
+            method,
+            uri.path(),
+            uri.query(),
+            headers,
+            body,
+            limits.max_body_bytes,
+        )
+        .await?;
+        bump_proxy_usage(&state, deployment.org_id, &response, admission.request_already_counted);
+        return Ok(response);
+    }
+
+    // Get the target base URL (prefer internal_url for Fly.io internal routing)
+    let base_url = deployment
+        .internal_url
+        .as_ref()
+        .or(deployment.deployment_url.as_ref())
+        .ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
+
+    let target_url = build_target_url(base_url, uri.path(), uri.query());
+
+    let response = proxy_request(method, headers, body, &target_url, limits.max_body_bytes).await?;
+    bump_proxy_usage(&state, deployment.org_id, &response, admission.request_already_counted);
+    Ok(response)
+}
+
+/// Build the full target URL from base, path, and optional query string
+fn build_target_url(base_url: &str, path: &str, query: Option<&str>) -> String {
+    let mut url = format!("{}{}", base_url, path);
+    if let Some(q) = query {
+        url = format!("{}?{}", url, q);
+    }
+    url
+}
+
+async fn ensure_local_reservation(
+    state: &AppState,
+    deployment: &HostedMock,
+) -> Result<(), StatusCode> {
+    let authorized: bool = sqlx::query_scalar("SELECT capacity_reserved AND deletion_requested_at IS NULL FROM hosted_mocks WHERE id = $1 AND org_id = $2")
+        .bind(deployment.id).bind(deployment.org_id).fetch_optional(state.db.pool()).await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?.unwrap_or(false);
+    if authorized {
+        Ok(())
+    } else {
+        Err(StatusCode::SERVICE_UNAVAILABLE)
+    }
+}
+
+/// Proxy an HTTP request to a target URL and return the response.
+///
+/// `max_body_bytes` caps how much of the inbound body we will read into memory
+/// before proxying. Requests larger than the cap are rejected with 413 — this
+/// prevents a malicious customer from forcing the registry to buffer arbitrary
+/// payloads and from amplifying Fly.io egress (#450).
+async fn proxy_request(
+    method: Method,
+    headers: HeaderMap,
+    body: axum::body::Body,
+    target_url: &str,
+    max_body_bytes: usize,
+) -> Result<Response, StatusCode> {
+    let client = reqwest::Client::new();
+
+    // Fast-path: reject obvious oversize bodies before reading them
+    if let Some(declared) = headers
+        .get("content-length")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.parse::<usize>().ok())
+    {
+        if declared > max_body_bytes {
+            tracing::warn!(
+                "Rejecting oversized proxy body: declared={} max={}",
+                declared,
+                max_body_bytes
+            );
+            return Err(StatusCode::PAYLOAD_TOO_LARGE);
+        }
+    }
+
+    // Read body with the plan-derived cap. axum's to_bytes returns Err if the
+    // stream exceeds the limit, which we surface as 413.
+    let body_bytes = match axum::body::to_bytes(body, max_body_bytes).await {
+        Ok(b) => b,
+        Err(e) => {
+            tracing::warn!("Proxy body read failed (cap={} bytes): {}", max_body_bytes, e);
+            return Err(StatusCode::PAYLOAD_TOO_LARGE);
+        }
+    };
+
+    // Build request based on method
+    let request_builder = match method.as_str() {
+        "GET" => client.get(target_url),
+        "HEAD" => client.head(target_url),
+        "POST" => {
+            let mut req = client.post(target_url);
+            if !body_bytes.is_empty() {
+                req = req.body(body_bytes.to_vec());
+            }
+            req
+        }
+        "PUT" => {
+            let mut req = client.put(target_url);
+            if !body_bytes.is_empty() {
+                req = req.body(body_bytes.to_vec());
+            }
+            req
+        }
+        "PATCH" => {
+            let mut req = client.patch(target_url);
+            if !body_bytes.is_empty() {
+                req = req.body(body_bytes.to_vec());
+            }
+            req
+        }
+        "DELETE" => client.delete(target_url),
+        _ => return Err(StatusCode::METHOD_NOT_ALLOWED),
+    };
+
+    let mut request = request_builder.timeout(std::time::Duration::from_secs(30));
+
+    // Forward relevant headers
+    for header_name in ["accept", "content-type", "authorization", "x-request-id"] {
+        if let Some(value) = headers.get(header_name) {
+            if let Ok(value_str) = value.to_str() {
+                request = request.header(header_name, value_str);
+            }
+        }
+    }
+
+    let response = request.send().await.map_err(|e| {
+        tracing::error!("Failed to proxy request to {}: {}", target_url, e);
+        StatusCode::BAD_GATEWAY
+    })?;
+
+    // Convert response
+    let status = StatusCode::from_u16(response.status().as_u16())
+        .unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+
+    let mut response_headers = Vec::new();
+    for (key, value) in response.headers() {
+        if let (Ok(header_name), Ok(value_str)) =
+            (key.as_str().parse::<axum::http::HeaderName>(), value.to_str())
+        {
+            if let Ok(header_value) = axum::http::HeaderValue::from_str(value_str) {
+                response_headers.push((header_name, header_value));
+            }
+        }
+    }
+
+    let resp_body = response.bytes().await.map_err(|e| {
+        tracing::error!("Failed to read proxy response body: {}", e);
+        StatusCode::BAD_GATEWAY
+    })?;
+
+    let mut response_builder = Response::builder().status(status);
+    for (header_name, header_value) in response_headers {
+        response_builder = response_builder.header(header_name, header_value);
+    }
+
+    response_builder.body(axum::body::Body::from(resp_body.to_vec())).map_err(|e| {
+        tracing::error!("Failed to build proxy response: {}", e);
+        StatusCode::INTERNAL_SERVER_ERROR
+    })
+}
+
+/// Read `requests_per_30d` from `limits_json`, treating `-1` as "unlimited"
+/// and missing / wrong-type / non-positive values as the conservative Free-tier
+/// default. Splitting this out keeps the JSON-parsing rules unit-testable
+/// without needing a Postgres fixture.
+fn monthly_request_limit(limits_json: &serde_json::Value) -> Option<i64> {
+    match limits_json.get("requests_per_30d").and_then(|v| v.as_i64()) {
+        Some(-1) => None, // -1 = unlimited (matches the sentinel used on Team plan)
+        Some(n) if n > 0 => Some(n),
+        // 0 ("disabled"), wrong JSON type, or missing → fall back so we never
+        // accidentally open the gate.
+        _ => Some(DEFAULT_REQUESTS_PER_30D),
+    }
+}
+
+/// Read the configured hosted-mock overage-ceiling multiplier from
+/// `MOCKFORGE_HOSTED_OVERAGE_CEILING_MULT`. Unset / unparsable / non-positive
+/// values mean "no cutoff" (the default that honors the published pricing copy).
+fn overage_ceiling_mult() -> i64 {
+    std::env::var("MOCKFORGE_HOSTED_OVERAGE_CEILING_MULT")
+        .ok()
+        .and_then(|s| s.parse::<i64>().ok())
+        .filter(|n| *n > 0)
+        .unwrap_or(DEFAULT_OVERAGE_CEILING_MULT)
+}
+
+/// Given the plan's monthly request limit and the configured overage-ceiling
+/// multiplier, return the hard cutoff threshold, or `None` for "no cutoff".
+///
+/// A multiplier `<= 0` disables the cutoff entirely (mocks keep responding past
+/// the plan limit). A positive `mult` caps proxy traffic at `mult × limit`,
+/// saturating instead of overflowing on extreme inputs.
+fn overage_cutoff(limit: i64, ceiling_mult: i64) -> Option<i64> {
+    if ceiling_mult <= 0 {
+        None
+    } else {
+        Some(limit.saturating_mul(ceiling_mult))
+    }
+}
+
+/// Free plans have a hard monthly quota: admission is counted atomically
+/// before forwarding, including accepted attempts that return upstream errors.
+/// Paid plans retain response metering and optional overage ceilings.
+/// Returns the effective body/RPS caps and whether admission counted the request.
+async fn enforce_monthly_quota(state: &AppState, org_id: Uuid) -> Result<QuotaAdmission, Response> {
+    let org = Organization::find_by_id(state.db.pool(), org_id)
+        .await
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE.into_response())?
+        .ok_or_else(|| StatusCode::SERVICE_UNAVAILABLE.into_response())?;
+    let plan = crate::handlers::entitlements::effective_plan(state, &org)
+        .await
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE.into_response())?;
+    let limits = crate::handlers::usage::limits_for_plan(state, &org, plan)
+        .await
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE.into_response())?;
+    let admission = QuotaAdmission {
+        request_already_counted: false,
+        limits: proxy_limits_from_json(&limits),
+    };
+    // Free administrator overrides may explicitly disable requests with 0.
+    let limit = if plan == Plan::Free {
+        match limits.get("requests_per_30d").and_then(|v| v.as_i64()) {
+            Some(-1) => None,
+            Some(n) if n >= 0 => Some(n),
+            _ => Some(DEFAULT_REQUESTS_PER_30D),
+        }
+    } else {
+        monthly_request_limit(&limits)
+    };
+    if plan == Plan::Free {
+        let limit = limit.unwrap_or(-1);
+        let (admitted, used) =
+            crate::store::with_org_context(state.db.runtime_pool(), org_id, |tx| {
+                Box::pin(
+                    async move { super::account_allowance::admit_request(tx, org_id, limit).await },
+                )
+            })
+            .await
+            .map_err(|_| StatusCode::SERVICE_UNAVAILABLE.into_response())?;
+        if !admitted {
+            return Err(ApiError::UsageLimitExceeded {
+                limit_type: "requests".into(),
+                current: used,
+                max: limit,
+                period: current_month_period(),
+            }
+            .into_response());
+        }
+        return Ok(QuotaAdmission {
+            request_already_counted: true,
+            ..admission
+        });
+    }
+
+    let Some(limit) = limit else {
+        return Ok(admission);
+    };
+
+    let mult = overage_ceiling_mult();
+    let Some(cutoff) = overage_cutoff(limit, mult) else {
+        return Ok(admission);
+    };
+
+    let used = match UsageCounter::get_or_create_current(state.db.pool(), org_id).await {
+        Ok(counter) => counter.requests,
+        Err(e) => {
+            tracing::error!("Failed to read usage counter for org {}: {}", org_id, e);
+            return Ok(admission); // fail open on DB read errors
+        }
+    };
+
+    if used >= cutoff {
+        tracing::warn!(
+            "Hosted-mock overage ceiling reached for org {}: {}/{} ({}× plan limit {})",
+            org_id,
+            used,
+            cutoff,
+            mult,
+            limit
+        );
+        Err(ApiError::UsageLimitExceeded {
+            limit_type: "requests".to_string(),
+            current: used,
+            max: cutoff,
+            period: current_month_period(),
+        }
+        .into_response())
+    } else {
+        Ok(admission)
+    }
+}
+
+/// `Some((used, cutoff))` when the org has hit the opt-in hosted-mock overage
+/// ceiling (`MOCKFORGE_HOSTED_OVERAGE_CEILING_MULT`), otherwise `None`. Fails
+/// open on database errors, like the rest of the hot path.
+pub(crate) async fn quota_ceiling_reached(pool: &sqlx::PgPool, org_id: Uuid) -> Option<(i64, i64)> {
+    // No ceiling configured → no cutoff, and no need to touch the DB on the
+    // hot path. This is the default that matches the pricing copy.
+    let mult = overage_ceiling_mult();
+    if mult <= 0 {
+        return None;
+    }
+
+    let org = match Organization::find_by_id(pool, org_id).await {
+        Ok(Some(org)) => org,
+        Ok(None) => {
+            tracing::warn!("Org {} not found while enforcing monthly quota", org_id);
+            return None;
+        }
+        Err(e) => {
+            tracing::error!("DB error loading org {} for monthly quota check: {}", org_id, e);
+            return None;
+        }
+    };
+
+    // Unlimited plan (Team), or a multiplier that yields no cutoff.
+    let cutoff = overage_cutoff(monthly_request_limit(&org.limits())?, mult)?;
+
+    let used = match UsageCounter::get_or_create_current(pool, org_id).await {
+        Ok(counter) => counter.requests,
+        Err(e) => {
+            tracing::error!("Failed to read usage counter for org {}: {}", org_id, e);
+            return None; // fail open on DB read errors
+        }
+    };
+
+    if used >= cutoff {
+        tracing::warn!(
+            "Hosted-mock overage ceiling reached for org {}: {}/{} ({}x plan limit)",
+            org_id,
+            used,
+            cutoff,
+            mult
+        );
+        Some((used, cutoff))
+    } else {
+        None
+    }
+}
+
+/// Bump the org's monthly request counter after a successful proxy response.
+///
+/// Only response-metered requests count 2xx; Free admission was already
+/// persisted. This matches the convention in the auth-route rate-limit
+/// middleware so error responses don't burn quota for the customer. Spawned
+/// detached so the response isn't blocked on the counter write.
+///
+/// Synchronous fn (no `.await` here) so the caller can drop `&Response` before
+/// returning it — the upstream `axum::body::Body` is not `Sync`, and holding
+/// the reference across a suspension point would break the `Handler` Send
+/// bound on `route_request`.
+fn bump_proxy_usage(
+    state: &AppState,
+    org_id: Uuid,
+    response: &Response,
+    request_already_counted: bool,
+) {
+    if !response.status().is_success() {
+        return;
+    }
+
+    let response_size = response
+        .headers()
+        .get("content-length")
+        .and_then(|h| h.to_str().ok())
+        .and_then(|s| s.parse::<i64>().ok())
+        .or_else(|| response.body().size_hint().exact().and_then(|size| i64::try_from(size).ok()))
+        .unwrap_or(256);
+
+    let pool = state.db.runtime_pool().clone();
+    let redis = state.redis.clone();
+    tokio::spawn(async move {
+        if let Err(e) = record_proxy_usage(
+            &pool,
+            redis.as_ref(),
+            org_id,
+            response_size,
+            request_already_counted,
+        )
+        .await
+        {
+            tracing::error!("Failed to increment proxy usage for org {}: {:?}", org_id, e);
+        }
+    });
+}
+
+/// Resolved per-deployment proxy limits sourced from the owning org's
+/// `limits_json`. See `get_default_limits` in mockforge-registry-core for the
+/// per-plan defaults.
+#[derive(Debug, Clone, Copy)]
+struct QuotaAdmission {
+    request_already_counted: bool,
+    limits: ProxyLimits,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct ProxyLimits {
+    /// Max inbound request body size in bytes (cap → HTTP 413)
+    pub(crate) max_body_bytes: usize,
+    /// Per-deployment requests-per-second cap (overage → HTTP 429)
+    pub(crate) rps: i64,
+}
+
+/// Derive proxy caps from a raw `limits_json` value. Pure helper — extracted
+/// so the parsing rules can be unit-tested without
+/// a Postgres fixture.
+///
+/// Missing, non-integer, or non-positive entries fall back to the conservative
+/// `DEFAULT_*` constants above. Non-positive values are treated as "field
+/// absent" rather than "disabled" because a stored `0` (or sentinel `-1` used
+/// elsewhere for "unlimited") would otherwise unlock unbounded bodies/RPS,
+/// defeating the entire point of this limit set.
+fn proxy_limits_from_json(limits_json: &serde_json::Value) -> ProxyLimits {
+    let body_mb = limits_json
+        .get("mock_request_body_mb")
+        .and_then(|v| v.as_i64())
+        .filter(|v| *v > 0)
+        .unwrap_or(DEFAULT_MOCK_REQUEST_BODY_MB);
+    let rps = limits_json
+        .get("mock_rps_limit")
+        .and_then(|v| v.as_i64())
+        .filter(|v| *v > 0)
+        .unwrap_or(DEFAULT_MOCK_RPS_LIMIT);
+
+    ProxyLimits {
+        max_body_bytes: (body_mb as usize).saturating_mul(1024 * 1024),
+        rps,
+    }
+}
+
+/// Look up the org's `limits_json` and derive the per-deployment proxy caps.
+///
+/// On any DB error or missing org we return the conservative built-in defaults
+/// rather than failing the request — the caps exist to *prevent* runaway cost,
+/// so an unavailable database shouldn't open the floodgates.
+pub(crate) async fn resolve_proxy_limits(pool: &sqlx::PgPool, org_id: Uuid) -> ProxyLimits {
+    let limits_json = match Organization::find_by_id(pool, org_id).await {
+        Ok(Some(org)) => org.limits(),
+        Ok(None) => {
+            tracing::warn!("Org {} not found while resolving proxy limits", org_id);
+            serde_json::Value::Null
+        }
+        Err(e) => {
+            tracing::error!("DB error resolving proxy limits for org {}: {}", org_id, e);
+            serde_json::Value::Null
+        }
+    };
+
+    proxy_limits_from_json(&limits_json)
+}
+
+/// Per-deployment RPS check using a fixed 1-second Redis window.
+///
+/// Returns 429 if the deployment has already served `>= rps` requests in the
+/// current epoch second. If Redis is unavailable we log and allow the request —
+/// the body cap remains an absolute safety floor even without Redis.
+async fn enforce_rps(
+    redis: Option<&RedisPool>,
+    deployment_id: Uuid,
+    rps: i64,
+) -> Result<(), StatusCode> {
+    let Some(pool) = redis else {
+        tracing::debug!(
+            "Redis not configured — skipping RPS enforcement for deployment {}",
+            deployment_id
+        );
+        return Ok(());
+    };
+
+    let bucket = chrono::Utc::now().timestamp();
+    let key = format!("mock_rps:{}:{}", deployment_id, bucket);
+
+    // 2s expiry so the key clears itself; current bucket only lives for ~1s
+    // but a 2s TTL covers clock skew on read.
+    match pool.increment_with_expiry(&key, 2).await {
+        Ok(count) if count > rps => {
+            tracing::info!("RPS cap hit for deployment {}: {}/{}", deployment_id, count, rps);
+            Err(StatusCode::TOO_MANY_REQUESTS)
+        }
+        Ok(_) => Ok(()),
+        Err(e) => {
+            tracing::error!("Redis RPS check failed for deployment {}: {}", deployment_id, e);
+            // Fail open: don't take the whole proxy offline if Redis hiccups
+            Ok(())
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    /// Both mock routes, with the real patterns, reach a handler using the
+    /// real extractor (#1280).
+    #[tokio::test]
+    async fn mock_routes_extract_org_and_slug_with_and_without_a_subpath() {
+        use tower::ServiceExt;
+        async fn echo(Path(route): Path<MockRoute>) -> String {
+            format!("{}|{}", route.org_id, route.slug)
+        }
+        let app = Router::new()
+            .route(MOCK_SUBPATH_ROUTE, any(echo))
+            .route(MOCK_ROUTE_SLASH, any(echo))
+            .route(MOCK_ROUTE, any(echo));
+        for uri in [
+            "/mocks/org-1/shop",
+            "/mocks/org-1/shop/",
+            "/mocks/org-1/shop/__mockforge/health",
+            "/mocks/org-1/shop/api/v1/users/42?x=1",
+        ] {
+            let response = app
+                .clone()
+                .oneshot(axum::http::Request::get(uri).body(axum::body::Body::empty()).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::OK, "{uri}");
+            let body = axum::body::to_bytes(response.into_body(), 1024).await.unwrap();
+            assert_eq!(&body[..], b"org-1|shop", "{uri}");
+        }
+    }
+
+    #[test]
+    fn monthly_limit_pro_plan_default() {
+        assert_eq!(monthly_request_limit(&json!({ "requests_per_30d": 250_000 })), Some(250_000));
+    }
+
+    #[test]
+    fn monthly_limit_team_plan_default() {
+        assert_eq!(
+            monthly_request_limit(&json!({ "requests_per_30d": 1_000_000 })),
+            Some(1_000_000)
+        );
+    }
+
+    #[test]
+    fn monthly_limit_unlimited_sentinel() {
+        // -1 is the "unlimited" sentinel used elsewhere in limits_json
+        assert_eq!(monthly_request_limit(&json!({ "requests_per_30d": -1 })), None);
+    }
+
+    #[test]
+    fn monthly_limit_zero_falls_back_to_default() {
+        // 0 would mean "no requests allowed ever" — almost certainly a
+        // misconfiguration, fall back instead of bricking the proxy.
+        assert_eq!(
+            monthly_request_limit(&json!({ "requests_per_30d": 0 })),
+            Some(DEFAULT_REQUESTS_PER_30D)
+        );
+    }
+
+    #[test]
+    fn monthly_limit_missing_field_falls_back() {
+        assert_eq!(monthly_request_limit(&json!({})), Some(DEFAULT_REQUESTS_PER_30D));
+    }
+
+    #[test]
+    fn monthly_limit_null_json_falls_back() {
+        assert_eq!(monthly_request_limit(&serde_json::Value::Null), Some(DEFAULT_REQUESTS_PER_30D));
+    }
+
+    #[test]
+    fn monthly_limit_wrong_json_type_falls_back() {
+        // Defensive against limits_json corruption — string "250000" should
+        // not be parsed as an integer here, fall back to the default.
+        assert_eq!(
+            monthly_request_limit(&json!({ "requests_per_30d": "250000" })),
+            Some(DEFAULT_REQUESTS_PER_30D)
+        );
+    }
+
+    // ───────────────── #748 soft overage / no-cutoff ─────────────────
+
+    #[test]
+    fn overage_cutoff_disabled_by_default() {
+        // mult <= 0 → no cutoff: mocks keep responding past the plan limit,
+        // honoring the "no cutoff" pricing promise.
+        assert_eq!(overage_cutoff(10_000, DEFAULT_OVERAGE_CEILING_MULT), None);
+        assert_eq!(overage_cutoff(10_000, 0), None);
+        assert_eq!(overage_cutoff(10_000, -5), None);
+    }
+
+    #[test]
+    fn overage_cutoff_positive_multiplier_caps_at_multiple() {
+        // A positive ceiling caps at mult × plan limit — an abuse ceiling well
+        // above the plan allotment, not the allotment itself.
+        assert_eq!(overage_cutoff(10_000, 10), Some(100_000));
+        assert_eq!(overage_cutoff(250_000, 2), Some(500_000));
+        assert_eq!(overage_cutoff(1_000_000, 1), Some(1_000_000));
+    }
+
+    #[test]
+    fn billing_exempt_org_has_no_monthly_limit_or_overage_cutoff() {
+        let free = Plan::Free.default_limits();
+        let exempt = mockforge_registry_core::models::organization::billing_exempt_limits();
+        // Free has a finite monthly limit, so a positive ceiling cuts it off.
+        let free_limit = monthly_request_limit(&free).expect("Free is metered");
+        assert_eq!(overage_cutoff(free_limit, 2), Some(20_000));
+        // Exempt has none, so no ceiling multiplier can produce a cutoff.
+        assert_eq!(monthly_request_limit(&exempt), None);
+        // The body and RPS caps stay at Team's values for exempt orgs.
+        let caps = proxy_limits_from_json(&exempt);
+        assert_eq!(caps.max_body_bytes, 50 * 1024 * 1024);
+        assert_eq!(caps.rps, 1000);
+    }
+
+    #[test]
+    fn overage_cutoff_saturates_on_overflow() {
+        // Hostile/extreme inputs saturate rather than wrap.
+        assert_eq!(overage_cutoff(i64::MAX, 2), Some(i64::MAX));
+    }
+
+    // ───────────────── #450 body cap + RPS ─────────────────
+
+    #[test]
+    fn proxy_limits_pro_plan_defaults() {
+        let limits = proxy_limits_from_json(&json!({
+            "mock_request_body_mb": 10,
+            "mock_rps_limit": 100,
+        }));
+        assert_eq!(limits.max_body_bytes, 10 * 1024 * 1024);
+        assert_eq!(limits.rps, 100);
+    }
+
+    #[test]
+    fn proxy_limits_team_plan_defaults() {
+        let limits = proxy_limits_from_json(&json!({
+            "mock_request_body_mb": 50,
+            "mock_rps_limit": 1000,
+        }));
+        assert_eq!(limits.max_body_bytes, 50 * 1024 * 1024);
+        assert_eq!(limits.rps, 1000);
+    }
+
+    #[test]
+    fn proxy_limits_missing_fields_fall_back_to_built_in_defaults() {
+        // Legacy orgs without these fields must NOT get unbounded proxies.
+        let limits = proxy_limits_from_json(&json!({}));
+        assert_eq!(limits.max_body_bytes, DEFAULT_MOCK_REQUEST_BODY_MB as usize * 1024 * 1024);
+        assert_eq!(limits.rps, DEFAULT_MOCK_RPS_LIMIT);
+    }
+
+    #[test]
+    fn proxy_limits_null_json_falls_back() {
+        // DB error / org-not-found path
+        let limits = proxy_limits_from_json(&serde_json::Value::Null);
+        assert_eq!(limits.max_body_bytes, DEFAULT_MOCK_REQUEST_BODY_MB as usize * 1024 * 1024);
+        assert_eq!(limits.rps, DEFAULT_MOCK_RPS_LIMIT);
+    }
+
+    #[test]
+    fn proxy_limits_non_positive_values_treated_as_missing() {
+        // -1 ("unlimited" sentinel used elsewhere) and 0 ("disabled") would
+        // both bypass the cost ceiling — explicitly reject them.
+        let limits = proxy_limits_from_json(&json!({
+            "mock_request_body_mb": -1,
+            "mock_rps_limit": 0,
+        }));
+        assert_eq!(limits.max_body_bytes, DEFAULT_MOCK_REQUEST_BODY_MB as usize * 1024 * 1024);
+        assert_eq!(limits.rps, DEFAULT_MOCK_RPS_LIMIT);
+    }
+
+    #[test]
+    fn proxy_limits_string_values_treated_as_missing() {
+        // Defensive against `limits_json` corruption — wrong JSON types fall
+        // through to defaults rather than panic.
+        let limits = proxy_limits_from_json(&json!({
+            "mock_request_body_mb": "10",
+            "mock_rps_limit": "100",
+        }));
+        assert_eq!(limits.max_body_bytes, DEFAULT_MOCK_REQUEST_BODY_MB as usize * 1024 * 1024);
+        assert_eq!(limits.rps, DEFAULT_MOCK_RPS_LIMIT);
+    }
+
+    #[test]
+    fn proxy_limits_extreme_body_mb_does_not_overflow() {
+        // saturating_mul guards against a hostile i64 → usize blow-up
+        let limits = proxy_limits_from_json(&json!({
+            "mock_request_body_mb": i64::MAX,
+            "mock_rps_limit": 100,
+        }));
+        assert_eq!(limits.max_body_bytes, usize::MAX);
+    }
+
+    #[tokio::test]
+    async fn enforce_rps_without_redis_is_allow_through() {
+        // The proxy must keep serving when Redis isn't configured. The body
+        // cap remains an absolute safety floor in that scenario.
+        let result = enforce_rps(None, Uuid::new_v4(), 100).await;
+        assert!(result.is_ok());
+    }
+}

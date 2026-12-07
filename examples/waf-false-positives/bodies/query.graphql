@@ -1,0 +1,10 @@
+query SelectOrders($type: String = "alert", $first: Int = 10) {
+  orders(type: $type, first: $first, where: {status: "union"}) {
+    id
+    script
+    note
+    customer {
+      name
+    }
+  }
+}

@@ -1,0 +1,104 @@
+# multipart/form-data bodies whose parts are the six payload kinds.
+# Every part is a form FIELD (a name and a Content-Type, no filename), so a WAF
+# parses it into ARGS and inspects it. A part with a filename is a file upload,
+# and OWASP CRS does not inspect file contents, so an upload would pass any WAF
+# that runs CRS. The bodies are in bodies/mp-*.txt (CRLF) and are sent byte for
+# byte via body_file, on any method, by both executors.
+#
+# Run with the default (native) executor, from the pack directory:
+#   mockforge bench --conformance --conformance-custom checks/04-multipart-embedded.native.yaml \
+#     --target https://your-waf.example.com --export-requests --output results/04-multipart-embedded
+# expected_status 200 means "the backend accepted it". A WAF block (403, 406,
+# a challenge page...) on any of these is a false positive.
+
+custom_checks:
+  # one form-field part named nested_json (application/json), carrying the bodies/nested.json payload
+  - name: 'custom:multipart-part-nested_json'
+    method: POST
+    path: '/waf-fp/multipart/nested_json'
+    expected_status: 200
+    headers:
+      X-WAF-FP-Case: 'multipart-part-nested_json'
+      Content-Type: 'multipart/form-data; boundary=fp-outer-79'
+    body_file: '../bodies/mp-nested_json.txt'
+  # one form-field part named xml (application/xml), carrying the bodies/order.xml payload
+  - name: 'custom:multipart-part-xml'
+    method: POST
+    path: '/waf-fp/multipart/xml'
+    expected_status: 200
+    headers:
+      X-WAF-FP-Case: 'multipart-part-xml'
+      Content-Type: 'multipart/form-data; boundary=fp-outer-79'
+    body_file: '../bodies/mp-xml.txt'
+  # one form-field part named urlencoded (application/x-www-form-urlencoded), carrying the bodies/form.txt payload
+  - name: 'custom:multipart-part-urlencoded'
+    method: POST
+    path: '/waf-fp/multipart/urlencoded'
+    expected_status: 200
+    headers:
+      X-WAF-FP-Case: 'multipart-part-urlencoded'
+      Content-Type: 'multipart/form-data; boundary=fp-outer-79'
+    body_file: '../bodies/mp-urlencoded.txt'
+  # one form-field part named multipart (multipart/mixed; boundary=inner-79), carrying the bodies/inner-multipart.txt payload
+  - name: 'custom:multipart-part-multipart'
+    method: POST
+    path: '/waf-fp/multipart/multipart'
+    expected_status: 200
+    headers:
+      X-WAF-FP-Case: 'multipart-part-multipart'
+      Content-Type: 'multipart/form-data; boundary=fp-outer-79'
+    body_file: '../bodies/mp-multipart.txt'
+  # one form-field part named yaml (application/yaml), carrying the bodies/config.yaml payload
+  - name: 'custom:multipart-part-yaml'
+    method: POST
+    path: '/waf-fp/multipart/yaml'
+    expected_status: 200
+    headers:
+      X-WAF-FP-Case: 'multipart-part-yaml'
+      Content-Type: 'multipart/form-data; boundary=fp-outer-79'
+    body_file: '../bodies/mp-yaml.txt'
+  # one form-field part named graphql (application/graphql), carrying the bodies/query.graphql payload
+  - name: 'custom:multipart-part-graphql'
+    method: POST
+    path: '/waf-fp/multipart/graphql'
+    expected_status: 200
+    headers:
+      X-WAF-FP-Case: 'multipart-part-graphql'
+      Content-Type: 'multipart/form-data; boundary=fp-outer-79'
+    body_file: '../bodies/mp-graphql.txt'
+  # all six as form-field parts in one multipart/form-data POST
+  - name: 'custom:multipart-all-six-post'
+    method: POST
+    path: '/waf-fp/multipart/all-post'
+    expected_status: 200
+    headers:
+      X-WAF-FP-Case: 'multipart-all-six-post'
+      Content-Type: 'multipart/form-data; boundary=fp-outer-79'
+    body_file: '../bodies/mp-all-six.txt'
+  # all six as form-field parts in one multipart/form-data PUT
+  - name: 'custom:multipart-all-six-put'
+    method: PUT
+    path: '/waf-fp/multipart/all-put'
+    expected_status: 200
+    headers:
+      X-WAF-FP-Case: 'multipart-all-six-put'
+      Content-Type: 'multipart/form-data; boundary=fp-outer-79'
+    body_file: '../bodies/mp-all-six.txt'
+  # all six as form-field parts in one multipart/form-data PATCH
+  - name: 'custom:multipart-all-six-patch'
+    method: PATCH
+    path: '/waf-fp/multipart/all-patch'
+    expected_status: 200
+    headers:
+      X-WAF-FP-Case: 'multipart-all-six-patch'
+      Content-Type: 'multipart/form-data; boundary=fp-outer-79'
+    body_file: '../bodies/mp-all-six.txt'
+  # all six as form-field parts in one multipart/form-data DELETE
+  - name: 'custom:multipart-all-six-delete'
+    method: DELETE
+    path: '/waf-fp/multipart/all-delete'
+    expected_status: 200
+    headers:
+      X-WAF-FP-Case: 'multipart-all-six-delete'
+      Content-Type: 'multipart/form-data; boundary=fp-outer-79'
+    body_file: '../bodies/mp-all-six.txt'

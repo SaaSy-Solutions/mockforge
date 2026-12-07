@@ -1,0 +1,648 @@
+<!DOCTYPE HTML>
+<html lang="en" class="light sidebar-visible" dir="ltr">
+    <head>
+        <!-- Book generated using mdBook -->
+        <meta charset="UTF-8">
+        <title>Admin UI - MockForge Documentation</title>
+
+
+        <!-- Custom HTML head -->
+
+        <meta name="description" content="A comprehensive mocking framework for APIs, gRPC, and WebSockets">
+        <meta name="viewport" content="width=device-width, initial-scale=1">
+        <meta name="theme-color" content="#ffffff">
+
+        <link rel="icon" href="../favicon.svg">
+        <link rel="shortcut icon" href="../favicon.png">
+        <link rel="stylesheet" href="../css/variables.css">
+        <link rel="stylesheet" href="../css/general.css">
+        <link rel="stylesheet" href="../css/chrome.css">
+        <link rel="stylesheet" href="../css/print.css" media="print">
+
+        <!-- Fonts -->
+        <link rel="stylesheet" href="../FontAwesome/css/font-awesome.css">
+        <link rel="stylesheet" href="../fonts/fonts.css">
+
+        <!-- Highlight.js Stylesheets -->
+        <link rel="stylesheet" id="highlight-css" href="../highlight.css">
+        <link rel="stylesheet" id="tomorrow-night-css" href="../tomorrow-night.css">
+        <link rel="stylesheet" id="ayu-highlight-css" href="../ayu-highlight.css">
+
+        <!-- Custom theme stylesheets -->
+        <link rel="stylesheet" href="../custom.css">
+
+
+        <!-- Provide site root and default themes to javascript -->
+        <script>
+            const path_to_root = "../";
+            const default_light_theme = "light";
+            const default_dark_theme = "navy";
+            window.path_to_searchindex_js = "../searchindex.js";
+        </script>
+        <!-- Start loading toc.js asap -->
+        <script src="../toc.js"></script>
+    </head>
+    <body>
+    <div id="mdbook-help-container">
+        <div id="mdbook-help-popup">
+            <h2 class="mdbook-help-title">Keyboard shortcuts</h2>
+            <div>
+                <p>Press <kbd>←</kbd> or <kbd>→</kbd> to navigate between chapters</p>
+                <p>Press <kbd>S</kbd> or <kbd>/</kbd> to search in the book</p>
+                <p>Press <kbd>?</kbd> to show this help</p>
+                <p>Press <kbd>Esc</kbd> to hide this help</p>
+            </div>
+        </div>
+    </div>
+    <div id="body-container">
+        <!-- Work around some values being stored in localStorage wrapped in quotes -->
+        <script>
+            try {
+                let theme = localStorage.getItem('mdbook-theme');
+                let sidebar = localStorage.getItem('mdbook-sidebar');
+
+                if (theme.startsWith('"') && theme.endsWith('"')) {
+                    localStorage.setItem('mdbook-theme', theme.slice(1, theme.length - 1));
+                }
+
+                if (sidebar.startsWith('"') && sidebar.endsWith('"')) {
+                    localStorage.setItem('mdbook-sidebar', sidebar.slice(1, sidebar.length - 1));
+                }
+            } catch (e) { }
+        </script>
+
+        <!-- Set the theme before any content is loaded, prevents flash -->
+        <script>
+            const default_theme = window.matchMedia("(prefers-color-scheme: dark)").matches ? default_dark_theme : default_light_theme;
+            let theme;
+            try { theme = localStorage.getItem('mdbook-theme'); } catch(e) { }
+            if (theme === null || theme === undefined) { theme = default_theme; }
+            const html = document.documentElement;
+            html.classList.remove('light')
+            html.classList.add(theme);
+            html.classList.add("js");
+        </script>
+
+        <input type="checkbox" id="sidebar-toggle-anchor" class="hidden">
+
+        <!-- Hide / unhide sidebar before it is displayed -->
+        <script>
+            let sidebar = null;
+            const sidebar_toggle = document.getElementById("sidebar-toggle-anchor");
+            if (document.body.clientWidth >= 1080) {
+                try { sidebar = localStorage.getItem('mdbook-sidebar'); } catch(e) { }
+                sidebar = sidebar || 'visible';
+            } else {
+                sidebar = 'hidden';
+                sidebar_toggle.checked = false;
+            }
+            if (sidebar === 'visible') {
+                sidebar_toggle.checked = true;
+            } else {
+                html.classList.remove('sidebar-visible');
+            }
+        </script>
+
+        <nav id="sidebar" class="sidebar" aria-label="Table of contents">
+            <!-- populated by js -->
+            <mdbook-sidebar-scrollbox class="sidebar-scrollbox"></mdbook-sidebar-scrollbox>
+            <noscript>
+                <iframe class="sidebar-iframe-outer" src="../toc.html"></iframe>
+            </noscript>
+            <div id="sidebar-resize-handle" class="sidebar-resize-handle">
+                <div class="sidebar-resize-indicator"></div>
+            </div>
+        </nav>
+
+        <div id="page-wrapper" class="page-wrapper">
+
+            <div class="page">
+                <div id="menu-bar-hover-placeholder"></div>
+                <div id="menu-bar" class="menu-bar sticky">
+                    <div class="left-buttons">
+                        <label id="sidebar-toggle" class="icon-button" for="sidebar-toggle-anchor" title="Toggle Table of Contents" aria-label="Toggle Table of Contents" aria-controls="sidebar">
+                            <i class="fa fa-bars"></i>
+                        </label>
+                        <button id="theme-toggle" class="icon-button" type="button" title="Change theme" aria-label="Change theme" aria-haspopup="true" aria-expanded="false" aria-controls="theme-list">
+                            <i class="fa fa-paint-brush"></i>
+                        </button>
+                        <ul id="theme-list" class="theme-popup" aria-label="Themes" role="menu">
+                            <li role="none"><button role="menuitem" class="theme" id="default_theme">Auto</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="light">Light</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="rust">Rust</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="coal">Coal</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="navy">Navy</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="ayu">Ayu</button></li>
+                        </ul>
+                        <button id="search-toggle" class="icon-button" type="button" title="Search (`/`)" aria-label="Toggle Searchbar" aria-expanded="false" aria-keyshortcuts="/ s" aria-controls="searchbar">
+                            <i class="fa fa-search"></i>
+                        </button>
+                    </div>
+
+                    <h1 class="menu-title">MockForge Documentation</h1>
+
+                    <div class="right-buttons">
+                        <a href="../print.html" title="Print this book" aria-label="Print this book">
+                            <i id="print-button" class="fa fa-print"></i>
+                        </a>
+                        <a href="https://github.com/SaaSy-Solutions/mockforge" title="Git repository" aria-label="Git repository">
+                            <i id="git-repository-button" class="fa fa-github"></i>
+                        </a>
+                        <a href="https://github.com/SaaSy-Solutions/mockforge/edit/main/src/user-guide/admin-ui.md" title="Suggest an edit" aria-label="Suggest an edit" rel="edit">
+                            <i id="git-edit-button" class="fa fa-edit"></i>
+                        </a>
+
+                    </div>
+                </div>
+
+                <div id="search-wrapper" class="hidden">
+                    <form id="searchbar-outer" class="searchbar-outer">
+                        <div class="search-wrapper">
+                            <input type="search" id="searchbar" name="searchbar" placeholder="Search this book ..." aria-controls="searchresults-outer" aria-describedby="searchresults-header">
+                            <div class="spinner-wrapper">
+                                <i class="fa fa-spinner fa-spin"></i>
+                            </div>
+                        </div>
+                    </form>
+                    <div id="searchresults-outer" class="searchresults-outer hidden">
+                        <div id="searchresults-header" class="searchresults-header"></div>
+                        <ul id="searchresults">
+                        </ul>
+                    </div>
+                </div>
+
+                <!-- Apply ARIA attributes after the sidebar and the sidebar toggle button are added to the DOM -->
+                <script>
+                    document.getElementById('sidebar-toggle').setAttribute('aria-expanded', sidebar === 'visible');
+                    document.getElementById('sidebar').setAttribute('aria-hidden', sidebar !== 'visible');
+                    Array.from(document.querySelectorAll('#sidebar a')).forEach(function(link) {
+                        link.setAttribute('tabIndex', sidebar === 'visible' ? 0 : -1);
+                    });
+                </script>
+
+                <div id="content" class="content">
+                    <main>
+                        <h1 id="admin-ui"><a class="header" href="#admin-ui">Admin UI</a></h1>
+<p><img src="../../assets/mockforge-logo.png" alt="MockForge Logo" /></p>
+<p>MockForge Admin UI is a modern React-based dashboard that provides comprehensive administrative capabilities for your MockForge instances. Built with Shadcn UI components and designed for power users, it eliminates the need for manual file editing while providing enhanced functionality and user experience.</p>
+<h2 id="overview"><a class="header" href="#overview">Overview</a></h2>
+<p>The Admin UI replaces the legacy static HTML interface with a rich, interactive React application that offers:</p>
+<ul>
+<li><strong>Service Management</strong>: Enable/disable services and routes with granular control</li>
+<li><strong>Fixture Management</strong>: Visual editing, diffing, and organization of mock data</li>
+<li><strong>Live Monitoring</strong>: Real-time logs and performance metrics</li>
+<li><strong>Authentication</strong>: Secure role-based access control</li>
+<li><strong>Advanced Search</strong>: Full-text search across services, fixtures, and logs</li>
+<li><strong>Bulk Operations</strong>: Manage multiple services simultaneously</li>
+</ul>
+<h2 id="getting-started"><a class="header" href="#getting-started">Getting Started</a></h2>
+<h3 id="enabling-the-admin-ui"><a class="header" href="#enabling-the-admin-ui">Enabling the Admin UI</a></h3>
+<p>The Admin UI is enabled by default when starting MockForge with the admin interface:</p>
+<pre><code class="language-bash">mockforge serve --admin-ui
+</code></pre>
+<p>Access the interface at <code>http://localhost:9080/admin</code> (or your configured admin port).</p>
+<h3 id="authentication"><a class="header" href="#authentication">Authentication</a></h3>
+<p>The Admin UI includes secure authentication with two built-in roles:</p>
+<h4 id="admin-role"><a class="header" href="#admin-role">Admin Role</a></h4>
+<ul>
+<li><strong>Username</strong>: <code>admin</code></li>
+<li><strong>Password</strong>: <code>admin123</code></li>
+<li><strong>Permissions</strong>: Full access to all features</li>
+</ul>
+<h4 id="viewer-role"><a class="header" href="#viewer-role">Viewer Role</a></h4>
+<ul>
+<li><strong>Username</strong>: <code>viewer</code></li>
+<li><strong>Password</strong>: <code>viewer123</code></li>
+<li><strong>Permissions</strong>: Read-only access to dashboard, logs, and metrics</li>
+</ul>
+<h3 id="first-login"><a class="header" href="#first-login">First Login</a></h3>
+<ol>
+<li>Navigate to the admin URL</li>
+<li>Enter your credentials or click “Demo Admin” for quick access</li>
+<li>The interface will load with role-appropriate navigation</li>
+</ol>
+<h2 id="core-features"><a class="header" href="#core-features">Core Features</a></h2>
+<h3 id="dashboard"><a class="header" href="#dashboard">Dashboard</a></h3>
+<p>The dashboard provides an overview of your MockForge instance:</p>
+<ul>
+<li><strong>System Status</strong>: CPU, memory usage, uptime, and active threads</li>
+<li><strong>Server Status</strong>: HTTP, WebSocket, and gRPC server health</li>
+<li><strong>Recent Requests</strong>: Latest API calls with response times and status codes</li>
+<li><strong>Quick Stats</strong>: Total routes, fixtures, and active connections</li>
+</ul>
+<h3 id="service-management"><a class="header" href="#service-management">Service Management</a></h3>
+<p>Manage your mock services without editing configuration files:</p>
+<h4 id="service-controls"><a class="header" href="#service-controls">Service Controls</a></h4>
+<ul>
+<li><strong>Service Toggle</strong>: Enable/disable entire services</li>
+<li><strong>Route Toggle</strong>: Granular control over individual endpoints</li>
+<li><strong>Bulk Operations</strong>: Enable/disable multiple services at once</li>
+<li><strong>Tag Filtering</strong>: Filter services by tags for organized management</li>
+</ul>
+<h4 id="service-information"><a class="header" href="#service-information">Service Information</a></h4>
+<ul>
+<li>Request counts and error rates per route</li>
+<li>Response time averages</li>
+<li>HTTP method indicators (GET, POST, PUT, DELETE)</li>
+<li>gRPC service paths</li>
+</ul>
+<pre><code class="language-typescript">// Example: Toggle a service programmatically
+const { updateService } = useServiceStore();
+updateService('user-service', { enabled: false });
+</code></pre>
+<h3 id="fixture-management"><a class="header" href="#fixture-management">Fixture Management</a></h3>
+<p>Complete fixture lifecycle management through the web interface:</p>
+<h4 id="file-operations"><a class="header" href="#file-operations">File Operations</a></h4>
+<ul>
+<li><strong>Tree View</strong>: Hierarchical organization of fixture files</li>
+<li><strong>Drag &amp; Drop</strong>: Move fixtures between folders</li>
+<li><strong>Inline Rename</strong>: Click to edit fixture names</li>
+<li><strong>Rich Editor</strong>: Monaco-style editing with syntax highlighting</li>
+</ul>
+<h4 id="content-management"><a class="header" href="#content-management">Content Management</a></h4>
+<ul>
+<li><strong>Real-time Editing</strong>: Live preview of fixture content</li>
+<li><strong>Version Control</strong>: Track changes with version numbers</li>
+<li><strong>Auto-save</strong>: Ctrl+S keyboard shortcut for quick saves</li>
+<li><strong>File Metadata</strong>: Size, modification dates, and route associations</li>
+</ul>
+<h4 id="visual-diff"><a class="header" href="#visual-diff">Visual Diff</a></h4>
+<ul>
+<li><strong>Change Detection</strong>: Automatic diff generation on content changes</li>
+<li><strong>Side-by-side View</strong>: Color-coded comparison of old vs new content</li>
+<li><strong>Change Statistics</strong>: Count of added, removed, and modified lines</li>
+<li><strong>Diff History</strong>: Review previous changes with timestamps</li>
+</ul>
+<h3 id="live-logs"><a class="header" href="#live-logs">Live Logs</a></h3>
+<p>Monitor your MockForge instance in real-time:</p>
+<h4 id="log-streaming"><a class="header" href="#log-streaming">Log Streaming</a></h4>
+<ul>
+<li><strong>Real-time Updates</strong>: Live log feed with configurable refresh intervals</li>
+<li><strong>Auto-scroll</strong>: Smart scrolling with pause/resume controls</li>
+<li><strong>Connection Status</strong>: Visual indicators for WebSocket health</li>
+</ul>
+<h4 id="advanced-filtering"><a class="header" href="#advanced-filtering">Advanced Filtering</a></h4>
+<ul>
+<li><strong>Method Filter</strong>: Filter by HTTP methods (GET, POST, etc.)</li>
+<li><strong>Status Code Filter</strong>: Focus on specific response codes</li>
+<li><strong>Path Search</strong>: Full-text search across request paths</li>
+<li><strong>Time Range</strong>: Filter logs by time windows (1h, 6h, 24h, 7d)</li>
+</ul>
+<h4 id="log-details"><a class="header" href="#log-details">Log Details</a></h4>
+<ul>
+<li><strong>Request Inspection</strong>: Click any log entry for detailed view</li>
+<li><strong>Headers &amp; Timing</strong>: Complete request/response metadata</li>
+<li><strong>Error Analysis</strong>: Detailed error messages and stack traces</li>
+<li><strong>Export Options</strong>: Download filtered logs for analysis</li>
+</ul>
+<h3 id="performance-metrics"><a class="header" href="#performance-metrics">Performance Metrics</a></h3>
+<p>Comprehensive performance monitoring and analysis:</p>
+<h4 id="latency-analysis"><a class="header" href="#latency-analysis">Latency Analysis</a></h4>
+<ul>
+<li><strong>Histogram Visualization</strong>: Response time distribution across buckets</li>
+<li><strong>Percentile Metrics</strong>: P50, P95, and P99 latency measurements</li>
+<li><strong>Service Comparison</strong>: Compare performance across different services</li>
+<li><strong>Color-coded Buckets</strong>: Visual indicators for fast (green), medium (yellow), and slow (red) responses</li>
+</ul>
+<h4 id="failure-analysis"><a class="header" href="#failure-analysis">Failure Analysis</a></h4>
+<ul>
+<li><strong>Success/Failure Ratios</strong>: Pie chart visualization of request outcomes</li>
+<li><strong>Status Code Distribution</strong>: Bar chart of HTTP response codes</li>
+<li><strong>Error Rate Tracking</strong>: Percentage of failed requests over time</li>
+<li><strong>SLA Monitoring</strong>: Visual indicators for SLA compliance</li>
+</ul>
+<h4 id="real-time-updates"><a class="header" href="#real-time-updates">Real-time Updates</a></h4>
+<ul>
+<li><strong>Auto-refresh</strong>: Metrics update every 30 seconds</li>
+<li><strong>Manual Refresh</strong>: Force immediate data refresh</li>
+<li><strong>Performance Alerts</strong>: Automatic warnings for high error rates or latency</li>
+</ul>
+<h2 id="advanced-features"><a class="header" href="#advanced-features">Advanced Features</a></h2>
+<p>The Admin UI provides access to many advanced MockForge features:</p>
+<ul>
+<li><strong>Chaos Lab</strong>: Interactive network condition simulation with real-time latency visualization</li>
+<li><strong>Reality Slider</strong>: Unified control for adjusting mock environment realism</li>
+<li><strong>Scenario State Machine Editor</strong>: Visual flow editor for creating state machines</li>
+<li><strong>Time Travel Controls</strong>: Virtual clock controls for temporal simulation</li>
+<li><strong>Contract Diff Dashboard</strong>: Visualize and analyze API contract mismatches</li>
+<li><strong>Voice Interface</strong>: Create APIs using natural language commands</li>
+</ul>
+<p>For detailed documentation on these features, see the <a href="advanced-features.html">Advanced Features</a> section.</p>
+<h3 id="authentication--authorization"><a class="header" href="#authentication--authorization">Authentication &amp; Authorization</a></h3>
+<h4 id="jwt-based-security"><a class="header" href="#jwt-based-security">JWT-based Security</a></h4>
+<ul>
+<li><strong>Token Authentication</strong>: Secure JWT tokens with automatic refresh</li>
+<li><strong>Session Persistence</strong>: Login state survives browser refresh</li>
+<li><strong>Auto-logout</strong>: Automatic logout on token expiration</li>
+</ul>
+<h4 id="role-based-access-control"><a class="header" href="#role-based-access-control">Role-based Access Control</a></h4>
+<ul>
+<li><strong>Admin Features</strong>: Full read/write access to all functionality</li>
+<li><strong>Viewer Restrictions</strong>: Read-only access to monitoring features</li>
+<li><strong>Navigation Adaptation</strong>: Menu items adjust based on user role</li>
+<li><strong>Permission Guards</strong>: Graceful handling of unauthorized access</li>
+</ul>
+<h3 id="search--filtering"><a class="header" href="#search--filtering">Search &amp; Filtering</a></h3>
+<h4 id="global-search"><a class="header" href="#global-search">Global Search</a></h4>
+<ul>
+<li><strong>Service Search</strong>: Find services by name, route paths, or tags</li>
+<li><strong>Fixture Search</strong>: Search fixture names, paths, and content</li>
+<li><strong>Log Search</strong>: Full-text search across log messages and metadata</li>
+</ul>
+<h4 id="advanced-filters"><a class="header" href="#advanced-filters">Advanced Filters</a></h4>
+<ul>
+<li><strong>Tag-based Filtering</strong>: Group services by functional tags</li>
+<li><strong>Time-based Filtering</strong>: Filter data by time ranges</li>
+<li><strong>Status Filtering</strong>: Focus on specific response codes or error states</li>
+<li><strong>Persistent Filters</strong>: Maintain filter state across navigation</li>
+</ul>
+<h3 id="bulk-operations"><a class="header" href="#bulk-operations">Bulk Operations</a></h3>
+<h4 id="service-management-1"><a class="header" href="#service-management-1">Service Management</a></h4>
+<pre><code class="language-bash"># Enable all services in a tag group
+services.filter(s =&gt; s.tags.includes('api'))
+  .forEach(s =&gt; updateService(s.id, { enabled: true }));
+</code></pre>
+<h4 id="fixture-operations"><a class="header" href="#fixture-operations">Fixture Operations</a></h4>
+<ul>
+<li><strong>Batch Selection</strong>: Select multiple fixtures for operations</li>
+<li><strong>Bulk Rename</strong>: Apply naming patterns to multiple files</li>
+<li><strong>Mass Delete</strong>: Remove multiple fixtures with confirmation</li>
+</ul>
+<h3 id="validation-management"><a class="header" href="#validation-management">Validation Management</a></h3>
+<p>The Admin UI provides comprehensive validation controls for OpenAPI request validation:</p>
+<h4 id="validation-mode-control"><a class="header" href="#validation-mode-control">Validation Mode Control</a></h4>
+<ul>
+<li><strong>Global Mode Toggle</strong>: Switch between <code>off</code>, <code>warn</code>, and <code>enforce</code> validation modes</li>
+<li><strong>Per-Route Overrides</strong>: Set custom validation rules for specific endpoints</li>
+<li><strong>Real-time Application</strong>: Changes take effect immediately without server restart</li>
+</ul>
+<h4 id="validation-monitoring"><a class="header" href="#validation-monitoring">Validation Monitoring</a></h4>
+<ul>
+<li><strong>Error Statistics</strong>: View validation failure rates and error types</li>
+<li><strong>Route-specific Metrics</strong>: See which endpoints are failing validation</li>
+<li><strong>Error Details</strong>: Inspect detailed validation error messages</li>
+</ul>
+<h4 id="advanced-validation-features"><a class="header" href="#advanced-validation-features">Advanced Validation Features</a></h4>
+<ul>
+<li><strong>Aggregate Error Reporting</strong>: Combine multiple validation errors into single responses</li>
+<li><strong>Response Validation</strong>: Validate response payloads against OpenAPI schemas</li>
+<li><strong>Admin Route Exclusion</strong>: Skip validation for admin UI routes when configured</li>
+</ul>
+<pre><code class="language-typescript">// Example: Update validation mode programmatically
+const { updateValidation } = useValidationStore();
+updateValidation({
+  mode: 'warn',
+  aggregate_errors: true,
+  overrides: {
+    'GET /health': 'off',
+    'POST /api/users': 'enforce'
+  }
+});
+</code></pre>
+<h2 id="configuration"><a class="header" href="#configuration">Configuration</a></h2>
+<h3 id="environment-variables"><a class="header" href="#environment-variables">Environment Variables</a></h3>
+<p>Configure Admin UI behavior through environment variables:</p>
+<pre><code class="language-bash"># Enable Admin UI (default: true)
+MOCKFORGE_ADMIN_UI_ENABLED=true
+
+# Admin UI port (default: 9080)
+MOCKFORGE_ADMIN_PORT=9080
+
+# Authentication settings
+MOCKFORGE_ADMIN_AUTH_ENABLED=true
+MOCKFORGE_ADMIN_JWT_SECRET=your-secret-key
+
+# Session timeout (default: 24h)
+MOCKFORGE_ADMIN_SESSION_TIMEOUT=86400
+</code></pre>
+<h3 id="custom-authentication"><a class="header" href="#custom-authentication">Custom Authentication</a></h3>
+<p>Replace the default authentication with your own system:</p>
+<pre><pre class="playground"><code class="language-rust"><span class="boring">#![allow(unused)]
+</span><span class="boring">fn main() {
+</span>// Custom auth provider
+pub struct CustomAuthProvider {
+    // Your authentication implementation
+}
+
+impl AuthProvider for CustomAuthProvider {
+    fn authenticate(&amp;self, username: &amp;str, password: &amp;str) -&gt; Result&lt;User&gt; {
+        // Your authentication logic
+    }
+}
+<span class="boring">}</span></code></pre></pre>
+<h3 id="theming"><a class="header" href="#theming">Theming</a></h3>
+<p>The Admin UI supports light and dark themes with CSS custom properties:</p>
+<pre><code class="language-css">:root {
+  --background: 0 0% 100%;
+  --foreground: 222.2 84% 4.9%;
+  --primary: 221.2 83.2% 53.3%;
+  /* ... additional theme variables */
+}
+
+.dark {
+  --background: 222.2 84% 4.9%;
+  --foreground: 210 40% 98%;
+  /* ... dark theme overrides */
+}
+</code></pre>
+<h2 id="api-integration"><a class="header" href="#api-integration">API Integration</a></h2>
+<h3 id="rest-endpoints"><a class="header" href="#rest-endpoints">REST Endpoints</a></h3>
+<p>The Admin UI communicates with MockForge through RESTful APIs:</p>
+<pre><code class="language-http"># Service management
+GET    /api/v2/services
+PUT    /api/v2/services/{id}
+POST   /api/v2/services/bulk
+
+# Fixture management
+GET    /api/v2/fixtures
+POST   /api/v2/fixtures
+PUT    /api/v2/fixtures/{id}
+DELETE /api/v2/fixtures/{id}
+
+# Authentication
+POST   /api/v2/auth/login
+POST   /api/v2/auth/refresh
+POST   /api/v2/auth/logout
+
+# Logs and metrics
+GET    /api/v2/logs
+GET    /api/v2/metrics/latency
+GET    /api/v2/metrics/failures
+</code></pre>
+<h3 id="websocket-endpoints"><a class="header" href="#websocket-endpoints">WebSocket Endpoints</a></h3>
+<p>Real-time features use WebSocket connections:</p>
+<pre><code class="language-http"># Live log streaming
+WS /api/v2/logs/stream
+
+# Metrics updates
+WS /api/v2/metrics/stream
+
+# Configuration changes
+WS /api/v2/config/stream
+</code></pre>
+<h2 id="troubleshooting"><a class="header" href="#troubleshooting">Troubleshooting</a></h2>
+<h3 id="common-issues"><a class="header" href="#common-issues">Common Issues</a></h3>
+<h4 id="authentication-problems"><a class="header" href="#authentication-problems">Authentication Problems</a></h4>
+<pre><code class="language-bash"># Check JWT secret configuration
+MOCKFORGE_ADMIN_JWT_SECRET=your-secret-key
+
+# Verify admin credentials
+curl -X POST http://localhost:9080/api/v2/auth/login \
+  -H "Content-Type: application/json" \
+  -d '{"username":"admin","password":"admin123"}'
+</code></pre>
+<h4 id="websocket-connection-issues"><a class="header" href="#websocket-connection-issues">WebSocket Connection Issues</a></h4>
+<pre><code class="language-bash"># Check WebSocket endpoint
+wscat -c ws://localhost:9080/api/v2/logs/stream
+
+# Verify proxy configuration if behind reverse proxy
+ProxyPass /api/v2/ ws://localhost:9080/api/v2/
+</code></pre>
+<h4 id="performance-issues"><a class="header" href="#performance-issues">Performance Issues</a></h4>
+<pre><code class="language-bash"># Enable performance monitoring
+MOCKFORGE_ADMIN_METRICS_ENABLED=true
+
+# Increase memory limits for large datasets
+MOCKFORGE_ADMIN_MEMORY_LIMIT=512MB
+</code></pre>
+<h3 id="debug-mode"><a class="header" href="#debug-mode">Debug Mode</a></h3>
+<p>Enable debug logging for troubleshooting:</p>
+<pre><code class="language-bash">MOCKFORGE_LOG_LEVEL=debug mockforge serve --admin-ui
+</code></pre>
+<h3 id="browser-compatibility"><a class="header" href="#browser-compatibility">Browser Compatibility</a></h3>
+<p>The Admin UI requires modern browsers with support for:</p>
+<ul>
+<li>ES2020 features</li>
+<li>WebSocket API</li>
+<li>CSS Grid and Flexbox</li>
+<li>Local Storage</li>
+</ul>
+<h2 id="best-practices"><a class="header" href="#best-practices">Best Practices</a></h2>
+<h3 id="security"><a class="header" href="#security">Security</a></h3>
+<ul>
+<li>Change default admin credentials in production</li>
+<li>Use HTTPS for admin interface in production</li>
+<li>Configure appropriate session timeouts</li>
+<li>Regularly rotate JWT secrets</li>
+</ul>
+<h3 id="performance"><a class="header" href="#performance">Performance</a></h3>
+<ul>
+<li>Use filtering to limit large datasets</li>
+<li>Enable auto-scroll only when monitoring actively</li>
+<li>Clear old logs periodically to improve performance</li>
+<li>Monitor memory usage with large fixture files</li>
+</ul>
+<h3 id="organization"><a class="header" href="#organization">Organization</a></h3>
+<ul>
+<li>Use descriptive service and fixture names</li>
+<li>Organize fixtures in logical folder structures</li>
+<li>Apply consistent tagging to services</li>
+<li>Document fixture purposes in comments</li>
+</ul>
+<h2 id="examples"><a class="header" href="#examples">Examples</a></h2>
+<h3 id="service-management-workflow"><a class="header" href="#service-management-workflow">Service Management Workflow</a></h3>
+<pre><code class="language-typescript">// 1. Filter services by tag
+const apiServices = services.filter(s =&gt; s.tags.includes('api'));
+
+// 2. Enable all API services
+apiServices.forEach(service =&gt; {
+  updateService(service.id, { enabled: true });
+});
+
+// 3. Disable specific routes within services
+apiServices.forEach(service =&gt; {
+  service.routes
+    .filter(route =&gt; route.path.includes('/internal'))
+    .forEach(route =&gt; {
+      const routeId = `${route.method}-${route.path}`;
+      toggleRoute(service.id, routeId, false);
+    });
+});
+</code></pre>
+<h3 id="fixture-management-workflow"><a class="header" href="#fixture-management-workflow">Fixture Management Workflow</a></h3>
+<pre><code class="language-typescript">// 1. Create new fixture
+const newFixture = {
+  id: 'user-profile-success',
+  name: 'user-profile.json',
+  path: 'http/get/users/profile/user-profile.json',
+  content: JSON.stringify({
+    id: '{{uuid}}',
+    name: '{{faker.name.fullName}}',
+    email: '{{faker.internet.email}}',
+    created_at: '{{now}}'
+  }, null, 2)
+};
+
+// 2. Add to store
+addFixture(newFixture);
+
+// 3. Associate with route
+updateFixture(newFixture.id, {
+  ...newFixture.content,
+  route_path: '/api/users/profile',
+  method: 'GET'
+});
+</code></pre>
+<p>This comprehensive guide covers all aspects of the MockForge Admin UI, from basic usage to advanced configuration and troubleshooting. The interface provides a complete administrative solution that eliminates the need for manual file editing while offering enhanced functionality and user experience.</p>
+
+                    </main>
+
+                    <nav class="nav-wrapper" aria-label="Page navigation">
+                        <!-- Mobile navigation buttons -->
+                            <a rel="prev" href="../user-guide/sync.html" class="mobile-nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
+                                <i class="fa fa-angle-left"></i>
+                            </a>
+
+                            <a rel="next prefetch" href="../user-guide/ide-integration.html" class="mobile-nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
+                                <i class="fa fa-angle-right"></i>
+                            </a>
+
+                        <div style="clear: both"></div>
+                    </nav>
+                </div>
+            </div>
+
+            <nav class="nav-wide-wrapper" aria-label="Page navigation">
+                    <a rel="prev" href="../user-guide/sync.html" class="nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
+                        <i class="fa fa-angle-left"></i>
+                    </a>
+
+                    <a rel="next prefetch" href="../user-guide/ide-integration.html" class="nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
+                        <i class="fa fa-angle-right"></i>
+                    </a>
+            </nav>
+
+        </div>
+
+
+
+        <script>
+            window.playground_line_numbers = true;
+        </script>
+
+        <script>
+            window.playground_copyable = true;
+        </script>
+
+        <script src="../ace.js"></script>
+        <script src="../mode-rust.js"></script>
+        <script src="../editor.js"></script>
+        <script src="../theme-dawn.js"></script>
+        <script src="../theme-tomorrow_night.js"></script>
+
+        <script src="../elasticlunr.min.js"></script>
+        <script src="../mark.min.js"></script>
+        <script src="../searcher.js"></script>
+
+        <script src="../clipboard.min.js"></script>
+        <script src="../highlight.js"></script>
+        <script src="../book.js"></script>
+
+        <!-- Custom JS scripts -->
+        <script src="../custom.js"></script>
+
+
+
+    </div>
+    </body>
+</html>

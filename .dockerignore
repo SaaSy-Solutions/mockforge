@@ -1,0 +1,86 @@
+# Rust build artifacts
+target/
+
+# Documentation
+book/
+docs/
+
+# Development files
+.git/
+.github/
+.gitignore
+
+# IDE files
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# OS files
+.DS_Store
+Thumbs.db
+
+# Logs and temporary files
+*.log
+logs/
+
+# Test files and coverage
+lcov.info
+*.profraw
+
+# Screenshots and media
+*.png
+*.jpg
+*.jpeg
+*.gif
+# …but UI public assets must reach the build context — Vite copies them into
+# dist/ and build.rs embeds the icons via include_bytes!
+!crates/mockforge-ui/ui/public/*.png
+!crates/mockforge-ui/ui/public/*.jpg
+!crates/mockforge-ui/ui/public/*.jpeg
+!crates/mockforge-ui/ui/public/*.gif
+
+# Local configuration (use mounted volumes instead)
+config.yaml
+demo-config.yaml
+
+# Node modules (if any)
+node_modules/
+
+# Python cache
+__pycache__/
+*.pyc
+
+# Tools and scripts not needed in container
+tools/
+scripts/
+
+# Large directories not needed in build
+mutants.out/
+coverage/
+bench-results/
+desktop-app/
+tests/
+test_openapi_demo/
+helm/
+k8s/
+vscode-extension/
+jetbrains-plugin/
+browser-extension/
+ui-builder/
+social-posts-*
+*.md
+!README.md
+compliance/
+blueprints/
+guides/
+demos/
+deploy/
+overrides/
+fixtures/
+beta-program/
+cloud-service/
+sdk/
+oss-fuzz/
+templates/
+benchmarks/

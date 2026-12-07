@@ -1,0 +1,39 @@
+{
+  "kind": "mockforge-webhooks",
+  "schema_version": 1,
+  "id": "svix",
+  "title": "A sender on Svix",
+  "provider": "svix",
+  "to": "http://127.0.0.1:4000/webhooks/svix",
+  "secret": "whsec_YSBzZWNyZXQgbWFkZSB1cCBmb3IgdGhlIHRlc3Q=",
+  "events": [
+    {
+      "id": "ping",
+      "title": "The ping of an endpoint",
+      "headers": {},
+      "body": {
+        "event_type": "ping",
+        "data": {
+          "success": true
+        }
+      },
+      "on": {
+        "after": "0s"
+      }
+    },
+    {
+      "id": "invoice-paid",
+      "title": "An invoice was paid",
+      "headers": {},
+      "body": {
+        "type": "invoice.paid",
+        "id": "invoice_WF7WtCLFFtd8ubcTgboSFNql",
+        "status": "paid",
+        "attempt": 2
+      },
+      "on": {
+        "after": "1s"
+      }
+    }
+  ]
+}

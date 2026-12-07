@@ -1,0 +1,62 @@
+# GitLab CI/CD Pipeline for MockForge
+# Primary CI runs on GitHub Actions — GitLab handles Docker build & deployment only
+
+stages:
+  - build
+  - deploy
+
+variables:
+  DOCKER_DRIVER: overlay2
+  MOCKFORGE_IMAGE: "mockforge:${CI_COMMIT_SHORT_SHA}"
+  MOCKFORGE_REALITY_LEVEL: "3"
+
+# Build MockForge Docker image
+build:mockforge:
+  stage: build
+  image: docker:latest
+  services:
+    - docker:dind
+  script:
+    - docker build -t ${MOCKFORGE_IMAGE} .
+    - docker save ${MOCKFORGE_IMAGE} > mockforge-image.tar
+  artifacts:
+    paths:
+      - mockforge-image.tar
+    expire_in: 1 day
+
+# Deploy mocks to staging
+deploy:staging:
+  stage: deploy
+  image: docker:latest
+  services:
+    - docker:dind
+  variables:
+    MOCKFORGE_REALITY_LEVEL: "4"
+  script:
+    - docker load < mockforge-image.tar
+    - docker tag ${MOCKFORGE_IMAGE} ${CI_REGISTRY_IMAGE}:staging
+    - docker push ${CI_REGISTRY_IMAGE}:staging
+    - kubectl set image deployment/mockforge mockforge=${CI_REGISTRY_IMAGE}:staging
+  environment:
+    name: staging
+    url: https://mocks-staging.example.com
+  only:
+    - main
+
+# Deploy mocks to production
+deploy:production:
+  stage: deploy
+  image: docker:latest
+  services:
+    - docker:dind
+  script:
+    - docker load < mockforge-image.tar
+    - docker tag ${MOCKFORGE_IMAGE} ${CI_REGISTRY_IMAGE}:production
+    - docker push ${CI_REGISTRY_IMAGE}:production
+    - kubectl set image deployment/mockforge mockforge=${CI_REGISTRY_IMAGE}:production
+  environment:
+    name: production
+    url: https://mocks.example.com
+  when: manual
+  only:
+    - tags
