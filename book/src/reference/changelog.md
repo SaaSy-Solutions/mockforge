@@ -1,5 +1,9 @@
 ## [Unreleased]
 
+### Security
+
+- **[DevX]** Update `serde_json` to 1.0.157, and Wasmtime to 36.0.24 with the Cranelift, Pulley and Wiggle crates that move with it, in every lockfile that holds them: the root's, the fuzz targets', both example plugins' and the vendored signer's. This closes the 11 RustSec advisories published on 2026-12-04 and 2026-12-06: RUSTSEC-2026-0633, 0634, 0637, 0638, 0639, 0640, 0642, 0646 and 0648 in Wasmtime, two of them rated critical, and RUSTSEC-2026-0649 and 0650 in `serde_json`. Until it landed the required Security Audit failed on every pull request.
+
 ## [0.3.252] - 2026-12-03
 
 ### Added
