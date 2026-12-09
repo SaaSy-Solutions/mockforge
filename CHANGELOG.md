@@ -1,5 +1,7 @@
 ## [Unreleased]
 
+## [0.3.254] - 2026-12-09
+
 ### Security
 
 - **[DevX]** Update `aws-smithy-json` to 0.62.7 for RUSTSEC-2026-0661 (CVE-2026-18140, rated high, 7.5): the code that skips an unknown key of a JSON document recursed without a bound, so one small document nested deeply enough could exhaust the stack of the process reading it. MockForge depends on it through the AWS SDK's clients alone (`aws-config`, `aws-sdk-kms`, `aws-sdk-s3`, `aws-sdk-sso`, `aws-sdk-ssooidc`, `aws-sdk-sts`), which read the answers of those services with it, for signing with a KMS key and for the registry's object storage; the advisory describes the attack against a server that smithy-rs generated. Until the lockfile moved, the required Security Audit failed on every pull request.
