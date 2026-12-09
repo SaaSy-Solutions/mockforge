@@ -40,6 +40,7 @@ POOLED_ROUTE = ("${{ (github.event_name == 'pull_request' && "
                 "github.event.pull_request.head.repo.full_name == github.repository && "
                 "contains(github.event.pull_request.labels.*.name, 'ci:pool')) && "
                 "fromJSON('[\"self-hosted\",\"linux\",\"x64\",\"rust\"]') || 'ubuntu-latest' }}")
+RELEASE_BINARIES_ROUTE = '${{ matrix.os }}'
 RELEASE_HETZNER = "[self-hosted, linux, x64, \"${{ vars.MOCKFORGE_RELEASE_RUNNER_LABEL || 'rust' }}\"]"
 PLUGIN_MATRIX_ROUTE = '${{ matrix.os == \'ubuntu-latest\' && fromJSON(\'["self-hosted","linux","x64","rust"]\') || matrix.os }}'
 # Jobs on the trusted route: the shared Hetzner pool for trusted events,
@@ -529,7 +530,8 @@ class HetznerRoutingTest(unittest.TestCase):
                       ('release.yml', 'release'): RELEASE_HETZNER,
                       ('release.yml', 'publish'): RELEASE_HETZNER,
                       ('release.yml', 'helm'): RELEASE_HETZNER,
-                      ('plugin-publish.yml', 'build'): PLUGIN_MATRIX_ROUTE}
+                      ('plugin-publish.yml', 'build'): PLUGIN_MATRIX_ROUTE,
+                      ('release-binaries.yml', 'binaries'): RELEASE_BINARIES_ROUTE}
         # See HOSTED: the prompt verdicts a merge waits for never queue
         # behind the shared Rust pool.
         exceptions.update({(filename, job_id): 'ubuntu-latest'
@@ -545,6 +547,32 @@ class HetznerRoutingTest(unittest.TestCase):
                         self.assertEqual(selector.group(1), expected)
                     else:
                         self.assertIn(selector.group(1), allowed)
+
+    def test_release_binaries_build_on_free_hosted_runners(self):
+        # Until 2026-12 a release shipped a Windows zip and nothing for Linux
+        # or macOS. Each target now builds on the GitHub-hosted runner of its
+        # own OS and architecture: free on this public repository, and nothing
+        # from the pool. A manual run without a tag only builds, so a change
+        # to the workflow is tried before a release.
+        job = jobs('release-binaries.yml')['binaries']
+        self.assertEqual(
+            re.findall(r'- os: (\S+)\n\s+target: (\S+)', job),
+            [('ubuntu-22.04', 'x86_64-unknown-linux-gnu'),
+             ('ubuntu-22.04-arm', 'aarch64-unknown-linux-gnu'),
+             ('macos-15-intel', 'x86_64-apple-darwin'),
+             ('macos-15', 'aarch64-apple-darwin')])
+        self.assertIn("if: env.RELEASE_TAG != ''", job)
+        self.assertIn("if: env.RELEASE_TAG == ''", job)
+        # The Linux binaries are linked for glibc 2.17 and not for the glibc
+        # of the runner. Linked for that (2.35), they did not start on RHEL 9
+        # or Amazon Linux 2023. The check step fails a build that needs more.
+        self.assertIn('GLIBC: "2.17"', job)
+        self.assertIn('cargo zigbuild --release --bin mockforge --target "${TARGET}.${GLIBC}"', job)
+        self.assertIn('dpkg --compare-versions "${needed}" le "${GLIBC}"', job)
+        release = jobs('release.yml')['release-binaries']
+        self.assertNotIn('runs-on:', release)
+        self.assertIn('uses: ./.github/workflows/release-binaries.yml', release)
+        self.assertIn('needs: release\n', release)
 
     def test_moved_rust_jobs_isolate_cargo_home_and_never_apt_install(self):
         moved = {'benchmarks.yml': ['benchmark'],
