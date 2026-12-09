@@ -11,10 +11,10 @@ What it checks
 
 Each reference below must equal the workspace version:
 
-- an exact container tag, ``ghcr.io/saasy-solutions/mockforge:0.3.253``, and
-  the registry-less ``image: mockforge:0.3.253`` form used in Kubernetes
+- an exact container tag, ``ghcr.io/saasy-solutions/mockforge:0.3.254``, and
+  the registry-less ``image: mockforge:0.3.254`` form used in Kubernetes
   examples
-- a Cargo dependency on the CLI, ``mockforge-cli = "0.3.253"``
+- a Cargo dependency on the CLI, ``mockforge-cli = "0.3.254"``
 - the ``"version"`` field of the example health responses in
   docs/KUBERNETES_HEALTH_CHECKS.md
 

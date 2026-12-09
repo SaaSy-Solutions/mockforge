@@ -15,7 +15,7 @@ builds are on the roadmap. No auth is needed to pull.
 docker pull ghcr.io/saasy-solutions/mockforge:latest
 
 # Or pin a release
-docker pull ghcr.io/saasy-solutions/mockforge:0.3.253
+docker pull ghcr.io/saasy-solutions/mockforge:0.3.254
 
 # Run with the default example spec + admin UI
 docker run --rm -p 3000:3000 -p 3001:3001 -p 50051:50051 -p 9080:9080 \
