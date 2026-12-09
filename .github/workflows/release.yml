@@ -180,6 +180,15 @@ jobs:
         tag_name: ${{ github.ref_name }}
         files: mockforge-${{ github.ref_name }}-x86_64-pc-windows-msvc.zip
 
+  release-binaries:
+    name: Linux and macOS binaries
+    # Linux x86_64 and aarch64, macOS x86_64 and aarch64. The called workflow
+    # says why each builds on its own GitHub-hosted runner. A called workflow
+    # does not inherit CARGO_BUILD_JOBS from above, which limits the builds on
+    # the shared self-hosted host: each of these gets the whole of its runner.
+    needs: release
+    uses: ./.github/workflows/release-binaries.yml
+
   publish:
     name: Publish to crates.io
     runs-on: [self-hosted, linux, x64, "${{ vars.MOCKFORGE_RELEASE_RUNNER_LABEL || 'rust' }}"]

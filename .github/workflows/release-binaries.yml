@@ -1,0 +1,217 @@
+name: Release binaries
+
+# Linux and macOS builds of the mockforge CLI. One job per target, on the
+# GitHub-hosted runner of the OS and architecture it packages, so nothing
+# waits for the Hetzner pool. The Windows job in Release builds the same
+# way, hosted, in about 35 minutes.
+#
+# A cold build takes 16 to 25 minutes on three of the runners and 50 to 69
+# minutes on Intel macOS, the slowest of the four. That job sets the time at
+# which a release has all of its binaries.
+#
+# Release calls this for every v* tag. A manual run with a tag attaches the
+# binaries to that release, which backfills one that shipped without them. A
+# manual run without a tag only builds and keeps the binaries as artifacts of
+# the run, which is how a change here is tried before it meets a release.
+#
+# The binaries carry the same default features as the Windows zip and as
+# `cargo install mockforge-cli`, the path Release smoke-tests.
+#
+# The Linux binaries are linked for glibc 2.17 and not for the glibc of the
+# runner. A binary starts only where the glibc is as new as the one it was
+# linked for, and the ones linked for the runner's (2.35 on Ubuntu 22.04)
+# failed on RHEL 9 and Amazon Linux 2023, which have 2.34. zig supplies the
+# headers and the link libraries of the older glibc, and cargo-zigbuild
+# drives it.
+
+on:
+  workflow_call:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag to build and attach the binaries to (for example v0.3.252). Leave empty to only build.
+        type: string
+        required: false
+        default: ''
+
+permissions:
+  contents: write
+
+env:
+  # The release being built. Empty for a manual run without a tag.
+  RELEASE_TAG: ${{ inputs.tag || (github.ref_type == 'tag' && github.ref_name) || '' }}
+
+jobs:
+  binaries:
+    name: ${{ matrix.target }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+    env:
+      # The glibc the Linux binaries are linked for. The check after the
+      # build fails if a binary needs a newer one.
+      GLIBC: "2.17"
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+          - os: ubuntu-22.04-arm
+            target: aarch64-unknown-linux-gnu
+          - os: macos-15-intel
+            target: x86_64-apple-darwin
+          - os: macos-15
+            target: aarch64-apple-darwin
+    # One build at a time for a target and a release. concurrency.group
+    # cannot read env, so the tag is spelled out again here.
+    concurrency:
+      group: release-binaries-${{ matrix.target }}-${{ inputs.tag || (github.ref_type == 'tag' && github.ref_name) || github.run_id }}
+      cancel-in-progress: false
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+
+      - name: Install Rust toolchain
+        uses: ./.github/actions/rust-toolchain
+        with:
+          targets: ${{ matrix.target }}
+          # rust-toolchain.toml lists these two. Installed here, the first
+          # call to cargo does not stop to fetch them, which failed once.
+          components: clippy,rustfmt
+
+      - name: Free disk space (Linux)
+        if: runner.os == 'Linux'
+        # Toolkits the runner image preinstalls and this build does not use.
+        run: sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /opt/hostedtoolcache/CodeQL
+
+      - name: Install build dependencies (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y pkg-config libssl-dev protobuf-compiler build-essential g++ cmake
+
+      - name: Install zig (Linux)
+        if: runner.os == 'Linux'
+        # The ziglang wheel installs zig's launcher under the name python-zig.
+        # cargo-zigbuild looks for zig.
+        run: |
+          python3 -m pip install --user 'cargo-zigbuild==0.24.1' 'ziglang==0.17.1'
+          ln -sf "$(command -v python-zig)" "$HOME/.local/bin/zig"
+
+      - name: Install build dependencies (macOS)
+        if: runner.os == 'macOS'
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+        run: brew install pkg-config openssl@3 protobuf cmake
+
+      - name: Install the admin UI's dependencies
+        # crates/mockforge-ui/build.rs builds the admin UI with pnpm through
+        # Corepack and, when that fails, embeds placeholder files instead. A
+        # release binary gets the UI, so a failed install stops the build here.
+        # Corepack takes the pinned pnpm version from the package.json of the
+        # working directory; from the repository root it fetches the latest.
+        working-directory: crates/mockforge-ui/ui
+        run: corepack pnpm install --frozen-lockfile
+
+      - name: Build mockforge-cli
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          if [ "$RUNNER_OS" = "Linux" ]; then
+            # The glibc version follows the target. The binary still lands in
+            # target/<target>/release.
+            cargo zigbuild --release --bin mockforge --target "${TARGET}.${GLIBC}"
+          else
+            cargo build --release --bin mockforge --target "${TARGET}"
+          fi
+
+      - name: Check the binary starts and carries its libraries
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          binary="target/${TARGET}/release/mockforge"
+          "${binary}" --version
+          if [ -n "${RELEASE_TAG}" ]; then
+            "${binary}" --version | grep -q "${RELEASE_TAG#v}"
+          fi
+          # A download carries the binary alone. A library it links outside
+          # the platform's own would be missing on the user's machine.
+          if [ "$RUNNER_OS" = "macOS" ]; then
+            otool -L "${binary}"
+            # The oldest macOS the binary declares. arm64 keeps it in
+            # LC_BUILD_VERSION and x86_64 in LC_VERSION_MIN_MACOSX.
+            otool -l "${binary}" | grep -A 4 -E 'LC_BUILD_VERSION|LC_VERSION_MIN_MACOSX' \
+              | grep -E ' (minos|version) ' || true
+            foreign=$(otool -L "${binary}" | tail -n +2 | awk '{print $1}' \
+              | grep -v -E '^/(usr/lib|System)/' || true)
+          else
+            getconf GNU_LIBC_VERSION
+            ldd "${binary}"
+            # Allowed: the libraries that make up glibc and its loader. Every
+            # glibc system has them; anything else would be missing on the
+            # user's machine.
+            foreign=$(ldd "${binary}" | awk '{ for (i = 1; i <= NF; i++) if ($i ~ /^\//) print $i }' \
+              | xargs -r -n 1 basename | sort -u \
+              | grep -v -E '^(ld-[a-z0-9-]+|ld64|libc|libm|libgcc_s|libdl|libpthread|librt|libresolv|libz)\.' || true)
+            # The newest glibc symbol version the binary asks the system for.
+            # A dependency on a newer one would narrow the systems the binary
+            # starts on, and nothing else would say so.
+            needed=$(readelf -V "${binary}" \
+              | awk '/Version needs section/ { on = 1 } /Version symbols section/ { on = 0 } on && /Name: GLIBC_/ { sub(/^GLIBC_/, "", $3); print $3 }' \
+              | sort -uV | tail -1)
+            echo "the binary needs glibc ${needed} or newer"
+            if [ -n "${needed}" ] && ! dpkg --compare-versions "${needed}" le "${GLIBC}"; then
+              echo "::error::the binary needs glibc ${needed}, newer than the ${GLIBC} it is linked for"
+              exit 1
+            fi
+          fi
+          if [ -n "${foreign}" ]; then
+            echo "::error::the binary links libraries the download does not carry: ${foreign}"
+            exit 1
+          fi
+
+      - name: Package the archive
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          stage="$(mktemp -d)"
+          cp "target/${TARGET}/release/mockforge" "${stage}/"
+          cp README.md "${stage}/"
+          asset="mockforge-${RELEASE_TAG:-untagged}-${TARGET}"
+          # COPYFILE_DISABLE keeps macOS tar from adding ._* entries.
+          COPYFILE_DISABLE=1 tar -czf "${asset}.tar.gz" -C "${stage}" mockforge README.md
+          if command -v sha256sum > /dev/null; then
+            sha256sum "${asset}.tar.gz" > "${asset}.tar.gz.sha256"
+          else
+            shasum -a 256 "${asset}.tar.gz" > "${asset}.tar.gz.sha256"
+          fi
+          # What a download gives the user: unpack it and start it.
+          unpack="$(mktemp -d)"
+          tar -xzf "${asset}.tar.gz" -C "${unpack}"
+          "${unpack}/mockforge" --version
+          cat "${asset}.tar.gz.sha256"
+
+      - name: Attach the archive to the release
+        if: env.RELEASE_TAG != ''
+        uses: softprops/action-gh-release@v3
+        with:
+          tag_name: ${{ env.RELEASE_TAG }}
+          files: |
+            mockforge-${{ env.RELEASE_TAG }}-${{ matrix.target }}.tar.gz
+            mockforge-${{ env.RELEASE_TAG }}-${{ matrix.target }}.tar.gz.sha256
+
+      - name: Keep the archive with the run
+        if: env.RELEASE_TAG == ''
+        uses: actions/upload-artifact@v7
+        with:
+          name: mockforge-untagged-${{ matrix.target }}
+          path: |
+            mockforge-untagged-${{ matrix.target }}.tar.gz
+            mockforge-untagged-${{ matrix.target }}.tar.gz.sha256
+          if-no-files-found: error
+          retention-days: 1

@@ -8,7 +8,7 @@ Before installing MockForge, ensure you have one of the following:
 
 - **Rust toolchain** (for cargo installation or building from source)
 - **Docker** (for containerized deployment)
-- **Pre-built binaries** (when available)
+- **A prebuilt binary** (Linux, macOS and Windows; see [Platform Support](#platform-support))
 
 ## Method 1: Cargo Install (Recommended)
 
@@ -145,6 +145,35 @@ MockForge supports:
 - **macOS** (x86_64, aarch64)
 - **Windows** (x86_64)
 - **Docker** (any platform with Docker support)
+
+### Linux and macOS install path
+
+Every release ships a prebuilt binary for each of these platforms as a
+release asset on the [GitHub releases page](https://github.com/SaaSy-Solutions/mockforge/releases):
+
+| Platform | Asset |
+| --- | --- |
+| Linux x86_64 | `mockforge-<version>-x86_64-unknown-linux-gnu.tar.gz` |
+| Linux aarch64 | `mockforge-<version>-aarch64-unknown-linux-gnu.tar.gz` |
+| macOS Intel | `mockforge-<version>-x86_64-apple-darwin.tar.gz` |
+| macOS Apple Silicon | `mockforge-<version>-aarch64-apple-darwin.tar.gz` |
+
+Each archive holds `mockforge` and `README.md`, and has a `.sha256` file
+beside it. Unpack the one for your platform and put `mockforge` on your
+`PATH`:
+
+```bash
+tar -xzf mockforge-<version>-x86_64-unknown-linux-gnu.tar.gz
+sudo install mockforge /usr/local/bin/
+mockforge --version
+```
+
+The Linux archives need glibc 2.17 or newer, so they start on any release of
+RHEL, Amazon Linux, Ubuntu or Debian that is still supported. Alpine Linux
+has no glibc, so they do not start there.
+The macOS archives are not signed by Apple. One downloaded with a browser
+carries the download mark that blocks an unsigned binary; remove it with
+`xattr -d com.apple.quarantine mockforge`.
 
 ### Windows install path
 
