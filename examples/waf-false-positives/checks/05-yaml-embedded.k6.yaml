@@ -14,7 +14,7 @@ custom_checks:
     path: '/waf-fp/yaml/nested'
     expected_status: 200
     headers:
-      X-WAF-FP-Case: 'yaml-nested-10-levels'
+      X-Waf-Fp-Case: 'yaml-nested-10-levels'
       Content-Type: 'application/yaml'
     body: |
       level1:
@@ -44,7 +44,7 @@ custom_checks:
     path: '/waf-fp/yaml/json'
     expected_status: 200
     headers:
-      X-WAF-FP-Case: 'yaml-with-json'
+      X-Waf-Fp-Case: 'yaml-with-json'
       Content-Type: 'application/yaml'
     body: |
       format: json
@@ -55,7 +55,7 @@ custom_checks:
     path: '/waf-fp/yaml/xml'
     expected_status: 200
     headers:
-      X-WAF-FP-Case: 'yaml-with-xml'
+      X-Waf-Fp-Case: 'yaml-with-xml'
       Content-Type: 'application/yaml'
     body: |
       format: xml
@@ -88,7 +88,7 @@ custom_checks:
     path: '/waf-fp/yaml/urlencoded'
     expected_status: 200
     headers:
-      X-WAF-FP-Case: 'yaml-with-256-pairs'
+      X-Waf-Fp-Case: 'yaml-with-256-pairs'
       Content-Type: 'application/yaml'
     body: |
       pairs: 256
@@ -99,7 +99,7 @@ custom_checks:
     path: '/waf-fp/yaml/multipart'
     expected_status: 200
     headers:
-      X-WAF-FP-Case: 'yaml-with-multipart'
+      X-Waf-Fp-Case: 'yaml-with-multipart'
       Content-Type: 'application/yaml'
     body: |
       boundary: fp-boundary-79
@@ -120,7 +120,7 @@ custom_checks:
     path: '/waf-fp/yaml/plain'
     expected_status: 200
     headers:
-      X-WAF-FP-Case: 'yaml-plain-document'
+      X-Waf-Fp-Case: 'yaml-plain-document'
       Content-Type: 'application/yaml'
     body: |
       order:
@@ -140,7 +140,7 @@ custom_checks:
     path: '/waf-fp/yaml/graphql'
     expected_status: 200
     headers:
-      X-WAF-FP-Case: 'yaml-with-graphql'
+      X-Waf-Fp-Case: 'yaml-with-graphql'
       Content-Type: 'application/yaml'
     body: |
       query: |

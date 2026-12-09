@@ -1,0 +1,243 @@
+# Requests that one CRS version flags and the other passes (#79).
+#
+# v33-* are flagged by CRS 3.3.5 and pass on 4.31. v4-* are flagged by CRS 4.31 and pass
+# on 3.3.5. Each comment names the rule and why it changed. These are the cases where
+# upgrading CRS (or staying on it) turns a false positive on or off.
+#
+# Both Latin-1 bodies are files under bodies/ because YAML text cannot hold a byte that
+# is not UTF-8.
+#
+# Raw XML / form / YAML / GraphQL bodies, sent as written by both executors. Run
+# with the default (native) executor, or with k6 by adding --use-k6:
+#   mockforge bench --conformance --conformance-custom checks/26-crs-3-3-vs-4-31.k6.yaml \
+#     --target https://your-waf.example.com --export-requests --output results/26-crs-3-3-vs-4-31
+# expected_status 200 means "the backend accepted it". A WAF block (403, 406,
+# a challenge page...) on any of these is a false positive.
+
+custom_checks:
+  # 3.3.5 only: an analyst searching the logs for scanner probes. Rule 913120 (scanner
+  # strings in an argument) is at paranoia level 1 in 3.3.5 and moves to level 2 in 4.x.
+  - name: 'custom:v33-log-search-for-scanner-strings'
+    method: POST
+    path: '/waf-fp/logs/search'
+    expected_status: 200
+    headers:
+      X-Waf-Fp-Case: 'v33-log-search-for-scanner-strings'
+      Content-Type: 'application/json'
+    body: |-
+      {"q": "nessustest OR arachni- OR w00tw00t.at.ISC.SANS.DFind", "range": "today"}
+  # 3.3.5 only: a Markdown link in a comment. Rule 933210 matches any [text](url) in 3.3.5;
+  # 4.x rewrote it to look for a PHP call instead.
+  - name: 'custom:v33-markdown-link-in-comment'
+    method: POST
+    path: '/waf-fp/comments'
+    expected_status: 200
+    headers:
+      X-Waf-Fp-Case: 'v33-markdown-link-in-comment'
+      Content-Type: 'application/x-www-form-urlencoded'
+    body: |-
+      text=See+%5Bthe+MockForge+docs%5D%28https%3A%2F%2Fmockforge.dev%2Fdocs%29+for+details.
+  # 3.3.5 only: ?types=["union","local"] (a trade-union tag next to a local one).
+  # Rule 942190 matches a quote followed by union in 3.3.5; 4.x needs more around it.
+  - name: 'custom:v33-json-list-with-union-in-tag'
+    method: GET
+    path: '/waf-fp/tags?types=%5B%22union%22%2C%22local%22%5D'
+    expected_status: 200
+    headers:
+      X-Waf-Fp-Case: 'v33-json-list-with-union-in-tag'
+  # 3.3.5 only: a legacy ASP.NET search (%u encoding is what IIS accepts) for "école".
+  # Rules 920220 (%u in the URI) and 920240 (in the body) are each 3 points in 3.3.5.
+  - name: 'custom:v33-percent-u-legacy-search'
+    method: POST
+    path: '/waf-fp/legacy/Search.aspx?term=%u00e9cole'
+    expected_status: 200
+    headers:
+      X-Waf-Fp-Case: 'v33-percent-u-legacy-search'
+      Content-Type: 'application/x-www-form-urlencoded'
+    body: |-
+      dept=%u00e9tude
+  # 4.31 only: rule 941390 matches a JavaScript function name followed by "(".
+  - name: 'custom:v4-alert-in-prose'
+    method: POST
+    path: '/waf-fp/alerts/config'
+    expected_status: 200
+    headers:
+      X-Waf-Fp-Case: 'v4-alert-in-prose'
+      Content-Type: 'application/x-www-form-urlencoded'
+    body: |-
+      rule=Send+an+alert+%28email%29+when+the+queue+is+full
+  # 4.31 only: the same rule on "Import ("
+  - name: 'custom:v4-import-in-ui-label'
+    method: POST
+    path: '/waf-fp/ui/strings'
+    expected_status: 200
+    headers:
+      X-Waf-Fp-Case: 'v4-import-in-ui-label'
+      Content-Type: 'application/json'
+    body: |-
+      {"label": "Choose Import (Excel) to upload a sheet"}
+  # 4.31 only: the same rule on "confirm ("
+  - name: 'custom:v4-confirm-in-ui-label'
+    method: POST
+    path: '/waf-fp/ui/strings'
+    expected_status: 200
+    headers:
+      X-Waf-Fp-Case: 'v4-confirm-in-ui-label'
+      Content-Type: 'application/json'
+    body: |-
+      {"label": "The assistant will confirm (yes or no) before deleting"}
+  # 4.31 only: a saved code snippet; console.log is on the same list
+  - name: 'custom:v4-console-log-in-snippet'
+    method: POST
+    path: '/waf-fp/snippets'
+    expected_status: 200
+    headers:
+      X-Waf-Fp-Case: 'v4-console-log-in-snippet'
+      Content-Type: 'application/json'
+    body: |-
+      {"code": "console.log(rows);"}
+  # 4.31 only: fetch( in a code snippet
+  - name: 'custom:v4-fetch-in-snippet'
+    method: POST
+    path: '/waf-fp/snippets'
+    expected_status: 200
+    headers:
+      X-Waf-Fp-Case: 'v4-fetch-in-snippet'
+      Content-Type: 'application/json'
+    body: |-
+      {"code": "const res = await fetch(url);"}
+  # 4.31 only: setTimeout( in a form field
+  - name: 'custom:v4-set-timeout-in-form'
+    method: POST
+    path: '/waf-fp/snippets'
+    expected_status: 200
+    headers:
+      X-Waf-Fp-Case: 'v4-set-timeout-in-form'
+      Content-Type: 'application/x-www-form-urlencoded'
+    body: |-
+      code=setTimeout%28%28%29+%3D%3E+save%28%29%2C+500%29
+  # 4.31 only: a Jinja2 template preview with a filter call; rule 934200 (template injection)
+  - name: 'custom:v4-jinja-filter-in-template'
+    method: POST
+    path: '/waf-fp/templates/preview'
+    expected_status: 200
+    headers:
+      X-Waf-Fp-Case: 'v4-jinja-filter-in-template'
+      Content-Type: 'application/json'
+    body: |-
+      {"subject": "Order {{ order.number }}", "body": "Total {{ order.total | round(2) }} EUR"}
+  # 4.31 only: arithmetic inside Jinja2 braces
+  - name: 'custom:v4-jinja-arithmetic-in-template'
+    method: POST
+    path: '/waf-fp/templates/preview'
+    expected_status: 200
+    headers:
+      X-Waf-Fp-Case: 'v4-jinja-arithmetic-in-template'
+      Content-Type: 'application/json'
+    body: |-
+      {"body": "Quantity {{ item.qty * item.price }}"}
+  # 4.31 only: an EJS template with a method call
+  - name: 'custom:v4-ejs-include-in-template'
+    method: POST
+    path: '/waf-fp/templates/preview'
+    expected_status: 200
+    headers:
+      X-Waf-Fp-Case: 'v4-ejs-include-in-template'
+      Content-Type: 'application/json'
+    body: |-
+      {"body": "<%= user.name.toUpperCase() %>"}
+  # 4.31 only: Ruby string interpolation with a method call
+  - name: 'custom:v4-ruby-interpolation-in-template'
+    method: POST
+    path: '/waf-fp/templates/preview'
+    expected_status: 200
+    headers:
+      X-Waf-Fp-Case: 'v4-ruby-interpolation-in-template'
+      Content-Type: 'application/json'
+    body: |-
+      {"body": "Signed at #{Time.now().utc}"}
+  # 4.31 only: a repository browser opening an editor's settings file; rule 930140
+  - name: 'custom:v4-ai-assistant-config-path'
+    method: GET
+    path: '/waf-fp/repos/acme/shop/contents/.claude/settings.json'
+    expected_status: 200
+    headers:
+      X-Waf-Fp-Case: 'v4-ai-assistant-config-path'
+  # 4.31 only: the same for an editor's rules file
+  - name: 'custom:v4-ai-assistant-rules-path'
+    method: GET
+    path: '/waf-fp/repos/acme/shop/contents/.cursor/rules/index.mdc'
+    expected_status: 200
+    headers:
+      X-Waf-Fp-Case: 'v4-ai-assistant-rules-path'
+  # 4.31 only: a brace glob; rule 932280
+  - name: 'custom:v4-glob-brace-in-scan-config'
+    method: POST
+    path: '/waf-fp/scans/config'
+    expected_status: 200
+    headers:
+      X-Waf-Fp-Case: 'v4-glob-brace-in-scan-config'
+      Content-Type: 'application/x-www-form-urlencoded'
+    body: |-
+      include=%2A%2A%2F%2A.%7Bjs%2Cjsx%2Cts%2Ctsx%7D
+  # 4.31 only: a delta written as ~-12%; rule 932270 (~+ and ~- are arithmetic expansion in shells)
+  - name: 'custom:v4-approx-delta-in-report'
+    method: POST
+    path: '/waf-fp/reports'
+    expected_status: 200
+    headers:
+      X-Waf-Fp-Case: 'v4-approx-delta-in-report'
+      Content-Type: 'application/x-www-form-urlencoded'
+    body: |-
+      change=~-12%25
+  # 4.31 only: a webhook into the same host; rule 934190
+  - name: 'custom:v4-localhost-webhook'
+    method: POST
+    path: '/waf-fp/apps/webhook'
+    expected_status: 200
+    headers:
+      X-Waf-Fp-Case: 'v4-localhost-webhook'
+      Content-Type: 'application/x-www-form-urlencoded'
+    body: |-
+      url=http%3A%2F%2Flocalhost%2Fapi%2Fwebhook&enabled=true
+  # 4.31 only: a note naming the cloud metadata address; rule 934110
+  - name: 'custom:v4-metadata-address-in-note'
+    method: POST
+    path: '/waf-fp/notes'
+    expected_status: 200
+    headers:
+      X-Waf-Fp-Case: 'v4-metadata-address-in-note'
+      Content-Type: 'application/json'
+    body: |-
+      {"note": "On AWS the metadata endpoint is http://169.254.169.254/latest/meta-data/"}
+  # 4.31 only: __proto__ in a developer note; rule 934130
+  - name: 'custom:v4-proto-in-developer-note'
+    method: POST
+    path: '/waf-fp/notes'
+    expected_status: 200
+    headers:
+      X-Waf-Fp-Case: 'v4-proto-in-developer-note'
+      Content-Type: 'application/json'
+    body: |-
+      {"note": "Iterate own keys with Object.keys(obj), not for..in, because __proto__ shows up"}
+  # CONTROL: a form with one Latin-1 byte (Montréal as E9). UTF-8 validation scores it 3,
+  # under the blocking threshold of 5, so it passes on both versions with their defaults.
+  # (Not behind a numeric Host: those 3 points on top make 6. See 13-get-non-utf8.)
+  - name: 'custom:v4-control-latin1-one-field'
+    method: POST
+    path: '/waf-fp/profile'
+    expected_status: 200
+    headers:
+      X-Waf-Fp-Case: 'v4-control-latin1-one-field'
+      Content-Type: 'application/x-www-form-urlencoded'
+    body_file: '../bodies/latin1-one.txt'
+  # 4.31 only: a form with two Latin-1 bytes (Montréal, Résumé). CRS 4.28 and later validate
+  # UTF-8 by default: rule 920250 scores 3 per field, so two fields reach 5.
+  - name: 'custom:v4-latin1-two-fields'
+    method: POST
+    path: '/waf-fp/profile'
+    expected_status: 200
+    headers:
+      X-Waf-Fp-Case: 'v4-latin1-two-fields'
+      Content-Type: 'application/x-www-form-urlencoded'
+    body_file: '../bodies/latin1-two.txt'

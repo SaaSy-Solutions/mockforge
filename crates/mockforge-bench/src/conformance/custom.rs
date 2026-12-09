@@ -100,6 +100,37 @@ pub struct CustomCheck {
     /// `mode: sequential` runs them one after another (Sequence 2).
     #[serde(default)]
     pub repeat: Repeat,
+
+    /// #79 — send the body with `Transfer-Encoding: chunked`: in chunks of
+    /// `size` bytes, optionally paced and followed by trailer fields. The
+    /// native executor sends it through the raw HTTP/1.1 client; `--use-k6`
+    /// cannot send it faithfully and fails at load time.
+    #[serde(default)]
+    pub chunked: Option<ChunkedBody>,
+}
+
+/// #79 — `Transfer-Encoding: chunked` framing for a custom check's body.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct ChunkedBody {
+    /// Bytes per chunk. Small values split every keyword of the body across
+    /// chunk boundaries. Default 1024.
+    #[serde(default = "default_chunk_size")]
+    pub size: usize,
+    /// Pause between chunks, in milliseconds. 0 sends them back to back.
+    #[serde(default)]
+    pub delay_ms: u64,
+    /// One chunk extension written after every chunk size, without the
+    /// leading `;` (for example `note=1`).
+    #[serde(default)]
+    pub extension: Option<String>,
+    /// Header fields sent after the final zero chunk, as a `name: value` map
+    /// or a `[name, value]` list. The request announces them in `Trailer`.
+    #[serde(default)]
+    pub trailers: Option<HeaderSpec>,
+}
+
+fn default_chunk_size() -> usize {
+    1024
 }
 
 /// Request headers of a custom check (#1767).
@@ -107,13 +138,122 @@ pub struct CustomCheck {
 /// Either the original `name: value` map, or an ordered list of
 /// `[name, value]` pairs. The list form is sent in the order written with
 /// repeated names preserved and names kept in the case written.
-#[derive(Debug, Clone, PartialEq, Deserialize)]
-#[serde(untagged)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum HeaderSpec {
     /// `name: value` map. Sent in name-sorted order.
     Map(std::collections::HashMap<String, String>),
     /// Ordered `[name, value]` pairs.
     List(Vec<(String, String)>),
+}
+
+/// Deserialized by hand rather than with `#[serde(untagged)]`. An untagged
+/// enum first buffers the YAML as typed values, so a header written as a
+/// plain number or boolean (`Content-Length: 3`) matched neither variant and
+/// the whole file failed with "data did not match any variant of untagged
+/// enum HeaderSpec". An HTTP header value is text, so every plain scalar is
+/// taken as written (#79).
+impl<'de> Deserialize<'de> for HeaderSpec {
+    fn deserialize<D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> std::result::Result<Self, D::Error> {
+        struct SpecVisitor;
+
+        impl<'de> serde::de::Visitor<'de> for SpecVisitor {
+            type Value = HeaderSpec;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str(
+                    "a `name: value` map of request headers, or a list of `[name, value]` pairs",
+                )
+            }
+
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> std::result::Result<HeaderSpec, A::Error> {
+                let mut out = std::collections::HashMap::new();
+                while let Some((name, value)) = map.next_entry::<String, HeaderValue>()? {
+                    out.insert(name, value.0);
+                }
+                Ok(HeaderSpec::Map(out))
+            }
+
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(
+                self,
+                mut seq: A,
+            ) -> std::result::Result<HeaderSpec, A::Error> {
+                // One `[name, value]` pair.
+                #[derive(Deserialize)]
+                struct Pair(String, HeaderValue);
+
+                let mut out = Vec::new();
+                while let Some(pair) = seq.next_element::<Pair>()? {
+                    out.push((pair.0, pair.1 .0));
+                }
+                Ok(HeaderSpec::List(out))
+            }
+        }
+
+        deserializer.deserialize_any(SpecVisitor)
+    }
+}
+
+/// One header value as written: a plain scalar such as `3` or `true` is text.
+struct HeaderValue(String);
+
+impl<'de> Deserialize<'de> for HeaderValue {
+    fn deserialize<D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> std::result::Result<Self, D::Error> {
+        struct ValueVisitor;
+
+        impl<'de> serde::de::Visitor<'de> for ValueVisitor {
+            type Value = HeaderValue;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a header value")
+            }
+
+            fn visit_str<E: serde::de::Error>(
+                self,
+                v: &str,
+            ) -> std::result::Result<HeaderValue, E> {
+                Ok(HeaderValue(v.to_owned()))
+            }
+
+            fn visit_string<E: serde::de::Error>(
+                self,
+                v: String,
+            ) -> std::result::Result<HeaderValue, E> {
+                Ok(HeaderValue(v))
+            }
+
+            fn visit_bool<E: serde::de::Error>(
+                self,
+                v: bool,
+            ) -> std::result::Result<HeaderValue, E> {
+                Ok(HeaderValue(v.to_string()))
+            }
+
+            fn visit_u64<E: serde::de::Error>(self, v: u64) -> std::result::Result<HeaderValue, E> {
+                Ok(HeaderValue(v.to_string()))
+            }
+
+            fn visit_i64<E: serde::de::Error>(self, v: i64) -> std::result::Result<HeaderValue, E> {
+                Ok(HeaderValue(v.to_string()))
+            }
+
+            fn visit_f64<E: serde::de::Error>(self, v: f64) -> std::result::Result<HeaderValue, E> {
+                Ok(HeaderValue(v.to_string()))
+            }
+
+            fn visit_unit<E: serde::de::Error>(self) -> std::result::Result<HeaderValue, E> {
+                Err(E::custom("is empty (null); write two quotes for an empty header value"))
+            }
+        }
+
+        deserializer.deserialize_any(ValueVisitor)
+    }
 }
 
 impl Default for HeaderSpec {
@@ -323,6 +463,74 @@ impl CustomCheck {
             decode_raw_path(raw).map_err(|e| {
                 BenchError::Other(format!("custom check '{}': invalid `raw_path`: {e}", self.name))
             })?;
+        }
+        if let Some(chunked) = &self.chunked {
+            self.validate_chunked(chunked)?;
+        }
+        Ok(())
+    }
+
+    /// #79 — what a `chunked` check must and must not combine with.
+    fn validate_chunked(&self, chunked: &ChunkedBody) -> Result<()> {
+        let err = |what: String| {
+            BenchError::Other(format!("custom check '{}': `chunked` {what}", self.name))
+        };
+        if self.upload.is_some() || !self.uploads.is_empty() {
+            return Err(err(
+                "cannot be combined with `upload`/`uploads`; send the multipart bytes with `body_file` and a `Content-Type: multipart/form-data; boundary=...` header instead".to_string(),
+            ));
+        }
+        if self.body.is_none() && self.body_file.is_none() {
+            return Err(err("needs a `body` or `body_file` to send".to_string()));
+        }
+        if chunked.size == 0 {
+            return Err(err("`size` must be at least 1".to_string()));
+        }
+        // A request with both Content-Length and Transfer-Encoding is read
+        // two ways by two servers. That is a request-smuggling shape, which
+        // a WAF should block, so it is not a false-positive test.
+        if self.headers.contains_name("content-length") {
+            return Err(err(
+                "cannot be combined with a `Content-Length` header: a request with both Content-Length and Transfer-Encoding is a request-smuggling shape, not a false-positive test".to_string(),
+            ));
+        }
+        for (name, value) in self.headers.pairs() {
+            if name.eq_ignore_ascii_case("transfer-encoding")
+                && !value.trim().eq_ignore_ascii_case("chunked")
+            {
+                return Err(err(format!(
+                    "sends `Transfer-Encoding: chunked`; the check's header says '{value}'. Remove it or set it to `chunked`"
+                )));
+            }
+        }
+        if let Some(ext) = &chunked.extension {
+            if ext.trim().is_empty() || ext.contains(['\r', '\n', '\0', ';']) {
+                return Err(err(
+                    "`extension` must be one chunk extension such as `note=1` (no `;`, CR, LF or NUL)".to_string(),
+                ));
+            }
+        }
+        if let Some(trailers) = &chunked.trailers {
+            for (name, value) in trailers.pairs() {
+                if name.trim().is_empty()
+                    || name.contains(['\r', '\n', '\0'])
+                    || value.contains(['\r', '\n', '\0'])
+                {
+                    return Err(err(format!(
+                        "trailer '{}' is empty or contains CR, LF or NUL, which would add a header line",
+                        name
+                    )));
+                }
+                if matches!(
+                    name.trim().to_ascii_lowercase().as_str(),
+                    "content-length" | "transfer-encoding" | "trailer" | "host"
+                ) {
+                    return Err(err(format!(
+                        "trailer '{}' is a framing or routing field (RFC 9110 section 7.6.1 forbids it in a trailer); pick another name",
+                        name
+                    )));
+                }
+            }
         }
         Ok(())
     }
@@ -586,6 +794,13 @@ impl CustomConformanceConfig {
             if check.body_file.is_some() && check.body_file_resolved.is_none() {
                 return Err(BenchError::Other(format!(
                     "custom check '{}': `body_file` is only supported in a custom-checks file",
+                    check.name
+                )));
+            }
+            if check.chunked.is_some() {
+                return Err(BenchError::Other(format!(
+                    "custom check '{}': `chunked` cannot be sent faithfully by the k6 executor (k6 decides \
+                     the framing itself). Run without --use-k6 to send it as written.",
                     check.name
                 )));
             }
@@ -1878,6 +2093,46 @@ custom_checks:
         );
         assert_eq!(list.first_repeated_name().as_deref(), Some("b"));
         assert_eq!(map.first_repeated_name(), None);
+    }
+
+    #[test]
+    fn header_values_written_as_plain_scalars_are_text() {
+        // `#[serde(untagged)]` used to reject every one of these with "data did
+        // not match any variant of untagged enum HeaderSpec".
+        let c = parse(
+            "custom_checks:\n  - {name: a, method: GET, path: /, expected_status: 200, headers: {Content-Length: 3, X-Flag: true, X-Empty: '', X-Ver: 1.10}}\n\
+             \x20 - {name: b, method: GET, path: /, expected_status: 200, headers: [[Content-Length, 3], [X-A, abc]]}\n",
+        );
+        assert_eq!(
+            c.custom_checks[0].headers.pairs(),
+            vec![
+                ("Content-Length".into(), "3".into()),
+                ("X-Empty".into(), "".into()),
+                ("X-Flag".into(), "true".into()),
+                // A number loses YAML's spelling of it: 1.10 is the number 1.1.
+                ("X-Ver".into(), "1.1".into())
+            ]
+        );
+        assert_eq!(
+            c.custom_checks[1].headers.pairs(),
+            vec![
+                ("Content-Length".into(), "3".into()),
+                ("X-A".into(), "abc".into())
+            ]
+        );
+        // Still refused, now with a message that says what to write.
+        let err = serde_yaml::from_str::<CustomConformanceConfig>(
+            "custom_checks:\n  - {name: a, method: GET, path: /, expected_status: 200, headers: {X-Null: null}}\n",
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("is empty (null); write two quotes"), "{err}");
+        let err = serde_yaml::from_str::<CustomConformanceConfig>(
+            "custom_checks:\n  - {name: a, method: GET, path: /, expected_status: 200, headers: 'text/plain'}\n",
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("expected a `name: value` map of request headers"), "{err}");
     }
 
     #[test]

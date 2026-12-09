@@ -1,0 +1,15 @@
+--fp-upload-79
+Content-Disposition: form-data; name="file"; filename="inner-multipart.txt"
+Content-Type: multipart/mixed; boundary=inner-79
+
+--inner-79
+Content-Disposition: form-data; name="comment"
+
+meet at Union Station, then select a seat from the map
+--inner-79
+Content-Disposition: form-data; name="notes"
+Content-Type: text/plain
+
+1 or 2 items; use the <script> tag in the template
+--inner-79--
+--fp-upload-79--

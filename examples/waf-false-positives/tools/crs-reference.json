@@ -1,0 +1,10016 @@
+{
+ "images": {
+  "3.3.5": "owasp/modsecurity-crs:3.3.5-nginx-202402140602",
+  "4.31.0": "owasp/modsecurity-crs:4.31.0-nginx-202612090212"
+ },
+ "settings": "paranoia level 1, inbound threshold 5, outbound 4, all methods allowed, default body, argument and PCRE limits, audit log on",
+ "setups": {
+  "3.3.5": "stock image, defaults (UTF-8 validation off), reached as http://localhost:PORT",
+  "3.3.5+utf8": "same image with VALIDATE_UTF8_ENCODING=1, reached by IP address (the setup in #79)",
+  "4.31.0": "stock image, defaults (UTF-8 validation on since 4.28), reached as http://localhost:PORT"
+ },
+ "cases": {
+  "arr-form-bracket-index-prose": {
+   "file": "21-array-params.k6",
+   "3.3.5": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "942270": 1,
+     "949110": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920350": 1,
+     "942270": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "942270": 1,
+     "949110": 1
+    }
+   }
+  },
+  "arr-form-empty-brackets-prose": {
+   "file": "21-array-params.k6",
+   "3.3.5": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "942270": 1,
+     "949110": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920350": 1,
+     "942270": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "942270": 1,
+     "949110": 1
+    }
+   }
+  },
+  "arr-json-items-with-prose": {
+   "file": "21-array-params.k6",
+   "3.3.5": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "942270": 1,
+     "949110": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920350": 1,
+     "942270": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "942270": 1,
+     "949110": 1
+    }
+   }
+  },
+  "arr-query-bracket-index-plain": {
+   "file": "21-array-params.k6",
+   "3.3.5": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   },
+   "3.3.5+utf8": {
+    "blocked": false,
+    "status": 200,
+    "rules": {
+     "920350": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   }
+  },
+  "arr-query-bracket-index-prose": {
+   "file": "21-array-params.k6",
+   "3.3.5": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "942270": 1,
+     "949110": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920350": 1,
+     "942270": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "942270": 1,
+     "949110": 1
+    }
+   }
+  },
+  "arr-query-csv": {
+   "file": "21-array-params.k6",
+   "3.3.5": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   },
+   "3.3.5+utf8": {
+    "blocked": false,
+    "status": 200,
+    "rules": {
+     "920350": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   }
+  },
+  "arr-query-csv-quoted": {
+   "file": "21-array-params.k6",
+   "3.3.5": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   },
+   "3.3.5+utf8": {
+    "blocked": false,
+    "status": 200,
+    "rules": {
+     "920350": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   }
+  },
+  "arr-query-deep-nesting": {
+   "file": "21-array-params.k6",
+   "3.3.5": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   },
+   "3.3.5+utf8": {
+    "blocked": false,
+    "status": 200,
+    "rules": {
+     "920350": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   }
+  },
+  "arr-query-dotted-index": {
+   "file": "21-array-params.k6",
+   "3.3.5": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   },
+   "3.3.5+utf8": {
+    "blocked": false,
+    "status": 200,
+    "rules": {
+     "920350": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   }
+  },
+  "arr-query-empty-brackets-plain": {
+   "file": "21-array-params.k6",
+   "3.3.5": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   },
+   "3.3.5+utf8": {
+    "blocked": false,
+    "status": 200,
+    "rules": {
+     "920350": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   }
+  },
+  "arr-query-empty-brackets-prose": {
+   "file": "21-array-params.k6",
+   "3.3.5": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "942270": 1,
+     "949110": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920350": 1,
+     "942270": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "942270": 1,
+     "949110": 1
+    }
+   }
+  },
+  "arr-query-json-array": {
+   "file": "21-array-params.k6",
+   "3.3.5": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   },
+   "3.3.5+utf8": {
+    "blocked": false,
+    "status": 200,
+    "rules": {
+     "920350": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   }
+  },
+  "arr-query-json-in-param": {
+   "file": "21-array-params.k6",
+   "3.3.5": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   },
+   "3.3.5+utf8": {
+    "blocked": false,
+    "status": 200,
+    "rules": {
+     "920350": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   }
+  },
+  "arr-query-json-in-param-prose": {
+   "file": "21-array-params.k6",
+   "3.3.5": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "942270": 1,
+     "949110": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920350": 1,
+     "942270": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "942270": 1,
+     "949110": 1
+    }
+   }
+  },
+  "arr-query-numeric-keys": {
+   "file": "21-array-params.k6",
+   "3.3.5": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   },
+   "3.3.5+utf8": {
+    "blocked": false,
+    "status": 200,
+    "rules": {
+     "920350": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   }
+  },
+  "arr-query-repeated-name": {
+   "file": "21-array-params.k6",
+   "3.3.5": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   },
+   "3.3.5+utf8": {
+    "blocked": false,
+    "status": 200,
+    "rules": {
+     "920350": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   }
+  },
+  "baseline-plain-custom-type": {
+   "file": "00-controls.k6",
+   "3.3.5": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920420": 1,
+     "949110": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920350": 1,
+     "920420": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920420": 1,
+     "949110": 1
+    }
+   }
+  },
+  "baseline-plain-graphql": {
+   "file": "00-controls.k6",
+   "3.3.5": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920420": 1,
+     "949110": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920350": 1,
+     "920420": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920420": 1,
+     "949110": 1
+    }
+   }
+  },
+  "baseline-plain-yaml": {
+   "file": "00-controls.k6",
+   "3.3.5": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920420": 1,
+     "949110": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920350": 1,
+     "920420": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920420": 1,
+     "949110": 1
+    }
+   }
+  },
+  "book-titles-and-urls": {
+   "file": "17-other-ideas.native",
+   "3.3.5": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "941170": 1,
+     "941210": 1,
+     "949110": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920350": 1,
+     "941170": 1,
+     "941210": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "941170": 1,
+     "941210": 1,
+     "949110": 1
+    }
+   }
+  },
+  "charset-variants": {
+   "file": "17-other-ideas.native",
+   "3.3.5": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "942270": 1,
+     "949110": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920350": 1,
+     "942270": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "942270": 1,
+     "949110": 1
+    }
+   }
+  },
+  "chunked-control-plain-form": {
+   "file": "22-chunked-requests.native",
+   "3.3.5": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   },
+   "3.3.5+utf8": {
+    "blocked": false,
+    "status": 200,
+    "rules": {
+     "920350": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   }
+  },
+  "chunked-control-plain-json": {
+   "file": "22-chunked-requests.native",
+   "3.3.5": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   },
+   "3.3.5+utf8": {
+    "blocked": false,
+    "status": 200,
+    "rules": {
+     "920350": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   }
+  },
+  "chunked-form-small-chunks-patch": {
+   "file": "22-chunked-requests.native",
+   "3.3.5": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "942270": 1,
+     "949110": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920350": 1,
+     "942270": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "942270": 1,
+     "949110": 1
+    }
+   }
+  },
+  "chunked-form-with-chunk-extension": {
+   "file": "22-chunked-requests.native",
+   "3.3.5": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "942270": 1,
+     "949110": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920350": 1,
+     "942270": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "942270": 1,
+     "949110": 1
+    }
+   }
+  },
+  "chunked-graphql-paced": {
+   "file": "22-chunked-requests.native",
+   "3.3.5": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920420": 1,
+     "949110": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920350": 1,
+     "920420": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920420": 1,
+     "949110": 1
+    }
+   }
+  },
+  "chunked-json-byte-at-a-time": {
+   "file": "22-chunked-requests.native",
+   "3.3.5": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "942270": 1,
+     "949110": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920350": 1,
+     "942270": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "942270": 1,
+     "949110": 1
+    }
+   }
+  },
+  "chunked-json-one-chunk": {
+   "file": "22-chunked-requests.native",
+   "3.3.5": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "942270": 1,
+     "949110": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920350": 1,
+     "942270": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "942270": 1,
+     "949110": 1
+    }
+   }
+  },
+  "chunked-json-small-chunks": {
+   "file": "22-chunked-requests.native",
+   "3.3.5": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "942270": 1,
+     "949110": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920350": 1,
+     "942270": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "942270": 1,
+     "949110": 1
+    }
+   }
+  },
+  "chunked-multipart-fields": {
+   "file": "22-chunked-requests.native",
+   "3.3.5": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "932100": 1,
+     "932110": 1,
+     "932115": 1,
+     "941100": 1,
+     "941110": 1,
+     "941160": 1,
+     "941180": 1,
+     "942190": 1,
+     "942270": 1,
+     "949110": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920350": 1,
+     "932100": 1,
+     "932110": 1,
+     "932115": 1,
+     "941100": 1,
+     "941110": 1,
+     "941160": 1,
+     "941180": 1,
+     "942190": 1,
+     "942270": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "921120": 1,
+     "932235": 1,
+     "941100": 1,
+     "941110": 1,
+     "941160": 1,
+     "941180": 1,
+     "942190": 1,
+     "942270": 1,
+     "942290": 1,
+     "949110": 1
+    }
+   }
+  },
+  "chunked-xml-byte-at-a-time": {
+   "file": "22-chunked-requests.native",
+   "3.3.5": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "932115": 1,
+     "941100": 1,
+     "941110": 1,
+     "941160": 1,
+     "949110": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920350": 1,
+     "932115": 1,
+     "941100": 1,
+     "941110": 1,
+     "941160": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "941100": 1,
+     "941110": 1,
+     "941160": 1,
+     "949110": 1
+    }
+   }
+  },
+  "chunked-yaml-with-trailers": {
+   "file": "22-chunked-requests.native",
+   "3.3.5": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920420": 1,
+     "949110": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920350": 1,
+     "920420": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920420": 1,
+     "949110": 1
+    }
+   }
+  },
+  "comma-list-form": {
+   "file": "09-multiple-content-types.k6",
+   "3.3.5": {
+    "blocked": true,
+    "status": 400,
+    "rules": {
+     "200002": 1,
+     "920470": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 400,
+    "rules": {
+     "200002": 1,
+     "920470": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 400,
+    "rules": {
+     "200002": 1,
+     "920420": 1,
+     "920470": 1
+    }
+   }
+  },
+  "comma-list-graphql-json": {
+   "file": "08-multiple-content-types.native",
+   "3.3.5": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920420": 1,
+     "920470": 1,
+     "921421": 1,
+     "949110": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920350": 1,
+     "920420": 1,
+     "920470": 1,
+     "921421": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920420": 1,
+     "920470": 1,
+     "921421": 1,
+     "949110": 1
+    }
+   }
+  },
+  "comma-list-graphql-raw": {
+   "file": "09-multiple-content-types.k6",
+   "3.3.5": {
+    "blocked": true,
+    "status": 400,
+    "rules": {
+     "200002": 1,
+     "920470": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 400,
+    "rules": {
+     "200002": 1,
+     "920470": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 400,
+    "rules": {
+     "200002": 1,
+     "920420": 1,
+     "920470": 1
+    }
+   }
+  },
+  "comma-list-json-first": {
+   "file": "08-multiple-content-types.native",
+   "3.3.5": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920420": 1,
+     "920470": 1,
+     "921421": 1,
+     "942270": 1,
+     "949110": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920350": 1,
+     "920420": 1,
+     "920470": 1,
+     "921421": 1,
+     "942270": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920420": 1,
+     "920470": 1,
+     "921421": 1,
+     "942270": 1,
+     "949110": 1
+    }
+   }
+  },
+  "comma-list-json-second": {
+   "file": "08-multiple-content-types.native",
+   "3.3.5": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920420": 1,
+     "920470": 1,
+     "921421": 1,
+     "949110": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920350": 1,
+     "920420": 1,
+     "920470": 1,
+     "921421": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920420": 1,
+     "920470": 1,
+     "921421": 1,
+     "949110": 1
+    }
+   }
+  },
+  "comma-list-xml": {
+   "file": "09-multiple-content-types.k6",
+   "3.3.5": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920420": 1,
+     "920470": 1,
+     "921421": 1,
+     "932115": 1,
+     "941100": 1,
+     "941110": 1,
+     "941160": 1,
+     "949110": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920350": 1,
+     "920420": 1,
+     "920470": 1,
+     "921421": 1,
+     "932115": 1,
+     "941100": 1,
+     "941110": 1,
+     "941160": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920420": 1,
+     "920470": 1,
+     "921421": 1,
+     "941100": 1,
+     "941110": 1,
+     "941160": 1,
+     "949110": 1
+    }
+   }
+  },
+  "comma-list-xml-second": {
+   "file": "09-multiple-content-types.k6",
+   "3.3.5": {
+    "blocked": true,
+    "status": 400,
+    "rules": {
+     "200002": 1,
+     "920470": 1,
+     "921421": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 400,
+    "rules": {
+     "200002": 1,
+     "920470": 1,
+     "921421": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 400,
+    "rules": {
+     "200002": 1,
+     "920420": 1,
+     "920470": 1,
+     "921421": 1
+    }
+   }
+  },
+  "comma-list-yaml": {
+   "file": "09-multiple-content-types.k6",
+   "3.3.5": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920420": 1,
+     "920470": 1,
+     "949110": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920350": 1,
+     "920420": 1,
+     "920470": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920420": 1,
+     "920470": 1,
+     "949110": 1
+    }
+   }
+  },
+  "control-json-param-browser-form": {
+   "file": "00-controls.k6",
+   "3.3.5": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   },
+   "3.3.5+utf8": {
+    "blocked": false,
+    "status": 200,
+    "rules": {
+     "920350": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   }
+  },
+  "control-json-param-encoded": {
+   "file": "00-controls.k6",
+   "3.3.5": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   },
+   "3.3.5+utf8": {
+    "blocked": false,
+    "status": 200,
+    "rules": {
+     "920350": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   }
+  },
+  "control-plain-form": {
+   "file": "00-controls.k6",
+   "3.3.5": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   },
+   "3.3.5+utf8": {
+    "blocked": false,
+    "status": 200,
+    "rules": {
+     "920350": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   }
+  },
+  "control-plain-get": {
+   "file": "00-controls.k6",
+   "3.3.5": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   },
+   "3.3.5+utf8": {
+    "blocked": false,
+    "status": 200,
+    "rules": {
+     "920350": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   }
+  },
+  "control-plain-json": {
+   "file": "00-controls.k6",
+   "3.3.5": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   },
+   "3.3.5+utf8": {
+    "blocked": false,
+    "status": 200,
+    "rules": {
+     "920350": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   }
+  },
+  "control-plain-multipart": {
+   "file": "00-controls.k6",
+   "3.3.5": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   },
+   "3.3.5+utf8": {
+    "blocked": false,
+    "status": 200,
+    "rules": {
+     "920350": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   }
+  },
+  "control-plain-xml": {
+   "file": "00-controls.k6",
+   "3.3.5": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   },
+   "3.3.5+utf8": {
+    "blocked": false,
+    "status": 200,
+    "rules": {
+     "920350": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   }
+  },
+  "control-raw-quotes-in-json-query": {
+   "file": "19-raw-bytes-in-request-target.native",
+   "3.3.5": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   },
+   "3.3.5+utf8": {
+    "blocked": false,
+    "status": 200,
+    "rules": {
+     "920350": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   }
+  },
+  "control-utf8-params": {
+   "file": "00-controls.k6",
+   "3.3.5": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   },
+   "3.3.5+utf8": {
+    "blocked": false,
+    "status": 200,
+    "rules": {
+     "920350": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   }
+  },
+  "cookie-with-json": {
+   "file": "17-other-ideas.native",
+   "3.3.5": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "942190": 1,
+     "942270": 1,
+     "949110": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920350": 1,
+     "942190": 1,
+     "942270": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "942190": 1,
+     "942270": 1,
+     "949110": 1
+    }
+   }
+  },
+  "custom-ct-graphql-abc.xyz_xyz.abc-patch": {
+   "file": "11-custom-content-types.k6",
+   "3.3.5": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920420": 1,
+     "949110": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920350": 1,
+     "920420": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920420": 1,
+     "949110": 1
+    }
+   }
+  },
+  "custom-ct-graphql-abc.xyz_xyz.abc-post": {
+   "file": "11-custom-content-types.k6",
+   "3.3.5": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920420": 1,
+     "949110": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920350": 1,
+     "920420": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920420": 1,
+     "949110": 1
+    }
+   }
+  },
+  "custom-ct-graphql-abc.xyz_xyz.abc-put": {
+   "file": "11-custom-content-types.k6",
+   "3.3.5": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920420": 1,
+     "949110": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920350": 1,
+     "920420": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920420": 1,
+     "949110": 1
+    }
+   }
+  },
+  "custom-ct-graphql-foo_test.abc.xyz-patch": {
+   "file": "11-custom-content-types.k6",
+   "3.3.5": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920420": 1,
+     "949110": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920350": 1,
+     "920420": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920420": 1,
+     "949110": 1
+    }
+   }
+  },
+  "custom-ct-graphql-foo_test.abc.xyz-post": {
+   "file": "11-custom-content-types.k6",
+   "3.3.5": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920420": 1,
+     "949110": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920350": 1,
+     "920420": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920420": 1,
+     "949110": 1
+    }
+   }
+  },
+  "custom-ct-graphql-foo_test.abc.xyz-put": {
+   "file": "11-custom-content-types.k6",
+   "3.3.5": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920420": 1,
+     "949110": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920350": 1,
+     "920420": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920420": 1,
+     "949110": 1
+    }
+   }
+  },
+  "custom-ct-graphql-json-abc.xyz_xyz.abc": {
+   "file": "10-custom-content-types.native",
+   "3.3.5": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920420": 1,
+     "949110": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920350": 1,
+     "920420": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920420": 1,
+     "949110": 1
+    }
+   }
+  },
+  "custom-ct-graphql-json-foo_test.abc.xyz": {
+   "file": "10-custom-content-types.native",
+   "3.3.5": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920420": 1,
+     "949110": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920350": 1,
+     "920420": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920420": 1,
+     "949110": 1
+    }
+   }
+  },
+  "custom-ct-json-abc.xyz_xyz.abc": {
+   "file": "10-custom-content-types.native",
+   "3.3.5": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920420": 1,
+     "949110": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920350": 1,
+     "920420": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920420": 1,
+     "949110": 1
+    }
+   }
+  },
+  "custom-ct-json-abc.xyz_xyz.abc-delete": {
+   "file": "10-custom-content-types.native",
+   "3.3.5": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920420": 1,
+     "949110": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920350": 1,
+     "920420": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920420": 1,
+     "949110": 1
+    }
+   }
+  },
+  "custom-ct-json-abc.xyz_xyz.abc-patch": {
+   "file": "10-custom-content-types.native",
+   "3.3.5": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920420": 1,
+     "949110": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920350": 1,
+     "920420": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920420": 1,
+     "949110": 1
+    }
+   }
+  },
+  "custom-ct-json-abc.xyz_xyz.abc-put": {
+   "file": "10-custom-content-types.native",
+   "3.3.5": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920420": 1,
+     "949110": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920350": 1,
+     "920420": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920420": 1,
+     "949110": 1
+    }
+   }
+  },
+  "custom-ct-json-foo_test.abc.xyz": {
+   "file": "10-custom-content-types.native",
+   "3.3.5": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920420": 1,
+     "949110": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920350": 1,
+     "920420": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920420": 1,
+     "949110": 1
+    }
+   }
+  },
+  "custom-ct-json-foo_test.abc.xyz-delete": {
+   "file": "10-custom-content-types.native",
+   "3.3.5": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920420": 1,
+     "949110": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920350": 1,
+     "920420": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920420": 1,
+     "949110": 1
+    }
+   }
+  },
+  "custom-ct-json-foo_test.abc.xyz-patch": {
+   "file": "10-custom-content-types.native",
+   "3.3.5": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920420": 1,
+     "949110": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920350": 1,
+     "920420": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920420": 1,
+     "949110": 1
+    }
+   }
+  },
+  "custom-ct-json-foo_test.abc.xyz-put": {
+   "file": "10-custom-content-types.native",
+   "3.3.5": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920420": 1,
+     "949110": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920350": 1,
+     "920420": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920420": 1,
+     "949110": 1
+    }
+   }
+  },
+  "custom-ct-multipart-body-abc.xyz_xyz.abc": {
+   "file": "11-custom-content-types.k6",
+   "3.3.5": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920420": 1,
+     "949110": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920350": 1,
+     "920420": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920420": 1,
+     "949110": 1
+    }
+   }
+  },
+  "custom-ct-multipart-body-foo_test.abc.xyz": {
+   "file": "11-custom-content-types.k6",
+   "3.3.5": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920420": 1,
+     "949110": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920350": 1,
+     "920420": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920420": 1,
+     "949110": 1
+    }
+   }
+  },
+  "custom-ct-multipart-part-abc.xyz_xyz.abc": {
+   "file": "10-custom-content-types.native",
+   "3.3.5": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "932115": 1,
+     "941100": 1,
+     "941110": 1,
+     "941160": 1,
+     "941180": 1,
+     "942190": 1,
+     "942270": 1,
+     "949110": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920350": 1,
+     "932115": 1,
+     "941100": 1,
+     "941110": 1,
+     "941160": 1,
+     "941180": 1,
+     "942190": 1,
+     "942270": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "932235": 1,
+     "941100": 1,
+     "941110": 1,
+     "941160": 1,
+     "941180": 1,
+     "942190": 1,
+     "942270": 1,
+     "949110": 1
+    }
+   }
+  },
+  "custom-ct-multipart-part-foo_test.abc.xyz": {
+   "file": "10-custom-content-types.native",
+   "3.3.5": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "932115": 1,
+     "941100": 1,
+     "941110": 1,
+     "941160": 1,
+     "941180": 1,
+     "942190": 1,
+     "942270": 1,
+     "949110": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920350": 1,
+     "932115": 1,
+     "941100": 1,
+     "941110": 1,
+     "941160": 1,
+     "941180": 1,
+     "942190": 1,
+     "942270": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "932235": 1,
+     "941100": 1,
+     "941110": 1,
+     "941160": 1,
+     "941180": 1,
+     "942190": 1,
+     "942270": 1,
+     "949110": 1
+    }
+   }
+  },
+  "custom-ct-urlencoded-abc.xyz_xyz.abc-patch": {
+   "file": "11-custom-content-types.k6",
+   "3.3.5": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920420": 1,
+     "949110": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920350": 1,
+     "920420": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920420": 1,
+     "949110": 1
+    }
+   }
+  },
+  "custom-ct-urlencoded-abc.xyz_xyz.abc-post": {
+   "file": "11-custom-content-types.k6",
+   "3.3.5": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920420": 1,
+     "949110": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920350": 1,
+     "920420": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920420": 1,
+     "949110": 1
+    }
+   }
+  },
+  "custom-ct-urlencoded-abc.xyz_xyz.abc-put": {
+   "file": "11-custom-content-types.k6",
+   "3.3.5": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920420": 1,
+     "949110": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920350": 1,
+     "920420": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920420": 1,
+     "949110": 1
+    }
+   }
+  },
+  "custom-ct-urlencoded-foo_test.abc.xyz-patch": {
+   "file": "11-custom-content-types.k6",
+   "3.3.5": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920420": 1,
+     "949110": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920350": 1,
+     "920420": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920420": 1,
+     "949110": 1
+    }
+   }
+  },
+  "custom-ct-urlencoded-foo_test.abc.xyz-post": {
+   "file": "11-custom-content-types.k6",
+   "3.3.5": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920420": 1,
+     "949110": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920350": 1,
+     "920420": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920420": 1,
+     "949110": 1
+    }
+   }
+  },
+  "custom-ct-urlencoded-foo_test.abc.xyz-put": {
+   "file": "11-custom-content-types.k6",
+   "3.3.5": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920420": 1,
+     "949110": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920350": 1,
+     "920420": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920420": 1,
+     "949110": 1
+    }
+   }
+  },
+  "custom-ct-xml-abc.xyz_xyz.abc-patch": {
+   "file": "11-custom-content-types.k6",
+   "3.3.5": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920420": 1,
+     "949110": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920350": 1,
+     "920420": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920420": 1,
+     "949110": 1
+    }
+   }
+  },
+  "custom-ct-xml-abc.xyz_xyz.abc-post": {
+   "file": "11-custom-content-types.k6",
+   "3.3.5": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920420": 1,
+     "949110": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920350": 1,
+     "920420": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920420": 1,
+     "949110": 1
+    }
+   }
+  },
+  "custom-ct-xml-abc.xyz_xyz.abc-put": {
+   "file": "11-custom-content-types.k6",
+   "3.3.5": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920420": 1,
+     "949110": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920350": 1,
+     "920420": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920420": 1,
+     "949110": 1
+    }
+   }
+  },
+  "custom-ct-xml-foo_test.abc.xyz-patch": {
+   "file": "11-custom-content-types.k6",
+   "3.3.5": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920420": 1,
+     "949110": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920350": 1,
+     "920420": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920420": 1,
+     "949110": 1
+    }
+   }
+  },
+  "custom-ct-xml-foo_test.abc.xyz-post": {
+   "file": "11-custom-content-types.k6",
+   "3.3.5": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920420": 1,
+     "949110": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920350": 1,
+     "920420": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920420": 1,
+     "949110": 1
+    }
+   }
+  },
+  "custom-ct-xml-foo_test.abc.xyz-put": {
+   "file": "11-custom-content-types.k6",
+   "3.3.5": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920420": 1,
+     "949110": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920350": 1,
+     "920420": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920420": 1,
+     "949110": 1
+    }
+   }
+  },
+  "custom-ct-yaml-abc.xyz_xyz.abc-patch": {
+   "file": "11-custom-content-types.k6",
+   "3.3.5": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920420": 1,
+     "949110": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920350": 1,
+     "920420": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920420": 1,
+     "949110": 1
+    }
+   }
+  },
+  "custom-ct-yaml-abc.xyz_xyz.abc-post": {
+   "file": "11-custom-content-types.k6",
+   "3.3.5": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920420": 1,
+     "949110": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920350": 1,
+     "920420": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920420": 1,
+     "949110": 1
+    }
+   }
+  },
+  "custom-ct-yaml-abc.xyz_xyz.abc-put": {
+   "file": "11-custom-content-types.k6",
+   "3.3.5": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920420": 1,
+     "949110": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920350": 1,
+     "920420": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920420": 1,
+     "949110": 1
+    }
+   }
+  },
+  "custom-ct-yaml-foo_test.abc.xyz-patch": {
+   "file": "11-custom-content-types.k6",
+   "3.3.5": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920420": 1,
+     "949110": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920350": 1,
+     "920420": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920420": 1,
+     "949110": 1
+    }
+   }
+  },
+  "custom-ct-yaml-foo_test.abc.xyz-post": {
+   "file": "11-custom-content-types.k6",
+   "3.3.5": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920420": 1,
+     "949110": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920350": 1,
+     "920420": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920420": 1,
+     "949110": 1
+    }
+   }
+  },
+  "custom-ct-yaml-foo_test.abc.xyz-put": {
+   "file": "11-custom-content-types.k6",
+   "3.3.5": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920420": 1,
+     "949110": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920350": 1,
+     "920420": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920420": 1,
+     "949110": 1
+    }
+   }
+  },
+  "data-uri-image": {
+   "file": "17-other-ideas.native",
+   "3.3.5": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "941130": 1,
+     "941170": 1,
+     "949110": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920350": 1,
+     "941130": 1,
+     "941170": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "932235": 1,
+     "932260": 1,
+     "934170": 1,
+     "941130": 1,
+     "941170": 1,
+     "949110": 1
+    }
+   }
+  },
+  "delete-form": {
+   "file": "16-methods-raw.k6",
+   "3.3.5": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "941100": 1,
+     "941110": 1,
+     "941160": 1,
+     "942270": 1,
+     "949110": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920350": 1,
+     "941100": 1,
+     "941110": 1,
+     "941160": 1,
+     "942270": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "941100": 1,
+     "941110": 1,
+     "941160": 1,
+     "942270": 1,
+     "949110": 1
+    }
+   }
+  },
+  "delete-graphql": {
+   "file": "16-methods-raw.k6",
+   "3.3.5": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920420": 1,
+     "949110": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920350": 1,
+     "920420": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920420": 1,
+     "949110": 1
+    }
+   }
+  },
+  "delete-graphql-json": {
+   "file": "15-methods-json.native",
+   "3.3.5": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "932100": 1,
+     "942190": 1,
+     "949110": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920350": 1,
+     "932100": 1,
+     "942190": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "932235": 1,
+     "942290": 1,
+     "949110": 1
+    }
+   }
+  },
+  "delete-json-all-six": {
+   "file": "15-methods-json.native",
+   "3.3.5": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "921120": 1,
+     "932100": 1,
+     "932110": 1,
+     "932115": 1,
+     "932150": 1,
+     "941100": 1,
+     "941110": 1,
+     "941160": 1,
+     "941180": 1,
+     "942190": 1,
+     "942270": 1,
+     "942360": 1,
+     "949110": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920350": 1,
+     "921120": 1,
+     "932100": 1,
+     "932110": 1,
+     "932115": 1,
+     "932150": 1,
+     "941100": 1,
+     "941110": 1,
+     "941160": 1,
+     "941180": 1,
+     "942190": 1,
+     "942270": 1,
+     "942360": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "921120": 1,
+     "932235": 1,
+     "941100": 1,
+     "941110": 1,
+     "941160": 1,
+     "941180": 1,
+     "942190": 1,
+     "942270": 1,
+     "942290": 1,
+     "949110": 1
+    }
+   }
+  },
+  "delete-json-param": {
+   "file": "14-get-embedded-json.native",
+   "3.3.5": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "942190": 1,
+     "949110": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920350": 1,
+     "942190": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "941390": 1,
+     "942190": 1,
+     "949110": 1
+    }
+   }
+  },
+  "delete-keyword-query": {
+   "file": "15-methods-json.native",
+   "3.3.5": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "941100": 1,
+     "941110": 1,
+     "941160": 1,
+     "942270": 1,
+     "949110": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920350": 1,
+     "941100": 1,
+     "941110": 1,
+     "941160": 1,
+     "942270": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "941100": 1,
+     "941110": 1,
+     "941160": 1,
+     "942270": 1,
+     "949110": 1
+    }
+   }
+  },
+  "delete-latin1-and-overlong": {
+   "file": "13-get-non-utf8.native",
+   "3.3.5": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920250": 1,
+     "920350": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920250": 1,
+     "949110": 1
+    }
+   }
+  },
+  "delete-multipart": {
+   "file": "16-methods-raw.k6",
+   "3.3.5": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "941100": 1,
+     "941110": 1,
+     "941160": 1,
+     "942270": 1,
+     "949110": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920350": 1,
+     "941100": 1,
+     "941110": 1,
+     "941160": 1,
+     "942270": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "941100": 1,
+     "941110": 1,
+     "941160": 1,
+     "942270": 1,
+     "949110": 1
+    }
+   }
+  },
+  "delete-xml": {
+   "file": "16-methods-raw.k6",
+   "3.3.5": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "932115": 1,
+     "941100": 1,
+     "941110": 1,
+     "941160": 1,
+     "949110": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920350": 1,
+     "932115": 1,
+     "941100": 1,
+     "941110": 1,
+     "941160": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "941100": 1,
+     "941110": 1,
+     "941160": 1,
+     "949110": 1
+    }
+   }
+  },
+  "delete-yaml": {
+   "file": "16-methods-raw.k6",
+   "3.3.5": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920420": 1,
+     "949110": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920350": 1,
+     "920420": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920420": 1,
+     "949110": 1
+    }
+   }
+  },
+  "dup-ct-identical-json": {
+   "file": "18-duplicate-content-type-lines.native",
+   "3.3.5": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920620": 1,
+     "949110": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920350": 1,
+     "920620": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920620": 1,
+     "949110": 1
+    }
+   }
+  },
+  "dup-ct-json-then-xml": {
+   "file": "18-duplicate-content-type-lines.native",
+   "3.3.5": {
+    "blocked": true,
+    "status": 400,
+    "rules": {
+     "200002": 1,
+     "920620": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 400,
+    "rules": {
+     "200002": 1,
+     "920620": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 400,
+    "rules": {
+     "200002": 1,
+     "920620": 1
+    }
+   }
+  },
+  "dup-ct-multipart": {
+   "file": "18-duplicate-content-type-lines.native",
+   "3.3.5": {
+    "blocked": true,
+    "status": 400,
+    "rules": {
+     "200002": 1,
+     "920620": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 400,
+    "rules": {
+     "200002": 1,
+     "920620": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 400,
+    "rules": {
+     "200002": 1,
+     "920620": 1
+    }
+   }
+  },
+  "dup-ct-xml-then-form": {
+   "file": "18-duplicate-content-type-lines.native",
+   "3.3.5": {
+    "blocked": true,
+    "status": 400,
+    "rules": {
+     "200002": 1,
+     "920620": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 400,
+    "rules": {
+     "200002": 1,
+     "920620": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 400,
+    "rules": {
+     "200002": 1,
+     "920620": 1
+    }
+   }
+  },
+  "dup-ct-yaml": {
+   "file": "18-duplicate-content-type-lines.native",
+   "3.3.5": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920420": 1,
+     "920620": 1,
+     "949110": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920350": 1,
+     "920420": 1,
+     "920620": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920420": 1,
+     "920620": 1,
+     "949110": 1
+    }
+   }
+  },
+  "email-address-forms": {
+   "file": "17-other-ideas.native",
+   "3.3.5": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "942190": 1,
+     "949110": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920350": 1,
+     "942190": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   }
+  },
+  "encoded-base64-body": {
+   "file": "28-encoded-payloads.k6",
+   "3.3.5": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920420": 1,
+     "949110": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920350": 1,
+     "920420": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920420": 1,
+     "949110": 1
+    }
+   }
+  },
+  "encoded-base64-cookie": {
+   "file": "28-encoded-payloads.k6",
+   "3.3.5": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   },
+   "3.3.5+utf8": {
+    "blocked": false,
+    "status": 200,
+    "rules": {
+     "920350": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   }
+  },
+  "encoded-base64-json-in-form-field": {
+   "file": "28-encoded-payloads.k6",
+   "3.3.5": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   },
+   "3.3.5+utf8": {
+    "blocked": false,
+    "status": 200,
+    "rules": {
+     "920350": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   }
+  },
+  "encoded-base64-json-in-json-field": {
+   "file": "28-encoded-payloads.k6",
+   "3.3.5": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   },
+   "3.3.5+utf8": {
+    "blocked": false,
+    "status": 200,
+    "rules": {
+     "920350": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   }
+  },
+  "encoded-base64-state-oauth-callback": {
+   "file": "28-encoded-payloads.k6",
+   "3.3.5": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   },
+   "3.3.5+utf8": {
+    "blocked": false,
+    "status": 200,
+    "rules": {
+     "920350": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   }
+  },
+  "encoded-basic-auth-header": {
+   "file": "28-encoded-payloads.k6",
+   "3.3.5": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   },
+   "3.3.5+utf8": {
+    "blocked": false,
+    "status": 200,
+    "rules": {
+     "920350": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   }
+  },
+  "encoded-gzip-json-body": {
+   "file": "28-encoded-payloads.k6",
+   "3.3.5": {
+    "blocked": true,
+    "status": 400,
+    "rules": {
+     "200002": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 400,
+    "rules": {
+     "200002": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 400,
+    "rules": {
+     "200002": 1,
+     "920450": 1
+    }
+   }
+  },
+  "encoded-hex-in-form-field": {
+   "file": "28-encoded-payloads.k6",
+   "3.3.5": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   },
+   "3.3.5+utf8": {
+    "blocked": false,
+    "status": 200,
+    "rules": {
+     "920350": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   }
+  },
+  "encoded-json-unicode-escapes": {
+   "file": "28-encoded-payloads.k6",
+   "3.3.5": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   },
+   "3.3.5+utf8": {
+    "blocked": false,
+    "status": 200,
+    "rules": {
+     "920350": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   }
+  },
+  "encoded-jwt-in-bearer-header": {
+   "file": "28-encoded-payloads.k6",
+   "3.3.5": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   },
+   "3.3.5+utf8": {
+    "blocked": false,
+    "status": 200,
+    "rules": {
+     "920350": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   }
+  },
+  "form-256-pairs": {
+   "file": "02-urlencoded-embedded.k6",
+   "3.3.5": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "941100": 1,
+     "941110": 1,
+     "941160": 1,
+     "942270": 1,
+     "949110": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920350": 1,
+     "941100": 1,
+     "941110": 1,
+     "941160": 1,
+     "942270": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "941100": 1,
+     "941110": 1,
+     "941160": 1,
+     "942270": 1,
+     "949110": 1
+    }
+   }
+  },
+  "form-all-six": {
+   "file": "02-urlencoded-embedded.k6",
+   "3.3.5": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "921120": 1,
+     "932100": 1,
+     "932110": 1,
+     "932115": 1,
+     "932150": 1,
+     "941100": 1,
+     "941110": 1,
+     "941160": 1,
+     "941180": 1,
+     "942190": 1,
+     "942270": 1,
+     "942360": 1,
+     "949110": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920350": 1,
+     "921120": 1,
+     "932100": 1,
+     "932110": 1,
+     "932115": 1,
+     "932150": 1,
+     "941100": 1,
+     "941110": 1,
+     "941160": 1,
+     "941180": 1,
+     "942190": 1,
+     "942270": 1,
+     "942360": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "921120": 1,
+     "932235": 1,
+     "941100": 1,
+     "941110": 1,
+     "941160": 1,
+     "941180": 1,
+     "942190": 1,
+     "942270": 1,
+     "942290": 1,
+     "949110": 1
+    }
+   }
+  },
+  "form-with-graphql": {
+   "file": "02-urlencoded-embedded.k6",
+   "3.3.5": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "932100": 1,
+     "942190": 1,
+     "949110": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920350": 1,
+     "932100": 1,
+     "942190": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "932235": 1,
+     "942290": 1,
+     "949110": 1
+    }
+   }
+  },
+  "form-with-multipart": {
+   "file": "02-urlencoded-embedded.k6",
+   "3.3.5": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "921120": 1,
+     "941100": 1,
+     "941110": 1,
+     "941160": 1,
+     "942270": 1,
+     "949110": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920350": 1,
+     "921120": 1,
+     "941100": 1,
+     "941110": 1,
+     "941160": 1,
+     "942270": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "921120": 1,
+     "941100": 1,
+     "941110": 1,
+     "941160": 1,
+     "942270": 1,
+     "949110": 1
+    }
+   }
+  },
+  "form-with-nested_json": {
+   "file": "02-urlencoded-embedded.k6",
+   "3.3.5": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "942190": 1,
+     "942270": 1,
+     "949110": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920350": 1,
+     "942190": 1,
+     "942270": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "942190": 1,
+     "942270": 1,
+     "949110": 1
+    }
+   }
+  },
+  "form-with-urlencoded": {
+   "file": "02-urlencoded-embedded.k6",
+   "3.3.5": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "941100": 1,
+     "941110": 1,
+     "941160": 1,
+     "942270": 1,
+     "949110": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920350": 1,
+     "941100": 1,
+     "941110": 1,
+     "941160": 1,
+     "942270": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "941100": 1,
+     "941110": 1,
+     "941160": 1,
+     "942270": 1,
+     "949110": 1
+    }
+   }
+  },
+  "form-with-xml": {
+   "file": "02-urlencoded-embedded.k6",
+   "3.3.5": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "932115": 1,
+     "941100": 1,
+     "941110": 1,
+     "941160": 1,
+     "941180": 1,
+     "942190": 1,
+     "949110": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920350": 1,
+     "932115": 1,
+     "941100": 1,
+     "941110": 1,
+     "941160": 1,
+     "941180": 1,
+     "942190": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "941100": 1,
+     "941110": 1,
+     "941160": 1,
+     "941180": 1,
+     "942190": 1,
+     "949110": 1
+    }
+   }
+  },
+  "form-with-yaml": {
+   "file": "02-urlencoded-embedded.k6",
+   "3.3.5": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "932100": 1,
+     "932110": 1,
+     "932115": 1,
+     "932150": 1,
+     "942360": 1,
+     "949110": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920350": 1,
+     "932100": 1,
+     "932110": 1,
+     "932115": 1,
+     "932150": 1,
+     "942360": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "932235": 1,
+     "949110": 1
+    }
+   }
+  },
+  "fullwidth-and-unicode": {
+   "file": "17-other-ideas.native",
+   "3.3.5": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "941100": 1,
+     "941110": 1,
+     "941160": 1,
+     "949110": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920350": 1,
+     "941100": 1,
+     "941110": 1,
+     "941160": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "941100": 1,
+     "941110": 1,
+     "941160": 1,
+     "949110": 1
+    }
+   }
+  },
+  "get-above-max": {
+   "file": "13-get-non-utf8.native",
+   "3.3.5": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920250": 1,
+     "920350": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": false,
+    "status": 200,
+    "rules": {
+     "920250": 1
+    }
+   }
+  },
+  "get-apostrophe-names": {
+   "file": "12-get-sqli-xss-lookalike.native",
+   "3.3.5": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "942100": 1,
+     "949110": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920350": 1,
+     "942100": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "942100": 1,
+     "949110": 1
+    }
+   }
+  },
+  "get-base64-json-param": {
+   "file": "14-get-embedded-json.native",
+   "3.3.5": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "931120": 1,
+     "949110": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920350": 1,
+     "931120": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "931120": 1,
+     "949110": 1
+    }
+   }
+  },
+  "get-code-snippet-search": {
+   "file": "12-get-sqli-xss-lookalike.native",
+   "3.3.5": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "941100": 1,
+     "941110": 1,
+     "941160": 1,
+     "949110": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920350": 1,
+     "941100": 1,
+     "941110": 1,
+     "941160": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "941100": 1,
+     "941110": 1,
+     "941160": 1,
+     "949110": 1
+    }
+   }
+  },
+  "get-double-encoded-text": {
+   "file": "13-get-non-utf8.native",
+   "3.3.5": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "930110": 1,
+     "949110": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920350": 1,
+     "930110": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "930110": 1,
+     "949110": 1
+    }
+   }
+  },
+  "get-invalid-lead-ff": {
+   "file": "13-get-non-utf8.native",
+   "3.3.5": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920250": 1,
+     "920350": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": false,
+    "status": 200,
+    "rules": {
+     "920250": 1
+    }
+   }
+  },
+  "get-json-array-param": {
+   "file": "14-get-embedded-json.native",
+   "3.3.5": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "942190": 1,
+     "942360": 1,
+     "949110": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920350": 1,
+     "942190": 1,
+     "942360": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "942190": 1,
+     "949110": 1
+    }
+   }
+  },
+  "get-json-param-10-levels": {
+   "file": "14-get-embedded-json.native",
+   "3.3.5": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "942190": 1,
+     "942270": 1,
+     "949110": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920350": 1,
+     "942190": 1,
+     "942270": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "942190": 1,
+     "942270": 1,
+     "949110": 1
+    }
+   }
+  },
+  "get-json-param-keywords-browser-form": {
+   "file": "14-get-embedded-json.native",
+   "3.3.5": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "942190": 1,
+     "949110": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920350": 1,
+     "942190": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "941390": 1,
+     "942190": 1,
+     "949110": 1
+    }
+   }
+  },
+  "get-json-param-keywords-encoded": {
+   "file": "14-get-embedded-json.native",
+   "3.3.5": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "942190": 1,
+     "949110": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920350": 1,
+     "942190": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "941390": 1,
+     "942190": 1,
+     "949110": 1
+    }
+   }
+  },
+  "get-json-param-nested": {
+   "file": "14-get-embedded-json.native",
+   "3.3.5": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "942190": 1,
+     "949110": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920350": 1,
+     "942190": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   }
+  },
+  "get-keyword-keys": {
+   "file": "12-get-sqli-xss-lookalike.native",
+   "3.3.5": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "941100": 1,
+     "941110": 1,
+     "941160": 1,
+     "942270": 1,
+     "949110": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920350": 1,
+     "941100": 1,
+     "941110": 1,
+     "941160": 1,
+     "942270": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "941100": 1,
+     "941110": 1,
+     "941160": 1,
+     "942270": 1,
+     "949110": 1
+    }
+   }
+  },
+  "get-keyword-values": {
+   "file": "12-get-sqli-xss-lookalike.native",
+   "3.3.5": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "942270": 1,
+     "949110": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920350": 1,
+     "942270": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "942270": 1,
+     "949110": 1
+    }
+   }
+  },
+  "get-latin1-e9": {
+   "file": "13-get-non-utf8.native",
+   "3.3.5": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920250": 1,
+     "920350": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": false,
+    "status": 200,
+    "rules": {
+     "920250": 1
+    }
+   }
+  },
+  "get-latin1-key-and-value": {
+   "file": "13-get-non-utf8.native",
+   "3.3.5": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920250": 1,
+     "920350": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920250": 1,
+     "949110": 1
+    }
+   }
+  },
+  "get-many-keyword-params": {
+   "file": "12-get-sqli-xss-lookalike.native",
+   "3.3.5": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "941100": 1,
+     "941110": 1,
+     "941160": 1,
+     "942270": 1,
+     "949110": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920350": 1,
+     "941100": 1,
+     "941110": 1,
+     "941160": 1,
+     "942270": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "941100": 1,
+     "941110": 1,
+     "941160": 1,
+     "942270": 1,
+     "949110": 1
+    }
+   }
+  },
+  "get-odata-filter": {
+   "file": "12-get-sqli-xss-lookalike.native",
+   "3.3.5": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "942360": 1,
+     "949110": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920350": 1,
+     "942360": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "942290": 1,
+     "949110": 1
+    }
+   }
+  },
+  "get-overlong-dot": {
+   "file": "13-get-non-utf8.native",
+   "3.3.5": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920250": 1,
+     "920350": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": false,
+    "status": 200,
+    "rules": {
+     "920250": 1
+    }
+   }
+  },
+  "get-overlong-slash": {
+   "file": "13-get-non-utf8.native",
+   "3.3.5": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920250": 1,
+     "920350": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": false,
+    "status": 200,
+    "rules": {
+     "920250": 1
+    }
+   }
+  },
+  "get-postgrest-select": {
+   "file": "12-get-sqli-xss-lookalike.native",
+   "3.3.5": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "942270": 1,
+     "949110": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920350": 1,
+     "942270": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "942270": 1,
+     "949110": 1
+    }
+   }
+  },
+  "get-strapi-style-filters": {
+   "file": "14-get-embedded-json.native",
+   "3.3.5": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "942290": 1,
+     "949110": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920350": 1,
+     "942290": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "942290": 1,
+     "949110": 1
+    }
+   }
+  },
+  "get-surrogate": {
+   "file": "13-get-non-utf8.native",
+   "3.3.5": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920250": 1,
+     "920350": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": false,
+    "status": 200,
+    "rules": {
+     "920250": 1
+    }
+   }
+  },
+  "get-truncated": {
+   "file": "13-get-non-utf8.native",
+   "3.3.5": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920250": 1,
+     "920350": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": false,
+    "status": 200,
+    "rules": {
+     "920250": 1
+    }
+   }
+  },
+  "graphql-batch": {
+   "file": "06-graphql.native",
+   "3.3.5": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "932100": 1,
+     "942190": 1,
+     "942270": 1,
+     "949110": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920350": 1,
+     "932100": 1,
+     "942190": 1,
+     "942270": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "932235": 1,
+     "942270": 1,
+     "942290": 1,
+     "949110": 1
+    }
+   }
+  },
+  "graphql-json-mutation-embedded-vars": {
+   "file": "06-graphql.native",
+   "3.3.5": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "932100": 1,
+     "932110": 1,
+     "932115": 1,
+     "932150": 1,
+     "941100": 1,
+     "941110": 1,
+     "941160": 1,
+     "941180": 1,
+     "942190": 1,
+     "942270": 1,
+     "942360": 1,
+     "949110": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920350": 1,
+     "932100": 1,
+     "932110": 1,
+     "932115": 1,
+     "932150": 1,
+     "941100": 1,
+     "941110": 1,
+     "941160": 1,
+     "941180": 1,
+     "942190": 1,
+     "942270": 1,
+     "942360": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "932235": 1,
+     "941100": 1,
+     "941110": 1,
+     "941160": 1,
+     "941180": 1,
+     "942190": 1,
+     "942270": 1,
+     "949110": 1
+    }
+   }
+  },
+  "graphql-json-query": {
+   "file": "06-graphql.native",
+   "3.3.5": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "932100": 1,
+     "942190": 1,
+     "949110": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920350": 1,
+     "932100": 1,
+     "942190": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "932235": 1,
+     "942290": 1,
+     "949110": 1
+    }
+   }
+  },
+  "graphql-over-get": {
+   "file": "06-graphql.native",
+   "3.3.5": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "932100": 1,
+     "942190": 1,
+     "949110": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920350": 1,
+     "932100": 1,
+     "942190": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "932235": 1,
+     "942290": 1,
+     "949110": 1
+    }
+   }
+  },
+  "graphql-raw-patch": {
+   "file": "07-graphql-raw.k6",
+   "3.3.5": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920420": 1,
+     "949110": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920350": 1,
+     "920420": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920420": 1,
+     "949110": 1
+    }
+   }
+  },
+  "graphql-raw-post": {
+   "file": "07-graphql-raw.k6",
+   "3.3.5": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920420": 1,
+     "949110": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920350": 1,
+     "920420": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920420": 1,
+     "949110": 1
+    }
+   }
+  },
+  "graphql-raw-put": {
+   "file": "07-graphql-raw.k6",
+   "3.3.5": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920420": 1,
+     "949110": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920350": 1,
+     "920420": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920420": 1,
+     "949110": 1
+    }
+   }
+  },
+  "head-form": {
+   "file": "16-methods-raw.k6",
+   "3.3.5": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920170": 1,
+     "941100": 1,
+     "941110": 1,
+     "941160": 1,
+     "942270": 1,
+     "949110": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920170": 1,
+     "920350": 1,
+     "941100": 1,
+     "941110": 1,
+     "941160": 1,
+     "942270": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920170": 1,
+     "941100": 1,
+     "941110": 1,
+     "941160": 1,
+     "942270": 1,
+     "949110": 1
+    }
+   }
+  },
+  "head-graphql": {
+   "file": "16-methods-raw.k6",
+   "3.3.5": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920170": 1,
+     "920420": 1,
+     "949110": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920170": 1,
+     "920350": 1,
+     "920420": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920170": 1,
+     "920420": 1,
+     "949110": 1
+    }
+   }
+  },
+  "head-graphql-json": {
+   "file": "15-methods-json.native",
+   "3.3.5": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920170": 1,
+     "932100": 1,
+     "942190": 1,
+     "949110": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920170": 1,
+     "920350": 1,
+     "932100": 1,
+     "942190": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920170": 1,
+     "932235": 1,
+     "942290": 1,
+     "949110": 1
+    }
+   }
+  },
+  "head-json-all-six": {
+   "file": "15-methods-json.native",
+   "3.3.5": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920170": 1,
+     "921120": 1,
+     "932100": 1,
+     "932110": 1,
+     "932115": 1,
+     "932150": 1,
+     "941100": 1,
+     "941110": 1,
+     "941160": 1,
+     "941180": 1,
+     "942190": 1,
+     "942270": 1,
+     "942360": 1,
+     "949110": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920170": 1,
+     "920350": 1,
+     "921120": 1,
+     "932100": 1,
+     "932110": 1,
+     "932115": 1,
+     "932150": 1,
+     "941100": 1,
+     "941110": 1,
+     "941160": 1,
+     "941180": 1,
+     "942190": 1,
+     "942270": 1,
+     "942360": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920170": 1,
+     "921120": 1,
+     "932235": 1,
+     "941100": 1,
+     "941110": 1,
+     "941160": 1,
+     "941180": 1,
+     "942190": 1,
+     "942270": 1,
+     "942290": 1,
+     "949110": 1
+    }
+   }
+  },
+  "head-json-param": {
+   "file": "14-get-embedded-json.native",
+   "3.3.5": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "942190": 1,
+     "949110": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920350": 1,
+     "942190": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "941390": 1,
+     "942190": 1,
+     "949110": 1
+    }
+   }
+  },
+  "head-keyword-query": {
+   "file": "15-methods-json.native",
+   "3.3.5": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "941100": 1,
+     "941110": 1,
+     "941160": 1,
+     "942270": 1,
+     "949110": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920350": 1,
+     "941100": 1,
+     "941110": 1,
+     "941160": 1,
+     "942270": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "941100": 1,
+     "941110": 1,
+     "941160": 1,
+     "942270": 1,
+     "949110": 1
+    }
+   }
+  },
+  "head-latin1-and-overlong": {
+   "file": "13-get-non-utf8.native",
+   "3.3.5": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920250": 1,
+     "920350": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920250": 1,
+     "949110": 1
+    }
+   }
+  },
+  "head-multipart": {
+   "file": "16-methods-raw.k6",
+   "3.3.5": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920170": 1,
+     "941100": 1,
+     "941110": 1,
+     "941160": 1,
+     "942270": 1,
+     "949110": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920170": 1,
+     "920350": 1,
+     "941100": 1,
+     "941110": 1,
+     "941160": 1,
+     "942270": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920170": 1,
+     "941100": 1,
+     "941110": 1,
+     "941160": 1,
+     "942270": 1,
+     "949110": 1
+    }
+   }
+  },
+  "head-xml": {
+   "file": "16-methods-raw.k6",
+   "3.3.5": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920170": 1,
+     "932115": 1,
+     "941100": 1,
+     "941110": 1,
+     "941160": 1,
+     "949110": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920170": 1,
+     "920350": 1,
+     "932115": 1,
+     "941100": 1,
+     "941110": 1,
+     "941160": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920170": 1,
+     "941100": 1,
+     "941110": 1,
+     "941160": 1,
+     "949110": 1
+    }
+   }
+  },
+  "head-yaml": {
+   "file": "16-methods-raw.k6",
+   "3.3.5": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920170": 1,
+     "920420": 1,
+     "949110": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920170": 1,
+     "920350": 1,
+     "920420": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920170": 1,
+     "920420": 1,
+     "949110": 1
+    }
+   }
+  },
+  "html-in-a-blog-post": {
+   "file": "17-other-ideas.native",
+   "3.3.5": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "941100": 1,
+     "941110": 1,
+     "941160": 1,
+     "949110": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920350": 1,
+     "941100": 1,
+     "941110": 1,
+     "941160": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "932235": 1,
+     "941100": 1,
+     "941110": 1,
+     "941160": 1,
+     "949110": 1
+    }
+   }
+  },
+  "json-all-six-embedded": {
+   "file": "01-json-embedded.native",
+   "3.3.5": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "921120": 1,
+     "932100": 1,
+     "932110": 1,
+     "932115": 1,
+     "932150": 1,
+     "941100": 1,
+     "941110": 1,
+     "941160": 1,
+     "941180": 1,
+     "942190": 1,
+     "942270": 1,
+     "942360": 1,
+     "949110": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920350": 1,
+     "921120": 1,
+     "932100": 1,
+     "932110": 1,
+     "932115": 1,
+     "932150": 1,
+     "941100": 1,
+     "941110": 1,
+     "941160": 1,
+     "941180": 1,
+     "942190": 1,
+     "942270": 1,
+     "942360": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "921120": 1,
+     "932235": 1,
+     "941100": 1,
+     "941110": 1,
+     "941160": 1,
+     "941180": 1,
+     "942190": 1,
+     "942270": 1,
+     "942290": 1,
+     "949110": 1
+    }
+   }
+  },
+  "json-nested-10-levels": {
+   "file": "01-json-embedded.native",
+   "3.3.5": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "932150": 1,
+     "942270": 1,
+     "949110": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920350": 1,
+     "932150": 1,
+     "942270": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "942270": 1,
+     "949110": 1
+    }
+   }
+  },
+  "json-nested-10-levels-as-string": {
+   "file": "01-json-embedded.native",
+   "3.3.5": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "942190": 1,
+     "942270": 1,
+     "949110": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920350": 1,
+     "942190": 1,
+     "942270": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "942190": 1,
+     "942270": 1,
+     "949110": 1
+    }
+   }
+  },
+  "json-with-256-urlencoded-pairs": {
+   "file": "01-json-embedded.native",
+   "3.3.5": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "941100": 1,
+     "941110": 1,
+     "941160": 1,
+     "942270": 1,
+     "949110": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920350": 1,
+     "941100": 1,
+     "941110": 1,
+     "941160": 1,
+     "942270": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "941100": 1,
+     "941110": 1,
+     "941160": 1,
+     "942270": 1,
+     "949110": 1
+    }
+   }
+  },
+  "json-with-graphql-value": {
+   "file": "01-json-embedded.native",
+   "3.3.5": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "932100": 1,
+     "942190": 1,
+     "949110": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920350": 1,
+     "932100": 1,
+     "942190": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "932235": 1,
+     "942290": 1,
+     "949110": 1
+    }
+   }
+  },
+  "json-with-multipart-value": {
+   "file": "01-json-embedded.native",
+   "3.3.5": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "921120": 1,
+     "941100": 1,
+     "941110": 1,
+     "941160": 1,
+     "942270": 1,
+     "949110": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920350": 1,
+     "921120": 1,
+     "941100": 1,
+     "941110": 1,
+     "941160": 1,
+     "942270": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "921120": 1,
+     "941100": 1,
+     "941110": 1,
+     "941160": 1,
+     "942270": 1,
+     "949110": 1
+    }
+   }
+  },
+  "json-with-xml-value": {
+   "file": "01-json-embedded.native",
+   "3.3.5": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "932115": 1,
+     "941100": 1,
+     "941110": 1,
+     "941160": 1,
+     "941180": 1,
+     "942190": 1,
+     "949110": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920350": 1,
+     "932115": 1,
+     "941100": 1,
+     "941110": 1,
+     "941160": 1,
+     "941180": 1,
+     "942190": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "941100": 1,
+     "941110": 1,
+     "941160": 1,
+     "941180": 1,
+     "942190": 1,
+     "949110": 1
+    }
+   }
+  },
+  "json-with-yaml-value": {
+   "file": "01-json-embedded.native",
+   "3.3.5": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "932100": 1,
+     "932110": 1,
+     "932115": 1,
+     "932150": 1,
+     "942360": 1,
+     "949110": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920350": 1,
+     "932100": 1,
+     "932110": 1,
+     "932115": 1,
+     "932150": 1,
+     "942360": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "932235": 1,
+     "949110": 1
+    }
+   }
+  },
+  "limit-form-1000-fields": {
+   "file": "23-payload-size-and-regex-load.k6",
+   "3.3.5": {
+    "blocked": true,
+    "status": 400,
+    "rules": {
+     "200007": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 400,
+    "rules": {
+     "200007": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 400,
+    "rules": {
+     "200007": 1
+    }
+   }
+  },
+  "limit-form-body-over-128kb": {
+   "file": "23-payload-size-and-regex-load.k6",
+   "3.3.5": {
+    "blocked": true,
+    "status": 400,
+    "rules": {
+     "200002": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 400,
+    "rules": {
+     "200002": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 400,
+    "rules": {
+     "200002": 1
+    }
+   }
+  },
+  "limit-json-1000-arguments": {
+   "file": "23-payload-size-and-regex-load.k6",
+   "3.3.5": {
+    "blocked": true,
+    "status": 400,
+    "rules": {
+     "200007": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 400,
+    "rules": {
+     "200007": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 400,
+    "rules": {
+     "200007": 1
+    }
+   }
+  },
+  "limit-json-body-over-128kb": {
+   "file": "23-payload-size-and-regex-load.k6",
+   "3.3.5": {
+    "blocked": true,
+    "status": 400,
+    "rules": {
+     "200002": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 400,
+    "rules": {
+     "200002": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 400,
+    "rules": {
+     "200002": 1
+    }
+   }
+  },
+  "limit-json-nesting-depth-600": {
+   "file": "23-payload-size-and-regex-load.k6",
+   "3.3.5": {
+    "blocked": true,
+    "status": 400,
+    "rules": {
+     "200002": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 400,
+    "rules": {
+     "200002": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 400,
+    "rules": {
+     "200002": 1
+    }
+   }
+  },
+  "limit-multipart-text-field-over-128kb": {
+   "file": "23-payload-size-and-regex-load.k6",
+   "3.3.5": {
+    "blocked": true,
+    "status": 400,
+    "rules": {
+     "200002": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 400,
+    "rules": {
+     "200002": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 400,
+    "rules": {
+     "200002": 1
+    }
+   }
+  },
+  "limit-query-1000-params": {
+   "file": "23-payload-size-and-regex-load.k6",
+   "3.3.5": {
+    "blocked": true,
+    "status": 414,
+    "rules": {}
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 414,
+    "rules": {}
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 414,
+    "rules": {}
+   }
+  },
+  "limit-request-target-12kb": {
+   "file": "23-payload-size-and-regex-load.k6",
+   "3.3.5": {
+    "blocked": true,
+    "status": 414,
+    "rules": {}
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 414,
+    "rules": {}
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 414,
+    "rules": {}
+   }
+  },
+  "limit-xml-nesting-depth-900": {
+   "file": "23-payload-size-and-regex-load.k6",
+   "3.3.5": {
+    "blocked": true,
+    "status": 400,
+    "rules": {
+     "200002": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 400,
+    "rules": {
+     "200002": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 400,
+    "rules": {
+     "200002": 1
+    }
+   }
+  },
+  "long-value": {
+   "file": "17-other-ideas.native",
+   "3.3.5": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "942270": 1,
+     "949110": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920350": 1,
+     "942270": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "942270": 1,
+     "949110": 1
+    }
+   }
+  },
+  "many-json-keys": {
+   "file": "17-other-ideas.native",
+   "3.3.5": {
+    "blocked": true,
+    "status": 400,
+    "rules": {
+     "200007": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 400,
+    "rules": {
+     "200007": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 400,
+    "rules": {
+     "200007": 1
+    }
+   }
+  },
+  "math-and-logic-homework": {
+   "file": "17-other-ideas.native",
+   "3.3.5": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "942100": 1,
+     "949110": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920350": 1,
+     "942100": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "942100": 1,
+     "949110": 1
+    }
+   }
+  },
+  "multipart-all-six-delete": {
+   "file": "04-multipart-embedded.native",
+   "3.3.5": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "932100": 1,
+     "932110": 1,
+     "932115": 1,
+     "941100": 1,
+     "941110": 1,
+     "941160": 1,
+     "941180": 1,
+     "942190": 1,
+     "942270": 1,
+     "949110": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920350": 1,
+     "932100": 1,
+     "932110": 1,
+     "932115": 1,
+     "941100": 1,
+     "941110": 1,
+     "941160": 1,
+     "941180": 1,
+     "942190": 1,
+     "942270": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "921120": 1,
+     "932235": 1,
+     "941100": 1,
+     "941110": 1,
+     "941160": 1,
+     "941180": 1,
+     "942190": 1,
+     "942270": 1,
+     "942290": 1,
+     "949110": 1
+    }
+   }
+  },
+  "multipart-all-six-patch": {
+   "file": "04-multipart-embedded.native",
+   "3.3.5": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "932100": 1,
+     "932110": 1,
+     "932115": 1,
+     "941100": 1,
+     "941110": 1,
+     "941160": 1,
+     "941180": 1,
+     "942190": 1,
+     "942270": 1,
+     "949110": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920350": 1,
+     "932100": 1,
+     "932110": 1,
+     "932115": 1,
+     "941100": 1,
+     "941110": 1,
+     "941160": 1,
+     "941180": 1,
+     "942190": 1,
+     "942270": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "921120": 1,
+     "932235": 1,
+     "941100": 1,
+     "941110": 1,
+     "941160": 1,
+     "941180": 1,
+     "942190": 1,
+     "942270": 1,
+     "942290": 1,
+     "949110": 1
+    }
+   }
+  },
+  "multipart-all-six-post": {
+   "file": "04-multipart-embedded.native",
+   "3.3.5": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "932100": 1,
+     "932110": 1,
+     "932115": 1,
+     "941100": 1,
+     "941110": 1,
+     "941160": 1,
+     "941180": 1,
+     "942190": 1,
+     "942270": 1,
+     "949110": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920350": 1,
+     "932100": 1,
+     "932110": 1,
+     "932115": 1,
+     "941100": 1,
+     "941110": 1,
+     "941160": 1,
+     "941180": 1,
+     "942190": 1,
+     "942270": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "921120": 1,
+     "932235": 1,
+     "941100": 1,
+     "941110": 1,
+     "941160": 1,
+     "941180": 1,
+     "942190": 1,
+     "942270": 1,
+     "942290": 1,
+     "949110": 1
+    }
+   }
+  },
+  "multipart-all-six-put": {
+   "file": "04-multipart-embedded.native",
+   "3.3.5": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "932100": 1,
+     "932110": 1,
+     "932115": 1,
+     "941100": 1,
+     "941110": 1,
+     "941160": 1,
+     "941180": 1,
+     "942190": 1,
+     "942270": 1,
+     "949110": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920350": 1,
+     "932100": 1,
+     "932110": 1,
+     "932115": 1,
+     "941100": 1,
+     "941110": 1,
+     "941160": 1,
+     "941180": 1,
+     "942190": 1,
+     "942270": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "921120": 1,
+     "932235": 1,
+     "941100": 1,
+     "941110": 1,
+     "941160": 1,
+     "941180": 1,
+     "942190": 1,
+     "942270": 1,
+     "942290": 1,
+     "949110": 1
+    }
+   }
+  },
+  "multipart-part-graphql": {
+   "file": "04-multipart-embedded.native",
+   "3.3.5": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "932100": 1,
+     "942190": 1,
+     "949110": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920350": 1,
+     "932100": 1,
+     "942190": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "932235": 1,
+     "942290": 1,
+     "949110": 1
+    }
+   }
+  },
+  "multipart-part-multipart": {
+   "file": "04-multipart-embedded.native",
+   "3.3.5": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "941100": 1,
+     "941110": 1,
+     "941160": 1,
+     "942270": 1,
+     "949110": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920350": 1,
+     "941100": 1,
+     "941110": 1,
+     "941160": 1,
+     "942270": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "921120": 1,
+     "941100": 1,
+     "941110": 1,
+     "941160": 1,
+     "942270": 1,
+     "949110": 1
+    }
+   }
+  },
+  "multipart-part-nested_json": {
+   "file": "04-multipart-embedded.native",
+   "3.3.5": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "942190": 1,
+     "942270": 1,
+     "949110": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920350": 1,
+     "942190": 1,
+     "942270": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "932235": 1,
+     "942190": 1,
+     "942270": 1,
+     "949110": 1
+    }
+   }
+  },
+  "multipart-part-urlencoded": {
+   "file": "04-multipart-embedded.native",
+   "3.3.5": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "941100": 1,
+     "941110": 1,
+     "941160": 1,
+     "942270": 1,
+     "949110": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920350": 1,
+     "941100": 1,
+     "941110": 1,
+     "941160": 1,
+     "942270": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "941100": 1,
+     "941110": 1,
+     "941160": 1,
+     "942270": 1,
+     "949110": 1
+    }
+   }
+  },
+  "multipart-part-xml": {
+   "file": "04-multipart-embedded.native",
+   "3.3.5": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "932115": 1,
+     "941100": 1,
+     "941110": 1,
+     "941160": 1,
+     "941180": 1,
+     "942190": 1,
+     "949110": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920350": 1,
+     "932115": 1,
+     "941100": 1,
+     "941110": 1,
+     "941160": 1,
+     "941180": 1,
+     "942190": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "941100": 1,
+     "941110": 1,
+     "941160": 1,
+     "941180": 1,
+     "942190": 1,
+     "949110": 1
+    }
+   }
+  },
+  "multipart-part-yaml": {
+   "file": "04-multipart-embedded.native",
+   "3.3.5": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "932100": 1,
+     "932110": 1,
+     "949110": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920350": 1,
+     "932100": 1,
+     "932110": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "932235": 1,
+     "949110": 1
+    }
+   }
+  },
+  "options-form": {
+   "file": "16-methods-raw.k6",
+   "3.3.5": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "941100": 1,
+     "941110": 1,
+     "941160": 1,
+     "942270": 1,
+     "949110": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920350": 1,
+     "941100": 1,
+     "941110": 1,
+     "941160": 1,
+     "942270": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "941100": 1,
+     "941110": 1,
+     "941160": 1,
+     "942270": 1,
+     "949110": 1
+    }
+   }
+  },
+  "options-graphql": {
+   "file": "16-methods-raw.k6",
+   "3.3.5": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920420": 1,
+     "949110": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920350": 1,
+     "920420": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920420": 1,
+     "949110": 1
+    }
+   }
+  },
+  "options-graphql-json": {
+   "file": "15-methods-json.native",
+   "3.3.5": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "932100": 1,
+     "942190": 1,
+     "949110": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920350": 1,
+     "932100": 1,
+     "942190": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "932235": 1,
+     "942290": 1,
+     "949110": 1
+    }
+   }
+  },
+  "options-json-all-six": {
+   "file": "15-methods-json.native",
+   "3.3.5": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "921120": 1,
+     "932100": 1,
+     "932110": 1,
+     "932115": 1,
+     "932150": 1,
+     "941100": 1,
+     "941110": 1,
+     "941160": 1,
+     "941180": 1,
+     "942190": 1,
+     "942270": 1,
+     "942360": 1,
+     "949110": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920350": 1,
+     "921120": 1,
+     "932100": 1,
+     "932110": 1,
+     "932115": 1,
+     "932150": 1,
+     "941100": 1,
+     "941110": 1,
+     "941160": 1,
+     "941180": 1,
+     "942190": 1,
+     "942270": 1,
+     "942360": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "921120": 1,
+     "932235": 1,
+     "941100": 1,
+     "941110": 1,
+     "941160": 1,
+     "941180": 1,
+     "942190": 1,
+     "942270": 1,
+     "942290": 1,
+     "949110": 1
+    }
+   }
+  },
+  "options-json-param": {
+   "file": "14-get-embedded-json.native",
+   "3.3.5": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "942190": 1,
+     "949110": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920350": 1,
+     "942190": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "941390": 1,
+     "942190": 1,
+     "949110": 1
+    }
+   }
+  },
+  "options-keyword-query": {
+   "file": "15-methods-json.native",
+   "3.3.5": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "941100": 1,
+     "941110": 1,
+     "941160": 1,
+     "942270": 1,
+     "949110": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920350": 1,
+     "941100": 1,
+     "941110": 1,
+     "941160": 1,
+     "942270": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "941100": 1,
+     "941110": 1,
+     "941160": 1,
+     "942270": 1,
+     "949110": 1
+    }
+   }
+  },
+  "options-latin1-and-overlong": {
+   "file": "13-get-non-utf8.native",
+   "3.3.5": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920250": 1,
+     "920350": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920250": 1,
+     "949110": 1
+    }
+   }
+  },
+  "options-multipart": {
+   "file": "16-methods-raw.k6",
+   "3.3.5": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "941100": 1,
+     "941110": 1,
+     "941160": 1,
+     "942270": 1,
+     "949110": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920350": 1,
+     "941100": 1,
+     "941110": 1,
+     "941160": 1,
+     "942270": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "941100": 1,
+     "941110": 1,
+     "941160": 1,
+     "942270": 1,
+     "949110": 1
+    }
+   }
+  },
+  "options-xml": {
+   "file": "16-methods-raw.k6",
+   "3.3.5": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "932115": 1,
+     "941100": 1,
+     "941110": 1,
+     "941160": 1,
+     "949110": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920350": 1,
+     "932115": 1,
+     "941100": 1,
+     "941110": 1,
+     "941160": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "941100": 1,
+     "941110": 1,
+     "941160": 1,
+     "949110": 1
+    }
+   }
+  },
+  "options-yaml": {
+   "file": "16-methods-raw.k6",
+   "3.3.5": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920420": 1,
+     "949110": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920350": 1,
+     "920420": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920420": 1,
+     "949110": 1
+    }
+   }
+  },
+  "patch-form": {
+   "file": "16-methods-raw.k6",
+   "3.3.5": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "941100": 1,
+     "941110": 1,
+     "941160": 1,
+     "942270": 1,
+     "949110": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920350": 1,
+     "941100": 1,
+     "941110": 1,
+     "941160": 1,
+     "942270": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "941100": 1,
+     "941110": 1,
+     "941160": 1,
+     "942270": 1,
+     "949110": 1
+    }
+   }
+  },
+  "patch-graphql": {
+   "file": "16-methods-raw.k6",
+   "3.3.5": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920420": 1,
+     "949110": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920350": 1,
+     "920420": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920420": 1,
+     "949110": 1
+    }
+   }
+  },
+  "patch-graphql-json": {
+   "file": "15-methods-json.native",
+   "3.3.5": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "932100": 1,
+     "942190": 1,
+     "949110": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920350": 1,
+     "932100": 1,
+     "942190": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "932235": 1,
+     "942290": 1,
+     "949110": 1
+    }
+   }
+  },
+  "patch-json-all-six": {
+   "file": "15-methods-json.native",
+   "3.3.5": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "921120": 1,
+     "932100": 1,
+     "932110": 1,
+     "932115": 1,
+     "932150": 1,
+     "941100": 1,
+     "941110": 1,
+     "941160": 1,
+     "941180": 1,
+     "942190": 1,
+     "942270": 1,
+     "942360": 1,
+     "949110": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920350": 1,
+     "921120": 1,
+     "932100": 1,
+     "932110": 1,
+     "932115": 1,
+     "932150": 1,
+     "941100": 1,
+     "941110": 1,
+     "941160": 1,
+     "941180": 1,
+     "942190": 1,
+     "942270": 1,
+     "942360": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "921120": 1,
+     "932235": 1,
+     "941100": 1,
+     "941110": 1,
+     "941160": 1,
+     "941180": 1,
+     "942190": 1,
+     "942270": 1,
+     "942290": 1,
+     "949110": 1
+    }
+   }
+  },
+  "patch-json-param": {
+   "file": "14-get-embedded-json.native",
+   "3.3.5": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "942190": 1,
+     "949110": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920350": 1,
+     "942190": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "941390": 1,
+     "942190": 1,
+     "949110": 1
+    }
+   }
+  },
+  "patch-keyword-query": {
+   "file": "15-methods-json.native",
+   "3.3.5": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "941100": 1,
+     "941110": 1,
+     "941160": 1,
+     "942270": 1,
+     "949110": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920350": 1,
+     "941100": 1,
+     "941110": 1,
+     "941160": 1,
+     "942270": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "941100": 1,
+     "941110": 1,
+     "941160": 1,
+     "942270": 1,
+     "949110": 1
+    }
+   }
+  },
+  "patch-latin1-and-overlong": {
+   "file": "13-get-non-utf8.native",
+   "3.3.5": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920250": 1,
+     "920350": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920250": 1,
+     "949110": 1
+    }
+   }
+  },
+  "patch-multipart": {
+   "file": "16-methods-raw.k6",
+   "3.3.5": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "941100": 1,
+     "941110": 1,
+     "941160": 1,
+     "942270": 1,
+     "949110": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920350": 1,
+     "941100": 1,
+     "941110": 1,
+     "941160": 1,
+     "942270": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "941100": 1,
+     "941110": 1,
+     "941160": 1,
+     "942270": 1,
+     "949110": 1
+    }
+   }
+  },
+  "patch-xml": {
+   "file": "16-methods-raw.k6",
+   "3.3.5": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "932115": 1,
+     "941100": 1,
+     "941110": 1,
+     "941160": 1,
+     "949110": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920350": 1,
+     "932115": 1,
+     "941100": 1,
+     "941110": 1,
+     "941160": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "941100": 1,
+     "941110": 1,
+     "941160": 1,
+     "949110": 1
+    }
+   }
+  },
+  "patch-yaml": {
+   "file": "16-methods-raw.k6",
+   "3.3.5": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920420": 1,
+     "949110": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920350": 1,
+     "920420": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920420": 1,
+     "949110": 1
+    }
+   }
+  },
+  "put-form": {
+   "file": "16-methods-raw.k6",
+   "3.3.5": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "941100": 1,
+     "941110": 1,
+     "941160": 1,
+     "942270": 1,
+     "949110": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920350": 1,
+     "941100": 1,
+     "941110": 1,
+     "941160": 1,
+     "942270": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "941100": 1,
+     "941110": 1,
+     "941160": 1,
+     "942270": 1,
+     "949110": 1
+    }
+   }
+  },
+  "put-graphql": {
+   "file": "16-methods-raw.k6",
+   "3.3.5": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920420": 1,
+     "949110": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920350": 1,
+     "920420": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920420": 1,
+     "949110": 1
+    }
+   }
+  },
+  "put-graphql-json": {
+   "file": "15-methods-json.native",
+   "3.3.5": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "932100": 1,
+     "942190": 1,
+     "949110": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920350": 1,
+     "932100": 1,
+     "942190": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "932235": 1,
+     "942290": 1,
+     "949110": 1
+    }
+   }
+  },
+  "put-json-all-six": {
+   "file": "15-methods-json.native",
+   "3.3.5": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "921120": 1,
+     "932100": 1,
+     "932110": 1,
+     "932115": 1,
+     "932150": 1,
+     "941100": 1,
+     "941110": 1,
+     "941160": 1,
+     "941180": 1,
+     "942190": 1,
+     "942270": 1,
+     "942360": 1,
+     "949110": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920350": 1,
+     "921120": 1,
+     "932100": 1,
+     "932110": 1,
+     "932115": 1,
+     "932150": 1,
+     "941100": 1,
+     "941110": 1,
+     "941160": 1,
+     "941180": 1,
+     "942190": 1,
+     "942270": 1,
+     "942360": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "921120": 1,
+     "932235": 1,
+     "941100": 1,
+     "941110": 1,
+     "941160": 1,
+     "941180": 1,
+     "942190": 1,
+     "942270": 1,
+     "942290": 1,
+     "949110": 1
+    }
+   }
+  },
+  "put-json-param": {
+   "file": "14-get-embedded-json.native",
+   "3.3.5": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "942190": 1,
+     "949110": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920350": 1,
+     "942190": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "941390": 1,
+     "942190": 1,
+     "949110": 1
+    }
+   }
+  },
+  "put-keyword-query": {
+   "file": "15-methods-json.native",
+   "3.3.5": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "941100": 1,
+     "941110": 1,
+     "941160": 1,
+     "942270": 1,
+     "949110": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920350": 1,
+     "941100": 1,
+     "941110": 1,
+     "941160": 1,
+     "942270": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "941100": 1,
+     "941110": 1,
+     "941160": 1,
+     "942270": 1,
+     "949110": 1
+    }
+   }
+  },
+  "put-latin1-and-overlong": {
+   "file": "13-get-non-utf8.native",
+   "3.3.5": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920250": 1,
+     "920350": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920250": 1,
+     "949110": 1
+    }
+   }
+  },
+  "put-multipart": {
+   "file": "16-methods-raw.k6",
+   "3.3.5": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "941100": 1,
+     "941110": 1,
+     "941160": 1,
+     "942270": 1,
+     "949110": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920350": 1,
+     "941100": 1,
+     "941110": 1,
+     "941160": 1,
+     "942270": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "941100": 1,
+     "941110": 1,
+     "941160": 1,
+     "942270": 1,
+     "949110": 1
+    }
+   }
+  },
+  "put-xml": {
+   "file": "16-methods-raw.k6",
+   "3.3.5": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "932115": 1,
+     "941100": 1,
+     "941110": 1,
+     "941160": 1,
+     "949110": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920350": 1,
+     "932115": 1,
+     "941100": 1,
+     "941110": 1,
+     "941160": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "941100": 1,
+     "941110": 1,
+     "941160": 1,
+     "949110": 1
+    }
+   }
+  },
+  "put-yaml": {
+   "file": "16-methods-raw.k6",
+   "3.3.5": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920420": 1,
+     "949110": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920350": 1,
+     "920420": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920420": 1,
+     "949110": 1
+    }
+   }
+  },
+  "raw-latin1-byte": {
+   "file": "19-raw-bytes-in-request-target.native",
+   "3.3.5": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920250": 1,
+     "920350": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": false,
+    "status": 200,
+    "rules": {
+     "920250": 1
+    }
+   }
+  },
+  "raw-latin1-key": {
+   "file": "19-raw-bytes-in-request-target.native",
+   "3.3.5": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920250": 1,
+     "920350": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": false,
+    "status": 200,
+    "rules": {
+     "920250": 1
+    }
+   }
+  },
+  "raw-latin1-path": {
+   "file": "19-raw-bytes-in-request-target.native",
+   "3.3.5": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920250": 1,
+     "920350": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": false,
+    "status": 200,
+    "rules": {
+     "920250": 1
+    }
+   }
+  },
+  "raw-overlong-slash": {
+   "file": "19-raw-bytes-in-request-target.native",
+   "3.3.5": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920250": 1,
+     "920350": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": false,
+    "status": 200,
+    "rules": {
+     "920250": 1
+    }
+   }
+  },
+  "raw-quotes-in-select-alert": {
+   "file": "19-raw-bytes-in-request-target.native",
+   "3.3.5": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "942190": 1,
+     "949110": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920350": 1,
+     "942190": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "941390": 1,
+     "942190": 1,
+     "949110": 1
+    }
+   }
+  },
+  "referer-with-keywords": {
+   "file": "17-other-ideas.native",
+   "3.3.5": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "941110": 1,
+     "941160": 1,
+     "949110": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920350": 1,
+     "941110": 1,
+     "941160": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "941110": 1,
+     "941160": 1,
+     "949110": 1
+    }
+   }
+  },
+  "regex-form-500-long-fields": {
+   "file": "23-payload-size-and-regex-load.k6",
+   "3.3.5": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   },
+   "3.3.5+utf8": {
+    "blocked": false,
+    "status": 200,
+    "rules": {
+     "920350": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   }
+  },
+  "regex-form-500-long-fields-put": {
+   "file": "23-payload-size-and-regex-load.k6",
+   "3.3.5": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   },
+   "3.3.5+utf8": {
+    "blocked": false,
+    "status": 200,
+    "rules": {
+     "920350": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   }
+  },
+  "regex-form-keyword-near-miss": {
+   "file": "23-payload-size-and-regex-load.k6",
+   "3.3.5": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   },
+   "3.3.5+utf8": {
+    "blocked": false,
+    "status": 200,
+    "rules": {
+     "920350": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   }
+  },
+  "regex-form-quotes": {
+   "file": "23-payload-size-and-regex-load.k6",
+   "3.3.5": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   },
+   "3.3.5+utf8": {
+    "blocked": false,
+    "status": 200,
+    "rules": {
+     "920350": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   }
+  },
+  "regex-graphql-5000-fields": {
+   "file": "23-payload-size-and-regex-load.k6",
+   "3.3.5": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920420": 1,
+     "949110": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920350": 1,
+     "920420": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920420": 1,
+     "949110": 1
+    }
+   }
+  },
+  "regex-graphql-5000-fields-put": {
+   "file": "23-payload-size-and-regex-load.k6",
+   "3.3.5": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920420": 1,
+     "949110": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920350": 1,
+     "920420": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920420": 1,
+     "949110": 1
+    }
+   }
+  },
+  "regex-json-brackets-and-parens": {
+   "file": "23-payload-size-and-regex-load.k6",
+   "3.3.5": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "933210": 1,
+     "949110": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920350": 1,
+     "933210": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   }
+  },
+  "regex-json-escaped-quotes": {
+   "file": "23-payload-size-and-regex-load.k6",
+   "3.3.5": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   },
+   "3.3.5+utf8": {
+    "blocked": false,
+    "status": 200,
+    "rules": {
+     "920350": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   }
+  },
+  "regex-json-escaped-quotes-put": {
+   "file": "23-payload-size-and-regex-load.k6",
+   "3.3.5": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   },
+   "3.3.5+utf8": {
+    "blocked": false,
+    "status": 200,
+    "rules": {
+     "920350": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   }
+  },
+  "regex-json-keyword-near-miss": {
+   "file": "23-payload-size-and-regex-load.k6",
+   "3.3.5": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   },
+   "3.3.5+utf8": {
+    "blocked": false,
+    "status": 200,
+    "rules": {
+     "920350": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   }
+  },
+  "regex-json-keyword-near-miss-put": {
+   "file": "23-payload-size-and-regex-load.k6",
+   "3.3.5": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   },
+   "3.3.5+utf8": {
+    "blocked": false,
+    "status": 200,
+    "rules": {
+     "920350": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   }
+  },
+  "regex-json-nested-arrays": {
+   "file": "23-payload-size-and-regex-load.k6",
+   "3.3.5": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   },
+   "3.3.5+utf8": {
+    "blocked": false,
+    "status": 200,
+    "rules": {
+     "920350": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   }
+  },
+  "regex-json-rows-near-limit": {
+   "file": "23-payload-size-and-regex-load.k6",
+   "3.3.5": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   },
+   "3.3.5+utf8": {
+    "blocked": false,
+    "status": 200,
+    "rules": {
+     "920350": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   }
+  },
+  "regex-json-rows-near-limit-put": {
+   "file": "23-payload-size-and-regex-load.k6",
+   "3.3.5": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   },
+   "3.3.5+utf8": {
+    "blocked": false,
+    "status": 200,
+    "rules": {
+     "920350": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   }
+  },
+  "regex-json-string-of-dots": {
+   "file": "23-payload-size-and-regex-load.k6",
+   "3.3.5": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   },
+   "3.3.5+utf8": {
+    "blocked": false,
+    "status": 200,
+    "rules": {
+     "920350": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   }
+  },
+  "regex-json-unicode-escapes": {
+   "file": "23-payload-size-and-regex-load.k6",
+   "3.3.5": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   },
+   "3.3.5+utf8": {
+    "blocked": false,
+    "status": 200,
+    "rules": {
+     "920350": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   }
+  },
+  "regex-multipart-keyword-near-miss": {
+   "file": "23-payload-size-and-regex-load.k6",
+   "3.3.5": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   },
+   "3.3.5+utf8": {
+    "blocked": false,
+    "status": 200,
+    "rules": {
+     "920350": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   }
+  },
+  "regex-multipart-long-text-field": {
+   "file": "23-payload-size-and-regex-load.k6",
+   "3.3.5": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   },
+   "3.3.5+utf8": {
+    "blocked": false,
+    "status": 200,
+    "rules": {
+     "920350": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   }
+  },
+  "regex-multipart-long-text-field-put": {
+   "file": "23-payload-size-and-regex-load.k6",
+   "3.3.5": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   },
+   "3.3.5+utf8": {
+    "blocked": false,
+    "status": 200,
+    "rules": {
+     "920350": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   }
+  },
+  "regex-query-alternating": {
+   "file": "23-payload-size-and-regex-load.k6",
+   "3.3.5": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   },
+   "3.3.5+utf8": {
+    "blocked": false,
+    "status": 200,
+    "rules": {
+     "920350": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   }
+  },
+  "regex-xml-400-items": {
+   "file": "23-payload-size-and-regex-load.k6",
+   "3.3.5": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   },
+   "3.3.5+utf8": {
+    "blocked": false,
+    "status": 200,
+    "rules": {
+     "920350": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   }
+  },
+  "regex-xml-400-items-put": {
+   "file": "23-payload-size-and-regex-load.k6",
+   "3.3.5": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   },
+   "3.3.5+utf8": {
+    "blocked": false,
+    "status": 200,
+    "rules": {
+     "920350": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   }
+  },
+  "regex-xml-8000-entities": {
+   "file": "23-payload-size-and-regex-load.k6",
+   "3.3.5": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   },
+   "3.3.5+utf8": {
+    "blocked": false,
+    "status": 200,
+    "rules": {
+     "920350": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   }
+  },
+  "regex-xml-keyword-near-miss": {
+   "file": "23-payload-size-and-regex-load.k6",
+   "3.3.5": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   },
+   "3.3.5+utf8": {
+    "blocked": false,
+    "status": 200,
+    "rules": {
+     "920350": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   }
+  },
+  "regex-yaml-800-rows": {
+   "file": "23-payload-size-and-regex-load.k6",
+   "3.3.5": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920420": 1,
+     "949110": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920350": 1,
+     "920420": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920420": 1,
+     "949110": 1
+    }
+   }
+  },
+  "regex-yaml-800-rows-put": {
+   "file": "23-payload-size-and-regex-load.k6",
+   "3.3.5": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920420": 1,
+     "949110": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920350": 1,
+     "920420": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920420": 1,
+     "949110": 1
+    }
+   }
+  },
+  "regex-yaml-long-line": {
+   "file": "23-payload-size-and-regex-load.k6",
+   "3.3.5": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920420": 1,
+     "949110": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920350": 1,
+     "920420": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920420": 1,
+     "949110": 1
+    }
+   }
+  },
+  "relative-links-in-markdown": {
+   "file": "17-other-ideas.native",
+   "3.3.5": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "930100": 1,
+     "930110": 2,
+     "930120": 1,
+     "933210": 1,
+     "949110": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920350": 1,
+     "930100": 1,
+     "930110": 2,
+     "930120": 1,
+     "933210": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "930100": 1,
+     "930110": 2,
+     "930120": 1,
+     "949110": 1
+    }
+   }
+  },
+  "resp-aspnet-error-page": {
+   "file": "24-response-rules.k6",
+   "3.3.5": {
+    "blocked": true,
+    "status": 200,
+    "rules": {},
+    "delivered": "intact",
+    "outbound_score": 8
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 200,
+    "rules": {
+     "920350": 1
+    },
+    "delivered": "intact"
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 200,
+    "rules": {
+     "954100": 1,
+     "954130": 1,
+     "959100": 1
+    },
+    "delivered": "intact"
+   }
+  },
+  "resp-control-json-with-keywords": {
+   "file": "24-response-rules.k6",
+   "3.3.5": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   },
+   "3.3.5+utf8": {
+    "blocked": false,
+    "status": 200,
+    "rules": {
+     "920350": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   }
+  },
+  "resp-control-plain-page": {
+   "file": "24-response-rules.k6",
+   "3.3.5": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   },
+   "3.3.5+utf8": {
+    "blocked": false,
+    "status": 200,
+    "rules": {
+     "920350": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   }
+  },
+  "resp-database-error-article": {
+   "file": "24-response-rules.k6",
+   "3.3.5": {
+    "blocked": true,
+    "status": 200,
+    "rules": {},
+    "delivered": "intact",
+    "outbound_score": 19
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 200,
+    "rules": {
+     "920350": 1
+    },
+    "delivered": "intact"
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 200,
+    "rules": {
+     "951120": 1,
+     "951220": 1,
+     "951230": 1,
+     "959100": 1
+    },
+    "delivered": "intact"
+   }
+  },
+  "resp-directory-listing": {
+   "file": "24-response-rules.k6",
+   "3.3.5": {
+    "blocked": true,
+    "status": 200,
+    "rules": {},
+    "delivered": "intact",
+    "outbound_score": 4
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 200,
+    "rules": {
+     "920350": 1
+    },
+    "delivered": "intact"
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 200,
+    "rules": {
+     "950130": 1,
+     "959100": 1
+    },
+    "delivered": "intact"
+   }
+  },
+  "resp-framework-version-headers": {
+   "file": "24-response-rules.k6",
+   "3.3.5": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   },
+   "3.3.5+utf8": {
+    "blocked": false,
+    "status": 200,
+    "rules": {
+     "920350": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   }
+  },
+  "resp-iis-paths-runbook": {
+   "file": "24-response-rules.k6",
+   "3.3.5": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   },
+   "3.3.5+utf8": {
+    "blocked": false,
+    "status": 200,
+    "rules": {
+     "920350": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 200,
+    "rules": {
+     "954100": 1,
+     "959100": 1
+    },
+    "delivered": "intact"
+   }
+  },
+  "resp-java-stack-trace-doc": {
+   "file": "24-response-rules.k6",
+   "3.3.5": {
+    "blocked": true,
+    "status": 200,
+    "rules": {},
+    "delivered": "intact",
+    "outbound_score": 4
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 200,
+    "rules": {
+     "920350": 1
+    },
+    "delivered": "intact"
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 200,
+    "rules": {
+     "952110": 1,
+     "959100": 1
+    },
+    "delivered": "intact"
+   }
+  },
+  "resp-java-tutorial": {
+   "file": "24-response-rules.k6",
+   "3.3.5": {
+    "blocked": true,
+    "status": 200,
+    "rules": {},
+    "delivered": "intact",
+    "outbound_score": 4
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 200,
+    "rules": {
+     "920350": 1
+    },
+    "delivered": "intact"
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 200,
+    "rules": {
+     "952110": 1,
+     "959100": 1
+    },
+    "delivered": "intact"
+   }
+  },
+  "resp-log-tail": {
+   "file": "24-response-rules.k6",
+   "3.3.5": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   },
+   "3.3.5+utf8": {
+    "blocked": false,
+    "status": 200,
+    "rules": {
+     "920350": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 200,
+    "rules": {
+     "953100": 1,
+     "959100": 1
+    },
+    "delivered": "intact"
+   }
+  },
+  "resp-php-status-page": {
+   "file": "24-response-rules.k6",
+   "3.3.5": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   },
+   "3.3.5+utf8": {
+    "blocked": false,
+    "status": 200,
+    "rules": {
+     "920350": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 200,
+    "rules": {
+     "953130": 1,
+     "959100": 1
+    },
+    "delivered": "intact"
+   }
+  },
+  "resp-php-tutorial": {
+   "file": "24-response-rules.k6",
+   "3.3.5": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   },
+   "3.3.5+utf8": {
+    "blocked": false,
+    "status": 200,
+    "rules": {
+     "920350": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   }
+  },
+  "resp-ruby-tutorial": {
+   "file": "24-response-rules.k6",
+   "3.3.5": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   },
+   "3.3.5+utf8": {
+    "blocked": false,
+    "status": 200,
+    "rules": {
+     "920350": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 200,
+    "rules": {
+     "956100": 1,
+     "959100": 1
+    },
+    "delivered": "intact"
+   }
+  },
+  "resp-webshell-awareness-page": {
+   "file": "24-response-rules.k6",
+   "3.3.5": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   },
+   "3.3.5+utf8": {
+    "blocked": false,
+    "status": 200,
+    "rules": {
+     "920350": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   }
+  },
+  "shell-in-a-support-ticket": {
+   "file": "17-other-ideas.native",
+   "3.3.5": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "930120": 1,
+     "932100": 1,
+     "932105": 1,
+     "949110": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920350": 1,
+     "930120": 1,
+     "932100": 1,
+     "932105": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "930120": 1,
+     "932235": 1,
+     "932260": 1,
+     "949110": 1
+    }
+   }
+  },
+  "sql-in-a-tutorial": {
+   "file": "17-other-ideas.native",
+   "3.3.5": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "932115": 1,
+     "949110": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920350": 1,
+     "932115": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   }
+  },
+  "stream-chunked-html-article": {
+   "file": "25-streaming.k6",
+   "3.3.5": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   },
+   "3.3.5+utf8": {
+    "blocked": false,
+    "status": 200,
+    "rules": {
+     "920350": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   }
+  },
+  "stream-control-range": {
+   "file": "25-streaming.k6",
+   "3.3.5": {
+    "blocked": false,
+    "status": 206,
+    "rules": {}
+   },
+   "3.3.5+utf8": {
+    "blocked": false,
+    "status": 206,
+    "rules": {
+     "920350": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": false,
+    "status": 206,
+    "rules": {}
+   }
+  },
+  "stream-head-video-segment": {
+   "file": "25-streaming.k6",
+   "3.3.5": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   },
+   "3.3.5+utf8": {
+    "blocked": false,
+    "status": 200,
+    "rules": {
+     "920350": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   }
+  },
+  "stream-long-poll": {
+   "file": "25-streaming.k6",
+   "3.3.5": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   },
+   "3.3.5+utf8": {
+    "blocked": false,
+    "status": 200,
+    "rules": {
+     "920350": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   }
+  },
+  "stream-progressive-download": {
+   "file": "25-streaming.k6",
+   "3.3.5": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   },
+   "3.3.5+utf8": {
+    "blocked": false,
+    "status": 200,
+    "rules": {
+     "920350": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   }
+  },
+  "stream-range-middle": {
+   "file": "25-streaming.k6",
+   "3.3.5": {
+    "blocked": false,
+    "status": 206,
+    "rules": {}
+   },
+   "3.3.5+utf8": {
+    "blocked": false,
+    "status": 206,
+    "rules": {
+     "920350": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": false,
+    "status": 206,
+    "rules": {}
+   }
+  },
+  "stream-range-open-ended": {
+   "file": "25-streaming.k6",
+   "3.3.5": {
+    "blocked": false,
+    "status": 206,
+    "rules": {}
+   },
+   "3.3.5+utf8": {
+    "blocked": false,
+    "status": 206,
+    "rules": {
+     "920350": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": false,
+    "status": 206,
+    "rules": {}
+   }
+  },
+  "stream-range-post-with-keywords": {
+   "file": "25-streaming.k6",
+   "3.3.5": {
+    "blocked": false,
+    "status": 206,
+    "rules": {}
+   },
+   "3.3.5+utf8": {
+    "blocked": false,
+    "status": 206,
+    "rules": {
+     "920350": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": false,
+    "status": 206,
+    "rules": {}
+   }
+  },
+  "stream-server-sent-events": {
+   "file": "25-streaming.k6",
+   "3.3.5": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   },
+   "3.3.5+utf8": {
+    "blocked": false,
+    "status": 200,
+    "rules": {
+     "920350": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   }
+  },
+  "stream-video-segment": {
+   "file": "25-streaming.k6",
+   "3.3.5": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   },
+   "3.3.5+utf8": {
+    "blocked": false,
+    "status": 200,
+    "rules": {
+     "920350": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   }
+  },
+  "two-content-type-lines-json": {
+   "file": "08-multiple-content-types.native",
+   "3.3.5": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920620": 1,
+     "949110": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920350": 1,
+     "920620": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920620": 1,
+     "949110": 1
+    }
+   }
+  },
+  "two-content-type-lines-multipart": {
+   "file": "08-multiple-content-types.native",
+   "3.3.5": {
+    "blocked": true,
+    "status": 400,
+    "rules": {
+     "200002": 1,
+     "920620": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 400,
+    "rules": {
+     "200002": 1,
+     "920620": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 400,
+    "rules": {
+     "200002": 1,
+     "920620": 1
+    }
+   }
+  },
+  "up-all-six-delete": {
+   "file": "27-multipart-file-uploads.k6",
+   "3.3.5": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   },
+   "3.3.5+utf8": {
+    "blocked": false,
+    "status": 200,
+    "rules": {
+     "920350": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "932180": 1,
+     "949110": 1
+    }
+   }
+  },
+  "up-all-six-patch": {
+   "file": "27-multipart-file-uploads.k6",
+   "3.3.5": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   },
+   "3.3.5+utf8": {
+    "blocked": false,
+    "status": 200,
+    "rules": {
+     "920350": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "932180": 1,
+     "949110": 1
+    }
+   }
+  },
+  "up-all-six-post": {
+   "file": "27-multipart-file-uploads.k6",
+   "3.3.5": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   },
+   "3.3.5+utf8": {
+    "blocked": false,
+    "status": 200,
+    "rules": {
+     "920350": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "932180": 1,
+     "949110": 1
+    }
+   }
+  },
+  "up-all-six-put": {
+   "file": "27-multipart-file-uploads.k6",
+   "3.3.5": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   },
+   "3.3.5+utf8": {
+    "blocked": false,
+    "status": 200,
+    "rules": {
+     "920350": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "932180": 1,
+     "949110": 1
+    }
+   }
+  },
+  "up-field-with-keywords-and-a-file": {
+   "file": "27-multipart-file-uploads.k6",
+   "3.3.5": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "942270": 1,
+     "949110": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920350": 1,
+     "942270": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "942270": 1,
+     "949110": 1
+    }
+   }
+  },
+  "up-file-over-128kb": {
+   "file": "27-multipart-file-uploads.k6",
+   "3.3.5": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   },
+   "3.3.5+utf8": {
+    "blocked": false,
+    "status": 200,
+    "rules": {
+     "920350": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   }
+  },
+  "up-graphql": {
+   "file": "27-multipart-file-uploads.k6",
+   "3.3.5": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   },
+   "3.3.5+utf8": {
+    "blocked": false,
+    "status": 200,
+    "rules": {
+     "920350": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   }
+  },
+  "up-multipart": {
+   "file": "27-multipart-file-uploads.k6",
+   "3.3.5": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   },
+   "3.3.5+utf8": {
+    "blocked": false,
+    "status": 200,
+    "rules": {
+     "920350": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   }
+  },
+  "up-nested_json": {
+   "file": "27-multipart-file-uploads.k6",
+   "3.3.5": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   },
+   "3.3.5+utf8": {
+    "blocked": false,
+    "status": 200,
+    "rules": {
+     "920350": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   }
+  },
+  "up-urlencoded": {
+   "file": "27-multipart-file-uploads.k6",
+   "3.3.5": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   },
+   "3.3.5+utf8": {
+    "blocked": false,
+    "status": 200,
+    "rules": {
+     "920350": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   }
+  },
+  "up-xml": {
+   "file": "27-multipart-file-uploads.k6",
+   "3.3.5": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   },
+   "3.3.5+utf8": {
+    "blocked": false,
+    "status": 200,
+    "rules": {
+     "920350": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   }
+  },
+  "up-yaml": {
+   "file": "27-multipart-file-uploads.k6",
+   "3.3.5": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   },
+   "3.3.5+utf8": {
+    "blocked": false,
+    "status": 200,
+    "rules": {
+     "920350": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "932180": 1,
+     "949110": 1
+    }
+   }
+  },
+  "uri-base64-json-param": {
+   "file": "20-uri-entropy.k6",
+   "3.3.5": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   },
+   "3.3.5+utf8": {
+    "blocked": false,
+    "status": 200,
+    "rules": {
+     "920350": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   }
+  },
+  "uri-base64url-path-segment": {
+   "file": "20-uri-entropy.k6",
+   "3.3.5": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   },
+   "3.3.5+utf8": {
+    "blocked": false,
+    "status": 200,
+    "rules": {
+     "920350": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   }
+  },
+  "uri-cache-busting-digests": {
+   "file": "20-uri-entropy.k6",
+   "3.3.5": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   },
+   "3.3.5+utf8": {
+    "blocked": false,
+    "status": 200,
+    "rules": {
+     "920350": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   }
+  },
+  "uri-encoded-redirect-param": {
+   "file": "20-uri-entropy.k6",
+   "3.3.5": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   },
+   "3.3.5+utf8": {
+    "blocked": false,
+    "status": 200,
+    "rules": {
+     "920350": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   }
+  },
+  "uri-hashed-asset-name": {
+   "file": "20-uri-entropy.k6",
+   "3.3.5": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   },
+   "3.3.5+utf8": {
+    "blocked": false,
+    "status": 200,
+    "rules": {
+     "920350": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   }
+  },
+  "uri-ids-in-path": {
+   "file": "20-uri-entropy.k6",
+   "3.3.5": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   },
+   "3.3.5+utf8": {
+    "blocked": false,
+    "status": 200,
+    "rules": {
+     "920350": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   }
+  },
+  "uri-jwt-in-query": {
+   "file": "20-uri-entropy.k6",
+   "3.3.5": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   },
+   "3.3.5+utf8": {
+    "blocked": false,
+    "status": 200,
+    "rules": {
+     "920350": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   }
+  },
+  "uri-next-image-proxy": {
+   "file": "20-uri-entropy.k6",
+   "3.3.5": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   },
+   "3.3.5+utf8": {
+    "blocked": false,
+    "status": 200,
+    "rules": {
+     "920350": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   }
+  },
+  "uri-opaque-ids-in-four-params": {
+   "file": "20-uri-entropy.k6",
+   "3.3.5": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   },
+   "3.3.5+utf8": {
+    "blocked": false,
+    "status": 200,
+    "rules": {
+     "920350": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   }
+  },
+  "uri-presigned-s3-url": {
+   "file": "20-uri-entropy.k6",
+   "3.3.5": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   },
+   "3.3.5+utf8": {
+    "blocked": false,
+    "status": 200,
+    "rules": {
+     "920350": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   }
+  },
+  "uri-signed-hls-playlist": {
+   "file": "20-uri-entropy.k6",
+   "3.3.5": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   },
+   "3.3.5+utf8": {
+    "blocked": false,
+    "status": 200,
+    "rules": {
+     "920350": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   }
+  },
+  "uri-two-hashes-in-path": {
+   "file": "20-uri-entropy.k6",
+   "3.3.5": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   },
+   "3.3.5+utf8": {
+    "blocked": false,
+    "status": 200,
+    "rules": {
+     "920350": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   }
+  },
+  "uri-video-watch": {
+   "file": "20-uri-entropy.k6",
+   "3.3.5": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   },
+   "3.3.5+utf8": {
+    "blocked": false,
+    "status": 200,
+    "rules": {
+     "920350": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   }
+  },
+  "v33-json-list-with-union-in-tag": {
+   "file": "26-crs-3-3-vs-4-31.k6",
+   "3.3.5": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "942190": 1,
+     "949110": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920350": 1,
+     "942190": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   }
+  },
+  "v33-log-search-for-scanner-strings": {
+   "file": "26-crs-3-3-vs-4-31.k6",
+   "3.3.5": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "913120": 1,
+     "949110": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "913120": 1,
+     "920350": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   }
+  },
+  "v33-markdown-link-in-comment": {
+   "file": "26-crs-3-3-vs-4-31.k6",
+   "3.3.5": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "933210": 1,
+     "949110": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920350": 1,
+     "933210": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   }
+  },
+  "v33-percent-u-legacy-search": {
+   "file": "26-crs-3-3-vs-4-31.k6",
+   "3.3.5": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920220": 1,
+     "920240": 1,
+     "949110": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920220": 1,
+     "920240": 1,
+     "920350": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   }
+  },
+  "v4-ai-assistant-config-path": {
+   "file": "26-crs-3-3-vs-4-31.k6",
+   "3.3.5": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   },
+   "3.3.5+utf8": {
+    "blocked": false,
+    "status": 200,
+    "rules": {
+     "920350": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "930130": 1,
+     "930140": 1,
+     "949110": 1
+    }
+   }
+  },
+  "v4-ai-assistant-rules-path": {
+   "file": "26-crs-3-3-vs-4-31.k6",
+   "3.3.5": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   },
+   "3.3.5+utf8": {
+    "blocked": false,
+    "status": 200,
+    "rules": {
+     "920350": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "930140": 1,
+     "949110": 1
+    }
+   }
+  },
+  "v4-alert-in-prose": {
+   "file": "26-crs-3-3-vs-4-31.k6",
+   "3.3.5": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   },
+   "3.3.5+utf8": {
+    "blocked": false,
+    "status": 200,
+    "rules": {
+     "920350": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "941390": 1,
+     "949110": 1
+    }
+   }
+  },
+  "v4-approx-delta-in-report": {
+   "file": "26-crs-3-3-vs-4-31.k6",
+   "3.3.5": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   },
+   "3.3.5+utf8": {
+    "blocked": false,
+    "status": 200,
+    "rules": {
+     "920350": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "932270": 1,
+     "949110": 1
+    }
+   }
+  },
+  "v4-confirm-in-ui-label": {
+   "file": "26-crs-3-3-vs-4-31.k6",
+   "3.3.5": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   },
+   "3.3.5+utf8": {
+    "blocked": false,
+    "status": 200,
+    "rules": {
+     "920350": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "941390": 1,
+     "949110": 1
+    }
+   }
+  },
+  "v4-console-log-in-snippet": {
+   "file": "26-crs-3-3-vs-4-31.k6",
+   "3.3.5": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   },
+   "3.3.5+utf8": {
+    "blocked": false,
+    "status": 200,
+    "rules": {
+     "920350": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "934100": 1,
+     "941390": 1,
+     "949110": 1
+    }
+   }
+  },
+  "v4-control-latin1-one-field": {
+   "file": "26-crs-3-3-vs-4-31.k6",
+   "3.3.5": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920250": 1,
+     "920350": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": false,
+    "status": 200,
+    "rules": {
+     "920250": 1
+    }
+   }
+  },
+  "v4-ejs-include-in-template": {
+   "file": "26-crs-3-3-vs-4-31.k6",
+   "3.3.5": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   },
+   "3.3.5+utf8": {
+    "blocked": false,
+    "status": 200,
+    "rules": {
+     "920350": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "934200": 1,
+     "949110": 1
+    }
+   }
+  },
+  "v4-fetch-in-snippet": {
+   "file": "26-crs-3-3-vs-4-31.k6",
+   "3.3.5": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   },
+   "3.3.5+utf8": {
+    "blocked": false,
+    "status": 200,
+    "rules": {
+     "920350": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "941390": 1,
+     "949110": 1
+    }
+   }
+  },
+  "v4-glob-brace-in-scan-config": {
+   "file": "26-crs-3-3-vs-4-31.k6",
+   "3.3.5": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   },
+   "3.3.5+utf8": {
+    "blocked": false,
+    "status": 200,
+    "rules": {
+     "920350": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "932280": 1,
+     "949110": 1
+    }
+   }
+  },
+  "v4-import-in-ui-label": {
+   "file": "26-crs-3-3-vs-4-31.k6",
+   "3.3.5": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   },
+   "3.3.5+utf8": {
+    "blocked": false,
+    "status": 200,
+    "rules": {
+     "920350": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "941390": 1,
+     "949110": 1
+    }
+   }
+  },
+  "v4-jinja-arithmetic-in-template": {
+   "file": "26-crs-3-3-vs-4-31.k6",
+   "3.3.5": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   },
+   "3.3.5+utf8": {
+    "blocked": false,
+    "status": 200,
+    "rules": {
+     "920350": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "934200": 1,
+     "949110": 1
+    }
+   }
+  },
+  "v4-jinja-filter-in-template": {
+   "file": "26-crs-3-3-vs-4-31.k6",
+   "3.3.5": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   },
+   "3.3.5+utf8": {
+    "blocked": false,
+    "status": 200,
+    "rules": {
+     "920350": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "934200": 1,
+     "949110": 1
+    }
+   }
+  },
+  "v4-latin1-two-fields": {
+   "file": "26-crs-3-3-vs-4-31.k6",
+   "3.3.5": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920250": 1,
+     "920350": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920250": 1,
+     "949110": 1
+    }
+   }
+  },
+  "v4-localhost-webhook": {
+   "file": "26-crs-3-3-vs-4-31.k6",
+   "3.3.5": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   },
+   "3.3.5+utf8": {
+    "blocked": false,
+    "status": 200,
+    "rules": {
+     "920350": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "934110": 1,
+     "934190": 1,
+     "949110": 1
+    }
+   }
+  },
+  "v4-metadata-address-in-note": {
+   "file": "26-crs-3-3-vs-4-31.k6",
+   "3.3.5": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   },
+   "3.3.5+utf8": {
+    "blocked": false,
+    "status": 200,
+    "rules": {
+     "920350": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "934110": 1,
+     "949110": 1
+    }
+   }
+  },
+  "v4-proto-in-developer-note": {
+   "file": "26-crs-3-3-vs-4-31.k6",
+   "3.3.5": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   },
+   "3.3.5+utf8": {
+    "blocked": false,
+    "status": 200,
+    "rules": {
+     "920350": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "934130": 1,
+     "949110": 1
+    }
+   }
+  },
+  "v4-ruby-interpolation-in-template": {
+   "file": "26-crs-3-3-vs-4-31.k6",
+   "3.3.5": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   },
+   "3.3.5+utf8": {
+    "blocked": false,
+    "status": 200,
+    "rules": {
+     "920350": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "934200": 1,
+     "949110": 1
+    }
+   }
+  },
+  "v4-set-timeout-in-form": {
+   "file": "26-crs-3-3-vs-4-31.k6",
+   "3.3.5": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   },
+   "3.3.5+utf8": {
+    "blocked": false,
+    "status": 200,
+    "rules": {
+     "920350": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "941390": 1,
+     "949110": 1
+    }
+   }
+  },
+  "whole-form": {
+   "file": "22-chunked-requests.native",
+   "3.3.5": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "942270": 1,
+     "949110": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920350": 1,
+     "942270": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "942270": 1,
+     "949110": 1
+    }
+   }
+  },
+  "whole-graphql": {
+   "file": "22-chunked-requests.native",
+   "3.3.5": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920420": 1,
+     "949110": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920350": 1,
+     "920420": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920420": 1,
+     "949110": 1
+    }
+   }
+  },
+  "whole-json": {
+   "file": "22-chunked-requests.native",
+   "3.3.5": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "942270": 1,
+     "949110": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920350": 1,
+     "942270": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "942270": 1,
+     "949110": 1
+    }
+   }
+  },
+  "whole-multipart": {
+   "file": "22-chunked-requests.native",
+   "3.3.5": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "932100": 1,
+     "932110": 1,
+     "932115": 1,
+     "941100": 1,
+     "941110": 1,
+     "941160": 1,
+     "941180": 1,
+     "942190": 1,
+     "942270": 1,
+     "949110": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920350": 1,
+     "932100": 1,
+     "932110": 1,
+     "932115": 1,
+     "941100": 1,
+     "941110": 1,
+     "941160": 1,
+     "941180": 1,
+     "942190": 1,
+     "942270": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "921120": 1,
+     "932235": 1,
+     "941100": 1,
+     "941110": 1,
+     "941160": 1,
+     "941180": 1,
+     "942190": 1,
+     "942270": 1,
+     "942290": 1,
+     "949110": 1
+    }
+   }
+  },
+  "whole-xml": {
+   "file": "22-chunked-requests.native",
+   "3.3.5": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "932115": 1,
+     "941100": 1,
+     "941110": 1,
+     "941160": 1,
+     "949110": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920350": 1,
+     "932115": 1,
+     "941100": 1,
+     "941110": 1,
+     "941160": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "941100": 1,
+     "941110": 1,
+     "941160": 1,
+     "949110": 1
+    }
+   }
+  },
+  "whole-yaml": {
+   "file": "22-chunked-requests.native",
+   "3.3.5": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920420": 1,
+     "949110": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920350": 1,
+     "920420": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920420": 1,
+     "949110": 1
+    }
+   }
+  },
+  "xml-nested-10-levels-attributes": {
+   "file": "03-xml-embedded.k6",
+   "3.3.5": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "932115": 1,
+     "941100": 1,
+     "941110": 1,
+     "941160": 1,
+     "949110": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920350": 1,
+     "932115": 1,
+     "941100": 1,
+     "941110": 1,
+     "941160": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "941100": 1,
+     "941110": 1,
+     "941160": 1,
+     "949110": 1
+    }
+   }
+  },
+  "xml-soap-style-all-six": {
+   "file": "03-xml-embedded.k6",
+   "3.3.5": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "921120": 1,
+     "932100": 1,
+     "932110": 1,
+     "932115": 1,
+     "932150": 1,
+     "941100": 1,
+     "941110": 1,
+     "941160": 1,
+     "942190": 1,
+     "942270": 1,
+     "942360": 1,
+     "949110": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920350": 1,
+     "921120": 1,
+     "932100": 1,
+     "932110": 1,
+     "932115": 1,
+     "932150": 1,
+     "941100": 1,
+     "941110": 1,
+     "941160": 1,
+     "942190": 1,
+     "942270": 1,
+     "942360": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "921120": 1,
+     "932235": 1,
+     "941100": 1,
+     "941110": 1,
+     "941160": 1,
+     "942190": 1,
+     "942270": 1,
+     "942290": 1,
+     "949110": 1
+    }
+   }
+  },
+  "xml-with-256-pairs": {
+   "file": "03-xml-embedded.k6",
+   "3.3.5": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "941100": 1,
+     "941110": 1,
+     "941160": 1,
+     "942270": 1,
+     "949110": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920350": 1,
+     "941100": 1,
+     "941110": 1,
+     "941160": 1,
+     "942270": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "941100": 1,
+     "941110": 1,
+     "941160": 1,
+     "942270": 1,
+     "949110": 1
+    }
+   }
+  },
+  "xml-with-graphql": {
+   "file": "03-xml-embedded.k6",
+   "3.3.5": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "932100": 1,
+     "932115": 1,
+     "942190": 1,
+     "949110": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920350": 1,
+     "932100": 1,
+     "932115": 1,
+     "942190": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "932235": 1,
+     "942290": 1,
+     "949110": 1
+    }
+   }
+  },
+  "xml-with-multipart": {
+   "file": "03-xml-embedded.k6",
+   "3.3.5": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "921120": 1,
+     "941100": 1,
+     "941110": 1,
+     "941160": 1,
+     "942270": 1,
+     "949110": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920350": 1,
+     "921120": 1,
+     "941100": 1,
+     "941110": 1,
+     "941160": 1,
+     "942270": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "921120": 1,
+     "941100": 1,
+     "941110": 1,
+     "941160": 1,
+     "942270": 1,
+     "949110": 1
+    }
+   }
+  },
+  "xml-with-nested-json": {
+   "file": "03-xml-embedded.k6",
+   "3.3.5": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "932115": 1,
+     "942190": 1,
+     "942270": 1,
+     "942360": 1,
+     "949110": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920350": 1,
+     "932115": 1,
+     "942190": 1,
+     "942270": 1,
+     "942360": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "932235": 1,
+     "942190": 1,
+     "942270": 1,
+     "949110": 1
+    }
+   }
+  },
+  "xml-with-yaml": {
+   "file": "03-xml-embedded.k6",
+   "3.3.5": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "932100": 1,
+     "932110": 1,
+     "932115": 1,
+     "932150": 1,
+     "942360": 1,
+     "949110": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920350": 1,
+     "932100": 1,
+     "932110": 1,
+     "932115": 1,
+     "932150": 1,
+     "942360": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "932235": 1,
+     "949110": 1
+    }
+   }
+  },
+  "yaml-nested-10-levels": {
+   "file": "05-yaml-embedded.k6",
+   "3.3.5": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920420": 1,
+     "949110": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920350": 1,
+     "920420": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920420": 1,
+     "949110": 1
+    }
+   }
+  },
+  "yaml-plain-document": {
+   "file": "05-yaml-embedded.k6",
+   "3.3.5": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920420": 1,
+     "949110": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920350": 1,
+     "920420": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920420": 1,
+     "949110": 1
+    }
+   }
+  },
+  "yaml-with-256-pairs": {
+   "file": "05-yaml-embedded.k6",
+   "3.3.5": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920420": 1,
+     "949110": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920350": 1,
+     "920420": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920420": 1,
+     "949110": 1
+    }
+   }
+  },
+  "yaml-with-graphql": {
+   "file": "05-yaml-embedded.k6",
+   "3.3.5": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920420": 1,
+     "949110": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920350": 1,
+     "920420": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920420": 1,
+     "949110": 1
+    }
+   }
+  },
+  "yaml-with-json": {
+   "file": "05-yaml-embedded.k6",
+   "3.3.5": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920420": 1,
+     "949110": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920350": 1,
+     "920420": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920420": 1,
+     "949110": 1
+    }
+   }
+  },
+  "yaml-with-multipart": {
+   "file": "05-yaml-embedded.k6",
+   "3.3.5": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920420": 1,
+     "949110": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920350": 1,
+     "920420": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920420": 1,
+     "949110": 1
+    }
+   }
+  },
+  "yaml-with-xml": {
+   "file": "05-yaml-embedded.k6",
+   "3.3.5": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920420": 1,
+     "949110": 1
+    }
+   },
+   "3.3.5+utf8": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920350": 1,
+     "920420": 1,
+     "949110": 1
+    }
+   },
+   "4.31.0": {
+    "blocked": true,
+    "status": 403,
+    "rules": {
+     "920420": 1,
+     "949110": 1
+    }
+   }
+  }
+ }
+}

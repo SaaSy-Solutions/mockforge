@@ -8,17 +8,22 @@ default_stages: [pre-commit]
 repos:
 - repo: local
   hooks:
+  # The request bodies of the WAF false-positive example pack
+  # (examples/waf-false-positives/bodies/) are sent byte for byte, so the three
+  # fixers below leave that directory alone: its multipart bodies end every
+  # line with CRLF as the format requires, and a body ends where its generator
+  # ends it (#79).
   - id: trailing-whitespace
     name: trailing-whitespace
     entry: python3 scripts/precommit/offline_checks.py trailing-whitespace
     language: system
-    exclude: ^(book/|crates/mockforge-ui/ui/dist/)
+    exclude: ^(book/|crates/mockforge-ui/ui/dist/|examples/waf-false-positives/bodies/)
     types: [text]
   - id: end-of-file-fixer
     name: end-of-file-fixer
     entry: python3 scripts/precommit/offline_checks.py end-of-file-fixer
     language: system
-    exclude: ^(book/|crates/mockforge-ui/ui/dist/)
+    exclude: ^(book/|crates/mockforge-ui/ui/dist/|examples/waf-false-positives/bodies/)
     types: [text]
   - id: check-toml
     name: check-toml
@@ -44,6 +49,7 @@ repos:
     name: mixed-line-ending
     entry: python3 scripts/precommit/offline_checks.py mixed-line-ending
     language: system
+    exclude: ^examples/waf-false-positives/bodies/
     types: [text]
   - id: check-executables-have-shebangs
     name: check-executables-have-shebangs

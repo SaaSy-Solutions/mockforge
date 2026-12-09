@@ -1,0 +1,345 @@
+# Request bodies sent with Transfer-Encoding: chunked (#79).
+#
+# Streaming and mobile clients, and some proxies, send a body in chunks instead of
+# with a Content-Length. A WAF has to put the pieces back together before it can
+# judge the content. So every keyword body is here twice: whole-* sends it in one
+# piece with a Content-Length, and the chunked-* cases send the same bytes in chunks
+# of different sizes, paced, with a chunk extension and with trailer fields.
+#
+# What to expect:
+#   - the two controls pass;
+#   - a chunked-* case is flagged exactly like its whole-* twin. Stock CRS does that:
+#     it reassembles the body first and then applies the same rules;
+#   - a chunked-* case that passes while its whole-* twin is blocked is a BYPASS: the
+#     WAF does not look at chunked bodies. That is not a false positive, but this is
+#     where it shows;
+#   - a blocked control means the WAF is blocking the framing itself.
+#
+# `chunked` sets the chunk size, an optional pause between chunks, a chunk extension
+# and trailer fields. The engine writes the framing itself through its raw HTTP
+# client, so the chunks go out exactly as written.
+#
+# Native executor only (the default). k6 decides the framing of a request body itself, so `chunked` is refused under --use-k6.
+#   mockforge bench --conformance --conformance-custom checks/22-chunked-requests.native.yaml \
+#     --target https://your-waf.example.com --export-requests --output results/22-chunked-requests
+# expected_status 200 means "the backend accepted it". A WAF block (403, 406,
+# a challenge page...) on any of these is a false positive.
+
+custom_checks:
+  # CONTROL: a small plain JSON body in 16-byte chunks. A WAF reassembles a chunked
+  # body and judges it like any other, so this one has to pass.
+  - name: 'custom:chunked-control-plain-json'
+    method: POST
+    path: '/waf-fp/chunked/control'
+    expected_status: 200
+    headers:
+      X-Waf-Fp-Case: 'chunked-control-plain-json'
+      Content-Type: 'application/json'
+    body: |-
+      {
+        "note": "hello",
+        "count": 3
+      }
+    chunked:
+      size: 16
+  # CONTROL: a two-field form in 5-byte chunks
+  - name: 'custom:chunked-control-plain-form'
+    method: POST
+    path: '/waf-fp/chunked/control-form'
+    expected_status: 200
+    headers:
+      X-Waf-Fp-Case: 'chunked-control-plain-form'
+      Content-Type: 'application/x-www-form-urlencoded'
+    body: |-
+      name=chair&qty=3
+    chunked:
+      size: 5
+  # a keyword body sent in ONE piece, with a Content-Length. It is the twin of the
+  # chunked-json-* cases, which send these bytes in chunks. Stock CRS flags it by 942270.
+  - name: 'custom:whole-json'
+    method: POST
+    path: '/waf-fp/chunked/whole-json'
+    expected_status: 200
+    headers:
+      X-Waf-Fp-Case: 'whole-json'
+      Content-Type: 'application/json'
+    body: |-
+      {
+        "note": "meet at Union Station, then select a seat from the map",
+        "items": [
+          {
+            "name": "Chair",
+            "qty": 2
+          },
+          {
+            "name": "Lamp",
+            "qty": 1
+          }
+        ],
+        "status": "select a type, then alert the team"
+      }
+  # JSON with keyword prose in 7-byte chunks: every keyword is split across chunk boundaries
+  - name: 'custom:chunked-json-small-chunks'
+    method: POST
+    path: '/waf-fp/chunked/json-small-chunks'
+    expected_status: 200
+    headers:
+      X-Waf-Fp-Case: 'chunked-json-small-chunks'
+      Content-Type: 'application/json'
+    body: |-
+      {
+        "note": "meet at Union Station, then select a seat from the map",
+        "items": [
+          {
+            "name": "Chair",
+            "qty": 2
+          },
+          {
+            "name": "Lamp",
+            "qty": 1
+          }
+        ],
+        "status": "select a type, then alert the team"
+      }
+    chunked:
+      size: 7
+  # the same JSON over PUT, one byte per chunk (hundreds of chunks)
+  - name: 'custom:chunked-json-byte-at-a-time'
+    method: PUT
+    path: '/waf-fp/chunked/json-byte-at-a-time'
+    expected_status: 200
+    headers:
+      X-Waf-Fp-Case: 'chunked-json-byte-at-a-time'
+      Content-Type: 'application/json'
+    body: |-
+      {
+        "note": "meet at Union Station, then select a seat from the map",
+        "items": [
+          {
+            "name": "Chair",
+            "qty": 2
+          },
+          {
+            "name": "Lamp",
+            "qty": 1
+          }
+        ],
+        "status": "select a type, then alert the team"
+      }
+    chunked:
+      size: 1
+  # the same JSON over DELETE, in one chunk
+  - name: 'custom:chunked-json-one-chunk'
+    method: DELETE
+    path: '/waf-fp/chunked/json-one-chunk'
+    expected_status: 200
+    headers:
+      X-Waf-Fp-Case: 'chunked-json-one-chunk'
+      Content-Type: 'application/json'
+    body: |-
+      {
+        "note": "meet at Union Station, then select a seat from the map",
+        "items": [
+          {
+            "name": "Chair",
+            "qty": 2
+          },
+          {
+            "name": "Lamp",
+            "qty": 1
+          }
+        ],
+        "status": "select a type, then alert the team"
+      }
+    chunked:
+      size: 1024
+  # a keyword body sent in ONE piece, with a Content-Length. It is the twin of the
+  # chunked-xml-* cases, which send these bytes in chunks. Stock CRS flags it by 941100, 941110 and 941160
+  # (3.3.5 also by 932115).
+  - name: 'custom:whole-xml'
+    method: POST
+    path: '/waf-fp/chunked/whole-xml'
+    expected_status: 200
+    headers:
+      X-Waf-Fp-Case: 'whole-xml'
+      Content-Type: 'application/xml'
+    body: |-
+      <?xml version="1.0" encoding="UTF-8"?>
+      <order id="1001" type="alert" status="select">
+        <customer name="O&apos;Brien" tier="union">
+          <address kind="shipping" region="or">
+            <region code="script-hill" lang="en">
+              <store branch="drop-off" open="true">
+                <note><![CDATA[Use the <script> tag to load app.js; select a type, then alert the team.]]></note>
+              </store>
+            </region>
+          </address>
+        </customer>
+      </order>
+  # XML with attributes and a CDATA section, one byte per chunk
+  - name: 'custom:chunked-xml-byte-at-a-time'
+    method: POST
+    path: '/waf-fp/chunked/xml-byte-at-a-time'
+    expected_status: 200
+    headers:
+      X-Waf-Fp-Case: 'chunked-xml-byte-at-a-time'
+      Content-Type: 'application/xml'
+    body: |-
+      <?xml version="1.0" encoding="UTF-8"?>
+      <order id="1001" type="alert" status="select">
+        <customer name="O&apos;Brien" tier="union">
+          <address kind="shipping" region="or">
+            <region code="script-hill" lang="en">
+              <store branch="drop-off" open="true">
+                <note><![CDATA[Use the <script> tag to load app.js; select a type, then alert the team.]]></note>
+              </store>
+            </region>
+          </address>
+        </customer>
+      </order>
+    chunked:
+      size: 1
+  # a keyword body sent in ONE piece, with a Content-Length. It is the twin of the
+  # chunked-form-* cases, which send these bytes in chunks. Stock CRS flags it by 942270.
+  - name: 'custom:whole-form'
+    method: POST
+    path: '/waf-fp/chunked/whole-form'
+    expected_status: 200
+    headers:
+      X-Waf-Fp-Case: 'whole-form'
+      Content-Type: 'application/x-www-form-urlencoded'
+    body: |-
+      note=meet+at+Union+Station%2C+then+select+a+seat+from+the+map&q=select+a+type%2C+then+alert+the+team&mode=or
+  # a form with keyword prose in 64-byte chunks that carry a chunk extension
+  - name: 'custom:chunked-form-with-chunk-extension'
+    method: POST
+    path: '/waf-fp/chunked/form-with-chunk-extension'
+    expected_status: 200
+    headers:
+      X-Waf-Fp-Case: 'chunked-form-with-chunk-extension'
+      Content-Type: 'application/x-www-form-urlencoded'
+    body: |-
+      note=meet+at+Union+Station%2C+then+select+a+seat+from+the+map&q=select+a+type%2C+then+alert+the+team&mode=or
+    chunked:
+      size: 64
+      extension: 'note=1'
+  # the same form over PATCH, in 5-byte chunks
+  - name: 'custom:chunked-form-small-chunks-patch'
+    method: PATCH
+    path: '/waf-fp/chunked/form-small-chunks-patch'
+    expected_status: 200
+    headers:
+      X-Waf-Fp-Case: 'chunked-form-small-chunks-patch'
+      Content-Type: 'application/x-www-form-urlencoded'
+    body: |-
+      note=meet+at+Union+Station%2C+then+select+a+seat+from+the+map&q=select+a+type%2C+then+alert+the+team&mode=or
+    chunked:
+      size: 5
+  # a keyword body sent in ONE piece, with a Content-Length. It is the twin of the
+  # chunked-yaml-* cases, which send these bytes in chunks. Stock CRS blocks it for its Content-Type (920420), not its content.
+  - name: 'custom:whole-yaml'
+    method: POST
+    path: '/waf-fp/chunked/whole-yaml'
+    expected_status: 200
+    headers:
+      X-Waf-Fp-Case: 'whole-yaml'
+      Content-Type: 'application/yaml'
+    body: |
+      order:
+        type: alert
+        select: [name, email]
+        union: true
+        note: "O'Brien's order -- ship by Friday"
+        script: |
+          echo "deploy started"
+          exit 0
+        where:
+          from: warehouse
+          or: front desk
+  # the YAML document in 96-byte chunks, followed by one trailer field
+  - name: 'custom:chunked-yaml-with-trailers'
+    method: POST
+    path: '/waf-fp/chunked/yaml-with-trailers'
+    expected_status: 200
+    headers:
+      X-Waf-Fp-Case: 'chunked-yaml-with-trailers'
+      Content-Type: 'application/yaml'
+    body: |
+      order:
+        type: alert
+        select: [name, email]
+        union: true
+        note: "O'Brien's order -- ship by Friday"
+        script: |
+          echo "deploy started"
+          exit 0
+        where:
+          from: warehouse
+          or: front desk
+    chunked:
+      size: 96
+      trailers:
+        - ['X-Content-SHA256', '39038b59672cd6e44d7fd2755aaa785ff98d68e1d238f81f99d1b8e9b641d673']
+  # a keyword body sent in ONE piece, with a Content-Length. It is the twin of the
+  # chunked-graphql-* cases, which send these bytes in chunks. Stock CRS blocks it for its Content-Type (920420).
+  - name: 'custom:whole-graphql'
+    method: POST
+    path: '/waf-fp/chunked/whole-graphql'
+    expected_status: 200
+    headers:
+      X-Waf-Fp-Case: 'whole-graphql'
+      Content-Type: 'application/graphql'
+    body: |-
+      query SelectOrders($type: String = "alert", $first: Int = 10) {
+        orders(type: $type, first: $first, where: {status: "union"}) {
+          id
+          script
+          note
+          customer {
+            name
+          }
+        }
+      }
+  # a GraphQL query sent in 48-byte chunks 150 ms apart (a client that trickles)
+  - name: 'custom:chunked-graphql-paced'
+    method: POST
+    path: '/waf-fp/chunked/graphql-paced'
+    expected_status: 200
+    headers:
+      X-Waf-Fp-Case: 'chunked-graphql-paced'
+      Content-Type: 'application/graphql'
+    body: |-
+      query SelectOrders($type: String = "alert", $first: Int = 10) {
+        orders(type: $type, first: $first, where: {status: "union"}) {
+          id
+          script
+          note
+          customer {
+            name
+          }
+        }
+      }
+    chunked:
+      size: 48
+      delay_ms: 150
+  # a keyword body sent in ONE piece, with a Content-Length. It is the twin of the
+  # chunked-multipart-* cases, which send these bytes in chunks. Stock CRS flags it, by many rules at once.
+  - name: 'custom:whole-multipart'
+    method: POST
+    path: '/waf-fp/chunked/whole-multipart'
+    expected_status: 200
+    headers:
+      X-Waf-Fp-Case: 'whole-multipart'
+      Content-Type: 'multipart/form-data; boundary=fp-outer-79'
+    body_file: '../bodies/mp-all-six.txt'
+  # the six-kind multipart body (form-field parts) in 512-byte chunks
+  - name: 'custom:chunked-multipart-fields'
+    method: POST
+    path: '/waf-fp/chunked/multipart-fields'
+    expected_status: 200
+    headers:
+      X-Waf-Fp-Case: 'chunked-multipart-fields'
+      Content-Type: 'multipart/form-data; boundary=fp-outer-79'
+    body_file: '../bodies/mp-all-six.txt'
+    chunked:
+      size: 512

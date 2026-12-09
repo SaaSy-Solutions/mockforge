@@ -13,7 +13,7 @@ custom_checks:
     path: '/waf-fp/kb/articles'
     expected_status: 200
     headers:
-      X-WAF-FP-Case: 'sql-in-a-tutorial'
+      X-Waf-Fp-Case: 'sql-in-a-tutorial'
       Content-Type: 'application/json'
     body: |-
       {
@@ -26,7 +26,7 @@ custom_checks:
     path: '/waf-fp/blog/posts'
     expected_status: 200
     headers:
-      X-WAF-FP-Case: 'html-in-a-blog-post'
+      X-Waf-Fp-Case: 'html-in-a-blog-post'
       Content-Type: 'application/json'
     body: |-
       {
@@ -39,7 +39,7 @@ custom_checks:
     path: '/waf-fp/support/tickets'
     expected_status: 200
     headers:
-      X-WAF-FP-Case: 'shell-in-a-support-ticket'
+      X-Waf-Fp-Case: 'shell-in-a-support-ticket'
       Content-Type: 'application/json'
     body: |-
       {
@@ -52,7 +52,7 @@ custom_checks:
     path: '/waf-fp/docs/pages'
     expected_status: 200
     headers:
-      X-WAF-FP-Case: 'relative-links-in-markdown'
+      X-Waf-Fp-Case: 'relative-links-in-markdown'
       Content-Type: 'application/json'
     body: |-
       {
@@ -65,7 +65,7 @@ custom_checks:
     path: '/waf-fp/edu/answers'
     expected_status: 200
     headers:
-      X-WAF-FP-Case: 'math-and-logic-homework'
+      X-Waf-Fp-Case: 'math-and-logic-homework'
       Content-Type: 'application/json'
     body: |-
       {
@@ -78,7 +78,7 @@ custom_checks:
     path: '/waf-fp/library/books'
     expected_status: 200
     headers:
-      X-WAF-FP-Case: 'book-titles-and-urls'
+      X-Waf-Fp-Case: 'book-titles-and-urls'
       Content-Type: 'application/json'
     body: |-
       {
@@ -92,7 +92,7 @@ custom_checks:
     path: '/waf-fp/profile/avatar'
     expected_status: 200
     headers:
-      X-WAF-FP-Case: 'data-uri-image'
+      X-Waf-Fp-Case: 'data-uri-image'
       Content-Type: 'application/json'
     body: |-
       {
@@ -105,7 +105,7 @@ custom_checks:
     path: '/waf-fp/i18n/strings'
     expected_status: 200
     headers:
-      X-WAF-FP-Case: 'fullwidth-and-unicode'
+      X-Waf-Fp-Case: 'fullwidth-and-unicode'
       Content-Type: 'application/json'
     body: |-
       {
@@ -120,7 +120,7 @@ custom_checks:
     path: '/waf-fp/prefs'
     expected_status: 200
     headers:
-      X-WAF-FP-Case: 'cookie-with-json'
+      X-Waf-Fp-Case: 'cookie-with-json'
       Cookie: 'prefs={"type":"alert","theme":"dark","last_search":"union select jobs from indeed"}; consent=select-all'
   # a Referer from a search for 'how to use the <script> tag'
   - name: 'custom:referer-with-keywords'
@@ -128,7 +128,7 @@ custom_checks:
     path: '/waf-fp/landing'
     expected_status: 200
     headers:
-      X-WAF-FP-Case: 'referer-with-keywords'
+      X-Waf-Fp-Case: 'referer-with-keywords'
       Referer: 'https://www.example.com/search?q=how+to+use+the+%3Cscript%3E+tag&type=alert'
   # charset parameter on the Content-Type
   - name: 'custom:charset-variants'
@@ -136,7 +136,7 @@ custom_checks:
     path: '/waf-fp/json/charset'
     expected_status: 200
     headers:
-      X-WAF-FP-Case: 'charset-variants'
+      X-Waf-Fp-Case: 'charset-variants'
       Content-Type: 'application/json; charset=UTF-8'
     body: |-
       {
@@ -148,7 +148,7 @@ custom_checks:
     path: '/waf-fp/notes/long'
     expected_status: 200
     headers:
-      X-WAF-FP-Case: 'long-value'
+      X-Waf-Fp-Case: 'long-value'
       Content-Type: 'application/json'
     body: |-
       {
@@ -160,7 +160,7 @@ custom_checks:
     path: '/waf-fp/json/many-keys'
     expected_status: 200
     headers:
-      X-WAF-FP-Case: 'many-json-keys'
+      X-Waf-Fp-Case: 'many-json-keys'
       Content-Type: 'application/json'
     body: |-
       {
@@ -1171,7 +1171,7 @@ custom_checks:
     path: '/waf-fp/contacts'
     expected_status: 200
     headers:
-      X-WAF-FP-Case: 'email-address-forms'
+      X-Waf-Fp-Case: 'email-address-forms'
       Content-Type: 'application/json'
     body: |-
       {

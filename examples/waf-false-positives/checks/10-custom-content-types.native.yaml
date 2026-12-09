@@ -13,7 +13,7 @@ custom_checks:
     path: '/waf-fp/custom-ct/foo_test.abc.xyz/json'
     expected_status: 200
     headers:
-      X-WAF-FP-Case: 'custom-ct-json-foo_test.abc.xyz'
+      X-Waf-Fp-Case: 'custom-ct-json-foo_test.abc.xyz'
       Content-Type: 'foo/test.abc.xyz'
     body: |-
       {
@@ -68,7 +68,7 @@ custom_checks:
     path: '/waf-fp/custom-ct/foo_test.abc.xyz/graphql'
     expected_status: 200
     headers:
-      X-WAF-FP-Case: 'custom-ct-graphql-json-foo_test.abc.xyz'
+      X-Waf-Fp-Case: 'custom-ct-graphql-json-foo_test.abc.xyz'
       Content-Type: 'foo/test.abc.xyz'
     body: |-
       {
@@ -80,7 +80,7 @@ custom_checks:
     path: '/waf-fp/custom-ct/foo_test.abc.xyz/json'
     expected_status: 200
     headers:
-      X-WAF-FP-Case: 'custom-ct-json-foo_test.abc.xyz-put'
+      X-Waf-Fp-Case: 'custom-ct-json-foo_test.abc.xyz-put'
       Content-Type: 'foo/test.abc.xyz'
     body: |-
       {
@@ -138,7 +138,7 @@ custom_checks:
     path: '/waf-fp/custom-ct/foo_test.abc.xyz/json'
     expected_status: 200
     headers:
-      X-WAF-FP-Case: 'custom-ct-json-foo_test.abc.xyz-patch'
+      X-Waf-Fp-Case: 'custom-ct-json-foo_test.abc.xyz-patch'
       Content-Type: 'foo/test.abc.xyz'
     body: |-
       {
@@ -196,7 +196,7 @@ custom_checks:
     path: '/waf-fp/custom-ct/foo_test.abc.xyz/json'
     expected_status: 200
     headers:
-      X-WAF-FP-Case: 'custom-ct-json-foo_test.abc.xyz-delete'
+      X-Waf-Fp-Case: 'custom-ct-json-foo_test.abc.xyz-delete'
       Content-Type: 'foo/test.abc.xyz'
     body: |-
       {
@@ -255,7 +255,7 @@ custom_checks:
     path: '/waf-fp/custom-ct/foo_test.abc.xyz/multipart'
     expected_status: 200
     headers:
-      X-WAF-FP-Case: 'custom-ct-multipart-part-foo_test.abc.xyz'
+      X-Waf-Fp-Case: 'custom-ct-multipart-part-foo_test.abc.xyz'
       Content-Type: 'multipart/form-data; boundary=fp-outer-79'
     body_file: '../bodies/mp-custom-foo_test.abc.xyz.txt'
   # 10-level JSON declared as abc.xyz/xyz.abc
@@ -264,7 +264,7 @@ custom_checks:
     path: '/waf-fp/custom-ct/abc.xyz_xyz.abc/json'
     expected_status: 200
     headers:
-      X-WAF-FP-Case: 'custom-ct-json-abc.xyz_xyz.abc'
+      X-Waf-Fp-Case: 'custom-ct-json-abc.xyz_xyz.abc'
       Content-Type: 'abc.xyz/xyz.abc'
     body: |-
       {
@@ -319,7 +319,7 @@ custom_checks:
     path: '/waf-fp/custom-ct/abc.xyz_xyz.abc/graphql'
     expected_status: 200
     headers:
-      X-WAF-FP-Case: 'custom-ct-graphql-json-abc.xyz_xyz.abc'
+      X-Waf-Fp-Case: 'custom-ct-graphql-json-abc.xyz_xyz.abc'
       Content-Type: 'abc.xyz/xyz.abc'
     body: |-
       {
@@ -331,7 +331,7 @@ custom_checks:
     path: '/waf-fp/custom-ct/abc.xyz_xyz.abc/json'
     expected_status: 200
     headers:
-      X-WAF-FP-Case: 'custom-ct-json-abc.xyz_xyz.abc-put'
+      X-Waf-Fp-Case: 'custom-ct-json-abc.xyz_xyz.abc-put'
       Content-Type: 'abc.xyz/xyz.abc'
     body: |-
       {
@@ -389,7 +389,7 @@ custom_checks:
     path: '/waf-fp/custom-ct/abc.xyz_xyz.abc/json'
     expected_status: 200
     headers:
-      X-WAF-FP-Case: 'custom-ct-json-abc.xyz_xyz.abc-patch'
+      X-Waf-Fp-Case: 'custom-ct-json-abc.xyz_xyz.abc-patch'
       Content-Type: 'abc.xyz/xyz.abc'
     body: |-
       {
@@ -447,7 +447,7 @@ custom_checks:
     path: '/waf-fp/custom-ct/abc.xyz_xyz.abc/json'
     expected_status: 200
     headers:
-      X-WAF-FP-Case: 'custom-ct-json-abc.xyz_xyz.abc-delete'
+      X-Waf-Fp-Case: 'custom-ct-json-abc.xyz_xyz.abc-delete'
       Content-Type: 'abc.xyz/xyz.abc'
     body: |-
       {
@@ -506,6 +506,6 @@ custom_checks:
     path: '/waf-fp/custom-ct/abc.xyz_xyz.abc/multipart'
     expected_status: 200
     headers:
-      X-WAF-FP-Case: 'custom-ct-multipart-part-abc.xyz_xyz.abc'
+      X-Waf-Fp-Case: 'custom-ct-multipart-part-abc.xyz_xyz.abc'
       Content-Type: 'multipart/form-data; boundary=fp-outer-79'
     body_file: '../bodies/mp-custom-abc.xyz_xyz.abc.txt'

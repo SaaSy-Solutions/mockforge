@@ -57,6 +57,21 @@ pub struct WireSpec {
     /// or tokens), and the result is validated at send time. `None`: use the
     /// normalized target a URL parser would produce.
     pub raw_path: Option<Vec<super::custom::RawSeg>>,
+    /// #79 — send the body with `Transfer-Encoding: chunked` in this framing.
+    pub chunked: Option<WireChunked>,
+}
+
+/// #79 — the chunked framing of a wire-exact request.
+#[derive(Debug, Clone)]
+pub struct WireChunked {
+    /// Bytes per chunk.
+    pub size: usize,
+    /// Pause between chunks, in milliseconds.
+    pub delay_ms: u64,
+    /// One chunk extension, without the leading `;`.
+    pub extension: Option<String>,
+    /// Header fields sent after the final zero chunk.
+    pub trailers: Vec<(String, String)>,
 }
 
 /// Request body variants
@@ -1532,7 +1547,7 @@ impl NativeConformanceExecutor {
         wire: &WireSpec,
         base_url: &str,
     ) -> std::result::Result<super::raw_http::RawResponse, super::raw_http::RawError> {
-        use super::raw_http::{send, RawError, RawOptions, RawRequest};
+        use super::raw_http::{send, RawChunked, RawError, RawOptions, RawRequest};
         let base = url::Url::parse(base_url)
             .map_err(|e| RawError::new("request", format!("invalid target URL: {e}")))?;
         // A header value captured from a response (or written in the YAML)
@@ -1590,6 +1605,12 @@ impl NativeConformanceExecutor {
             target: &target,
             headers: &check.headers,
             body: &body,
+            chunked: wire.chunked.as_ref().map(|c| RawChunked {
+                size: c.size,
+                delay_ms: c.delay_ms,
+                extension: c.extension.as_deref().unwrap_or(""),
+                trailers: &c.trailers,
+            }),
         };
         send(
             &base,
@@ -1793,7 +1814,9 @@ impl NativeConformanceExecutor {
                         return (false, Vec::new());
                     };
                     for (field_name, field_type) in expected_body_fields {
-                        let field = &body_value[field_name];
+                        let Some(field) = lookup_json_path(&body_value, field_name) else {
+                            return (false, Vec::new());
+                        };
                         let ok = match field_type.as_str() {
                             "string" => field.is_string(),
                             "integer" => field.is_i64() || field.is_u64(),
@@ -2185,6 +2208,20 @@ impl NativeConformanceExecutor {
             };
             headers.push(("Content-Type".to_string(), default_ct.to_string()));
         }
+        // #79: the raw client adds these when it frames the body. List them
+        // here so the export and the failure detail show the request as sent.
+        if let Some(c) = &check.chunked {
+            if !headers.iter().any(|(k, _)| k.eq_ignore_ascii_case("transfer-encoding")) {
+                headers.push(("Transfer-Encoding".to_string(), "chunked".to_string()));
+            }
+            let trailers = c.trailers.as_ref().map(|t| t.pairs()).unwrap_or_default();
+            if !trailers.is_empty()
+                && !headers.iter().any(|(k, _)| k.eq_ignore_ascii_case("trailer"))
+            {
+                let names: Vec<&str> = trailers.iter().map(|(k, _)| k.as_str()).collect();
+                headers.push(("Trailer".to_string(), names.join(", ")));
+            }
+        }
 
         // Body. Round 38 (#79) — `body` wins over `upload` /
         // `uploads` when both are set; the YAML is a misconfiguration
@@ -2287,15 +2324,42 @@ impl NativeConformanceExecutor {
         // #1767: ordered/repeated headers and raw request-target bytes need
         // the raw client. Multipart (reqwest builds the boundary) cannot go
         // through it, so the combination is refused up front.
-        let needs_wire = check.headers.is_list() || check.raw_path.is_some();
+        let needs_wire =
+            check.headers.is_list() || check.raw_path.is_some() || check.chunked.is_some();
+        // #79: pacing that cannot finish inside the raw client's 30 s request
+        // timeout fails at load, not as a timeout mid-run.
+        if let Some(c) = &check.chunked {
+            let len = match &body {
+                Some(CheckBody::Verbatim(t)) => t.len(),
+                Some(CheckBody::Bytes(b)) => b.len(),
+                Some(CheckBody::Raw { content, .. }) => content.len(),
+                _ => 0,
+            };
+            let pauses = (len / c.size.max(1)) as u64;
+            if pauses.saturating_mul(c.delay_ms) > 20_000 {
+                return Err(BenchError::Other(format!(
+                    "custom check '{}': `chunked` would pause for about {} s ({} chunks of {} ms), longer than the 30 s request timeout of the raw client; lower `delay_ms` or raise `size`",
+                    check.name,
+                    pauses.saturating_mul(c.delay_ms) / 1000,
+                    pauses,
+                    c.delay_ms
+                )));
+            }
+        }
         if needs_wire && matches!(body, Some(CheckBody::Multipart { .. })) {
             return Err(BenchError::Other(format!(
-                "custom check '{}': `upload`/`uploads` cannot be combined with a header list or `raw_path`; send the multipart bytes with `body_file` and a `Content-Type: multipart/form-data; boundary=...` header instead",
+                "custom check '{}': `upload`/`uploads` cannot be combined with a header list, `raw_path` or `chunked`; send the multipart bytes with `body_file` and a `Content-Type: multipart/form-data; boundary=...` header instead",
                 check.name
             )));
         }
         let wire = needs_wire.then(|| WireSpec {
             raw_path: check.raw_path_segments(),
+            chunked: check.chunked.as_ref().map(|c| WireChunked {
+                size: c.size,
+                delay_ms: c.delay_ms,
+                extension: c.extension.clone(),
+                trailers: c.trailers.as_ref().map(|t| t.pairs()).unwrap_or_default(),
+            }),
         });
         let path = if check.path.is_empty() {
             check.raw_path.clone().unwrap_or_default()
@@ -2374,6 +2438,7 @@ fn apply_chain_context(check: &ConformanceCheck, ctx: &ChainContext) -> Conforma
                     })
                     .collect()
             }),
+            chunked: w.chunked.clone(),
         }),
     }
 }
@@ -2451,11 +2516,17 @@ fn extract_into_context(
     }
 }
 
+/// A field of a JSON document by dotted path: `owner.name` is `owner`'s
+/// `name`, and `items[]` the first element of `items`. That is the path the
+/// k6 script reads (`generate_field_accessor`).
 fn lookup_json_path<'a>(value: &'a serde_json::Value, path: &str) -> Option<&'a serde_json::Value> {
     let mut current = value;
     for segment in path.split('.') {
-        current = match current {
-            serde_json::Value::Object(obj) => obj.get(segment)?,
+        current = match (current, segment.strip_suffix("[]")) {
+            (serde_json::Value::Object(obj), None) => obj.get(segment)?,
+            (serde_json::Value::Object(obj), Some(name)) if !name.is_empty() => {
+                obj.get(name)?.as_array()?.first()?
+            }
             _ => return None,
         };
     }
@@ -3034,6 +3105,62 @@ custom_checks:
     }
 
     #[test]
+    fn test_validate_custom_body_field_paths() {
+        // The paths the k6 script reads: keys joined by dots, `items[]` for the
+        // first element of an array. Up to 0.3.253 the native executor looked a
+        // dotted path up as one literal key, so the two executors disagreed (#79).
+        let config = ConformanceConfig {
+            target_url: "http://localhost:3000".to_string(),
+            ..Default::default()
+        };
+        let executor = NativeConformanceExecutor::new(config).unwrap();
+        let headers = HashMap::new();
+        let body =
+            r#"{"id": 7, "owner": {"name": "Ann"}, "items": [{"sku": "a-1"}, {"sku": "b-2"}]}"#;
+        let validate = |fields: &[(&str, &str)]| {
+            executor
+                .validate_response(
+                    &CheckValidation::Custom {
+                        expected_status: 200,
+                        expected_headers: vec![],
+                        expected_body_fields: fields
+                            .iter()
+                            .map(|(name, kind)| (name.to_string(), kind.to_string()))
+                            .collect(),
+                    },
+                    200,
+                    &headers,
+                    body,
+                )
+                .0
+        };
+
+        assert!(validate(&[
+            ("id", "integer"),
+            ("owner.name", "string"),
+            ("items[]", "object"),
+            ("items[].sku", "string")
+        ]));
+        assert!(!validate(&[("owner.name", "integer")]));
+        assert!(!validate(&[("owner.address.city", "string")]));
+        assert!(!validate(&[("items[]", "string")]));
+        assert!(!validate(&[("owner[]", "object")]));
+    }
+
+    #[test]
+    fn test_lookup_json_path() {
+        let body: serde_json::Value =
+            serde_json::from_str(r#"{"a": {"b": [1, 2]}, "list": [{"c": 3}]}"#).unwrap();
+        assert_eq!(lookup_json_path(&body, "a.b"), Some(&serde_json::json!([1, 2])));
+        assert_eq!(lookup_json_path(&body, "a.b[]"), Some(&serde_json::json!(1)));
+        assert_eq!(lookup_json_path(&body, "list[].c"), Some(&serde_json::json!(3)));
+        assert_eq!(lookup_json_path(&body, "a.b[0]"), None);
+        assert_eq!(lookup_json_path(&body, "a.x"), None);
+        assert_eq!(lookup_json_path(&body, "list[].d"), None);
+        assert_eq!(lookup_json_path(&serde_json::Value::Null, "a"), None);
+    }
+
+    #[test]
     fn test_aggregate_results() {
         let results = vec![
             CheckResult {
@@ -3160,6 +3287,7 @@ custom_checks:
             wire: Some(WireSpec {
                 raw_path: raw_path
                     .map(|r| crate::conformance::custom::parse_raw_path_template(r).unwrap()),
+                chunked: None,
             }),
             name: "custom:w".into(),
             method: Method::GET,

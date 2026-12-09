@@ -1,6 +1,14 @@
-# Two separate Content-Type header lines with a non-JSON payload matching one.
+# Two separate Content-Type header lines, with the payload matching one of them
+# (or, in one case, both).
 # `headers` is an ordered list, so both lines are sent, in order; `body_file`
 # sends the file's exact bytes (CRLF intact).
+# Stock CRS blocks every request that arrives with two Content-Type lines by
+# rule 920620 ("Multiple Content-Type Request Headers"), whichever types they
+# name: that rule is severity 3 (critical, 5 points) on its own. So on CRS this
+# file is flagged for the duplicated header, not for the payload. If your WAF
+# passes dup-ct-yaml, either 920620 is not active in it or something in front of
+# it (a load balancer, a proxy) joins the two lines into one before the WAF sees
+# them; compare with what the WAF itself logged for the request.
 #
 # Native executor only (the default). Repeated header lines need the native executor: k6 joins repeats.
 #   mockforge bench --conformance --conformance-custom checks/18-duplicate-content-type-lines.native.yaml \
@@ -15,7 +23,7 @@ custom_checks:
     path: '/waf-fp/multi-ct/dup-xml'
     expected_status: 200
     headers:
-      - ['X-WAF-FP-Case', 'dup-ct-json-then-xml']
+      - ['X-Waf-Fp-Case', 'dup-ct-json-then-xml']
       - ['Content-Type', 'application/json']
       - ['Content-Type', 'application/xml']
     body_file: '../bodies/order.xml'
@@ -25,7 +33,7 @@ custom_checks:
     path: '/waf-fp/multi-ct/dup-form'
     expected_status: 200
     headers:
-      - ['X-WAF-FP-Case', 'dup-ct-xml-then-form']
+      - ['X-Waf-Fp-Case', 'dup-ct-xml-then-form']
       - ['Content-Type', 'application/xml']
       - ['Content-Type', 'application/x-www-form-urlencoded']
     body_file: '../bodies/form.txt'
@@ -35,17 +43,31 @@ custom_checks:
     path: '/waf-fp/multi-ct/dup-yaml'
     expected_status: 200
     headers:
-      - ['X-WAF-FP-Case', 'dup-ct-yaml']
+      - ['X-Waf-Fp-Case', 'dup-ct-yaml']
       - ['Content-Type', 'text/plain']
       - ['Content-Type', 'application/yaml']
     body_file: '../bodies/config.yaml'
+  # Two IDENTICAL Content-Type lines (application/json twice), JSON payload.
+  # Some clients repeat the header when they merge their own defaults with yours.
+  - name: 'custom:dup-ct-identical-json'
+    method: POST
+    path: '/waf-fp/multi-ct/dup-identical'
+    expected_status: 200
+    headers:
+      - ['X-Waf-Fp-Case', 'dup-ct-identical-json']
+      - ['Content-Type', 'application/json']
+      - ['Content-Type', 'application/json']
+    body: |-
+      {
+        "note": "select a type, then alert the team"
+      }
   # a raw multipart body (CRLF line endings, sent from a file) under two Content-Type lines
   - name: 'custom:dup-ct-multipart'
     method: POST
     path: '/waf-fp/multi-ct/dup-multipart'
     expected_status: 200
     headers:
-      - ['X-WAF-FP-Case', 'dup-ct-multipart']
+      - ['X-Waf-Fp-Case', 'dup-ct-multipart']
       - ['Content-Type', 'application/json']
       - ['Content-Type', 'multipart/form-data; boundary=fp-boundary-79']
     body_file: '../bodies/raw-multipart-body.txt'

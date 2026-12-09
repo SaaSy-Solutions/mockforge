@@ -1,0 +1,136 @@
+# CONTROLS and BASELINES: requests with no keyword, tag or odd byte in them.
+#
+# A control is the baseline for the files after it. It proves that the URL shape, the
+# method and the encoding reach the backend, so when the keyword version of the same
+# request is "not flagged" the keywords are the reason. And a WAF that BLOCKS a
+# control is blocking the shape itself (a path, a header, the way a value is written),
+# not the content. The control-* checks here must pass on every WAF.
+#
+# The baseline-* checks go one step further: a plain body of a content type that the
+# stock CRS policy does not allow. Rule 920420 ("Request content type is not allowed
+# by policy", 5 points on its own) blocks all three before any content is inspected, on
+# CRS 3.3.x and 4.x alike. A WAF that passes them inspects the
+# content of such bodies, and the keyword cases in files 05, 07, 10 and 11 are the
+# test of what it then flags.
+#
+# Controls are kept in their own file so that they never sit among the false-positive
+# cases: a run of 01 to 28 tests false positives, a run of this file tells whether
+# the WAF is judging content at all.
+#
+# Raw XML / form / YAML / GraphQL bodies, sent as written by both executors. Run
+# with the default (native) executor, or with k6 by adding --use-k6:
+#   mockforge bench --conformance --conformance-custom checks/00-controls.k6.yaml \
+#     --target https://your-waf.example.com --export-requests --output results/00-controls
+# expected_status 200 means "the backend accepted it". A WAF block (403, 406,
+# a challenge page...) on any of these is a false positive.
+
+custom_checks:
+  # a query string of ordinary words
+  - name: 'custom:control-plain-get'
+    method: GET
+    path: '/waf-fp/control?name=chair&qty=3'
+    expected_status: 200
+    headers:
+      X-Waf-Fp-Case: 'control-plain-get'
+  # a small JSON object, no keywords
+  - name: 'custom:control-plain-json'
+    method: POST
+    path: '/waf-fp/control/json'
+    expected_status: 200
+    headers:
+      X-Waf-Fp-Case: 'control-plain-json'
+      Content-Type: 'application/json'
+    body: |-
+      {
+        "note": "hello",
+        "count": 3,
+        "ok": true
+      }
+  # a two-field form
+  - name: 'custom:control-plain-form'
+    method: POST
+    path: '/waf-fp/control/form'
+    expected_status: 200
+    headers:
+      X-Waf-Fp-Case: 'control-plain-form'
+      Content-Type: 'application/x-www-form-urlencoded'
+    body: |-
+      name=chair&qty=3
+  # a small XML document
+  - name: 'custom:control-plain-xml'
+    method: POST
+    path: '/waf-fp/control/xml'
+    expected_status: 200
+    headers:
+      X-Waf-Fp-Case: 'control-plain-xml'
+      Content-Type: 'application/xml'
+    body: |
+      <?xml version="1.0" encoding="UTF-8"?>
+      <order id="7"><item qty="3">chair</item></order>
+  # multipart/form-data with two plain text fields (no filename, so a WAF inspects them)
+  - name: 'custom:control-plain-multipart'
+    method: POST
+    path: '/waf-fp/control/multipart'
+    expected_status: 200
+    headers:
+      X-Waf-Fp-Case: 'control-plain-multipart'
+      Content-Type: 'multipart/form-data; boundary=fp-outer-79'
+    body_file: '../bodies/mp-plain.txt'
+  # valid UTF-8 in the query (Montréal, José): the baseline for files 13 and 19
+  - name: 'custom:control-utf8-params'
+    method: GET
+    path: '/waf-fp/encoding?city=Montr%C3%A9al&name=Jos%C3%A9'
+    expected_status: 200
+    headers:
+      X-Waf-Fp-Case: 'control-utf8-params'
+  # ?parameter={"bar":42}, fully percent-encoded: plain JSON, no keywords. The baseline
+  # for file 14. If a WAF blocks this, it blocks any JSON in a query, whatever the content.
+  - name: 'custom:control-json-param-encoded'
+    method: GET
+    path: '/waf-fp/?parameter=%7B%22bar%22%3A42%7D'
+    expected_status: 200
+    headers:
+      X-Waf-Fp-Case: 'control-json-param-encoded'
+  # the same, written raw: both executors send ?parameter={%22bar%22:42}
+  # (quotes encoded, braces kept, which is what browsers do).
+  - name: 'custom:control-json-param-browser-form'
+    method: GET
+    path: '/waf-fp/?parameter={"bar":42}'
+    expected_status: 200
+    headers:
+      X-Waf-Fp-Case: 'control-json-param-browser-form'
+  # a small YAML document, no keywords: the baseline for file 05
+  - name: 'custom:baseline-plain-yaml'
+    method: POST
+    path: '/waf-fp/control/yaml'
+    expected_status: 200
+    headers:
+      X-Waf-Fp-Case: 'baseline-plain-yaml'
+      Content-Type: 'application/yaml'
+    body: |
+      order:
+        item: chair
+        qty: 3
+  # a small GraphQL query, no keywords: the baseline for file 07
+  - name: 'custom:baseline-plain-graphql'
+    method: POST
+    path: '/waf-fp/control/graphql'
+    expected_status: 200
+    headers:
+      X-Waf-Fp-Case: 'baseline-plain-graphql'
+      Content-Type: 'application/graphql'
+    body: |-
+      query { order(id: 7) { id note } }
+  # a small JSON object declared as a custom type: the baseline for files 10 and 11
+  - name: 'custom:baseline-plain-custom-type'
+    method: POST
+    path: '/waf-fp/control/custom'
+    expected_status: 200
+    headers:
+      X-Waf-Fp-Case: 'baseline-plain-custom-type'
+      Content-Type: 'foo/test.abc.xyz'
+    body: |-
+      {
+        "note": "hello",
+        "count": 3
+      }

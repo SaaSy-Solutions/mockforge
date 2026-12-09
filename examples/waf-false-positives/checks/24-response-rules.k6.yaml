@@ -1,0 +1,156 @@
+# WAF rules that inspect RESPONSES (#79): ordinary pages whose content looks like a leak.
+#
+# Tutorials, help centers, status pages and log viewers quote the very text that
+# response rules look for: source code, stack traces, database errors, a directory
+# listing. The rules are there to stop a broken backend from leaking its internals;
+# here the page is the product.
+#
+# Stock CRS denies some of these pages by content (a directory listing, Java, PHP,
+# IIS and Ruby error text, database error messages): tools/crs-reference.json and the
+# README say which, per version.
+#
+# These checks need the pack's origin BEHIND the WAF, because what is tested
+# here is the RESPONSE. Start it on the host the WAF forwards to:
+#   python3 tools/origin.py --port 8000
+# point the WAF at it, then run with either executor (k6 adds --use-k6):
+#   mockforge bench --conformance --conformance-custom checks/24-response-rules.k6.yaml \
+#     --target https://your-waf.example.com --export-requests --output results/24-response-rules
+# expected_status 200 and expected_headers mean "the WAF passed the response through
+# unchanged". A WAF that inspects responses may block the page (403) or cut it off.
+#
+# A 200 is not proof that the WAF passed the page. A WAF judges a response after the
+# proxy has started sending it, so its block often cannot reach the client: against
+# nginx and the stock CRS image the page arrives complete with a 200 and only the
+# WAF's own log shows the block. The proxy then closes the connection, and a request
+# that reuses it gets no answer at all. For these checks the WAF's log is the
+# authority: look each resp-* or stream-* path up in it.
+
+custom_checks:
+  # CONTROL: a page with no error text, tag or keyword in it
+  - name: 'custom:resp-control-plain-page'
+    method: GET
+    path: '/waf-fp/resp/plain'
+    expected_status: 200
+    headers:
+      X-Waf-Fp-Case: 'resp-control-plain-page'
+    expected_headers:
+      Content-Type: 'text/html'
+  # CONTROL: a JSON response whose values hold the request-side keywords (select, union,
+  # <script>). Stock CRS does not inspect JSON responses at all: it reads text/plain,
+  # text/html and text/xml responses only (SecResponseBodyMimeTypes).
+  - name: 'custom:resp-control-json-with-keywords'
+    method: GET
+    path: '/waf-fp/resp/json-echo'
+    expected_status: 200
+    headers:
+      X-Waf-Fp-Case: 'resp-control-json-with-keywords'
+    expected_headers:
+      Content-Type: 'application/json'
+  # X-Powered-By: PHP/5.6 and X-AspNet-Version headers, which fingerprinting rules look at
+  - name: 'custom:resp-framework-version-headers'
+    method: GET
+    path: '/waf-fp/resp/legacy-headers'
+    expected_status: 200
+    headers:
+      X-Waf-Fp-Case: 'resp-framework-version-headers'
+    expected_headers:
+      Content-Type: 'text/html'
+  # a tutorial page with a servlet source listing (javax.servlet.http.HttpServlet)
+  - name: 'custom:resp-java-tutorial'
+    method: GET
+    path: '/waf-fp/resp/java-tutorial'
+    expected_status: 200
+    headers:
+      X-Waf-Fp-Case: 'resp-java-tutorial'
+    expected_headers:
+      Content-Type: 'text/html'
+  # a documentation page explaining a NullPointerException with an "at com.example..." trace
+  - name: 'custom:resp-java-stack-trace-doc'
+    method: GET
+    path: '/waf-fp/resp/java-stack-trace-doc'
+    expected_status: 200
+    headers:
+      X-Waf-Fp-Case: 'resp-java-stack-trace-doc'
+    expected_headers:
+      Content-Type: 'text/html'
+  # a help-center article quoting MySQL, SQL Server and Oracle error messages
+  - name: 'custom:resp-database-error-article'
+    method: GET
+    path: '/waf-fp/resp/error-article'
+    expected_status: 200
+    headers:
+      X-Waf-Fp-Case: 'resp-database-error-article'
+    expected_headers:
+      Content-Type: 'text/html'
+  # an Apache-style "Index of /backups" page (a file browser for a drop-off folder)
+  - name: 'custom:resp-directory-listing'
+    method: GET
+    path: '/waf-fp/resp/directory-listing'
+    expected_status: 200
+    headers:
+      X-Waf-Fp-Case: 'resp-directory-listing'
+    expected_headers:
+      Content-Type: 'text/html'
+  # a diagnostics page in the style of phpinfo() output
+  - name: 'custom:resp-php-status-page'
+    method: GET
+    path: '/waf-fp/resp/php-status'
+    expected_status: 200
+    headers:
+      X-Waf-Fp-Case: 'resp-php-status-page'
+    expected_headers:
+      Content-Type: 'text/html'
+  # a tutorial page with a PHP source listing
+  - name: 'custom:resp-php-tutorial'
+    method: GET
+    path: '/waf-fp/resp/php-tutorial'
+    expected_status: 200
+    headers:
+      X-Waf-Fp-Case: 'resp-php-tutorial'
+    expected_headers:
+      Content-Type: 'text/html'
+  # a runbook page that names C:\inetpub\wwwroot
+  - name: 'custom:resp-iis-paths-runbook'
+    method: GET
+    path: '/waf-fp/resp/iis-doc'
+    expected_status: 200
+    headers:
+      X-Waf-Fp-Case: 'resp-iis-paths-runbook'
+    expected_headers:
+      Content-Type: 'text/html'
+  # a custom error page showing the exception text and a stack trace ("detailed errors" left on)
+  - name: 'custom:resp-aspnet-error-page'
+    method: GET
+    path: '/waf-fp/resp/aspnet-error'
+    expected_status: 200
+    headers:
+      X-Waf-Fp-Case: 'resp-aspnet-error-page'
+    expected_headers:
+      Content-Type: 'text/html'
+  # a security-awareness page showing what a PHP web shell looks like
+  - name: 'custom:resp-webshell-awareness-page'
+    method: GET
+    path: '/waf-fp/resp/webshell-training'
+    expected_status: 200
+    headers:
+      X-Waf-Fp-Case: 'resp-webshell-awareness-page'
+    expected_headers:
+      Content-Type: 'text/html'
+  # a tutorial page quoting a NoMethodError with a Ruby backtrace
+  - name: 'custom:resp-ruby-tutorial'
+    method: GET
+    path: '/waf-fp/resp/ruby-tutorial'
+    expected_status: 200
+    headers:
+      X-Waf-Fp-Case: 'resp-ruby-tutorial'
+    expected_headers:
+      Content-Type: 'text/html'
+  # a plain-text tail of an application log (PHP fatal errors, a Python traceback)
+  - name: 'custom:resp-log-tail'
+    method: GET
+    path: '/waf-fp/resp/log-viewer'
+    expected_status: 200
+    headers:
+      X-Waf-Fp-Case: 'resp-log-tail'
+    expected_headers:
+      Content-Type: 'text/plain'

@@ -14,7 +14,7 @@ custom_checks:
     path: '/waf-fp/methods/put'
     expected_status: 200
     headers:
-      X-WAF-FP-Case: 'put-json-all-six'
+      X-Waf-Fp-Case: 'put-json-all-six'
       Content-Type: 'application/json'
     body: |-
       {
@@ -77,7 +77,7 @@ custom_checks:
     path: '/waf-fp/methods/put/graphql'
     expected_status: 200
     headers:
-      X-WAF-FP-Case: 'put-graphql-json'
+      X-Waf-Fp-Case: 'put-graphql-json'
       Content-Type: 'application/json'
     body: |-
       {
@@ -89,14 +89,14 @@ custom_checks:
     path: '/waf-fp/methods/put?select=a+type&union=Union+Station%3A+select+a+seat+from+the+map&type=alert&alert=on&script=use+the+%3Cscript%3E+tag&or=else&and=then&where=here&from=home&order=desc&drop=off&insert=coin&update=profile&delete=draft&exec=summary&sleep=8+hours'
     expected_status: 200
     headers:
-      X-WAF-FP-Case: 'put-keyword-query'
+      X-Waf-Fp-Case: 'put-keyword-query'
   # JSON body embedding all six payload kinds, over PATCH
   - name: 'custom:patch-json-all-six'
     method: PATCH
     path: '/waf-fp/methods/patch'
     expected_status: 200
     headers:
-      X-WAF-FP-Case: 'patch-json-all-six'
+      X-Waf-Fp-Case: 'patch-json-all-six'
       Content-Type: 'application/json'
     body: |-
       {
@@ -159,7 +159,7 @@ custom_checks:
     path: '/waf-fp/methods/patch/graphql'
     expected_status: 200
     headers:
-      X-WAF-FP-Case: 'patch-graphql-json'
+      X-Waf-Fp-Case: 'patch-graphql-json'
       Content-Type: 'application/json'
     body: |-
       {
@@ -171,14 +171,14 @@ custom_checks:
     path: '/waf-fp/methods/patch?select=a+type&union=Union+Station%3A+select+a+seat+from+the+map&type=alert&alert=on&script=use+the+%3Cscript%3E+tag&or=else&and=then&where=here&from=home&order=desc&drop=off&insert=coin&update=profile&delete=draft&exec=summary&sleep=8+hours'
     expected_status: 200
     headers:
-      X-WAF-FP-Case: 'patch-keyword-query'
+      X-Waf-Fp-Case: 'patch-keyword-query'
   # JSON body embedding all six payload kinds, over DELETE
   - name: 'custom:delete-json-all-six'
     method: DELETE
     path: '/waf-fp/methods/delete'
     expected_status: 200
     headers:
-      X-WAF-FP-Case: 'delete-json-all-six'
+      X-Waf-Fp-Case: 'delete-json-all-six'
       Content-Type: 'application/json'
     body: |-
       {
@@ -241,7 +241,7 @@ custom_checks:
     path: '/waf-fp/methods/delete/graphql'
     expected_status: 200
     headers:
-      X-WAF-FP-Case: 'delete-graphql-json'
+      X-Waf-Fp-Case: 'delete-graphql-json'
       Content-Type: 'application/json'
     body: |-
       {
@@ -253,7 +253,7 @@ custom_checks:
     path: '/waf-fp/methods/delete?select=a+type&union=Union+Station%3A+select+a+seat+from+the+map&type=alert&alert=on&script=use+the+%3Cscript%3E+tag&or=else&and=then&where=here&from=home&order=desc&drop=off&insert=coin&update=profile&delete=draft&exec=summary&sleep=8+hours'
     expected_status: 200
     headers:
-      X-WAF-FP-Case: 'delete-keyword-query'
+      X-Waf-Fp-Case: 'delete-keyword-query'
   # JSON body embedding all six payload kinds, over HEAD
   # HEAD and OPTIONS bodies are unusual: many servers and proxies ignore or reject them,
   # so a non-200 here may come from the server, not the WAF.
@@ -262,7 +262,7 @@ custom_checks:
     path: '/waf-fp/methods/head'
     expected_status: 200
     headers:
-      X-WAF-FP-Case: 'head-json-all-six'
+      X-Waf-Fp-Case: 'head-json-all-six'
       Content-Type: 'application/json'
     body: |-
       {
@@ -325,7 +325,7 @@ custom_checks:
     path: '/waf-fp/methods/head/graphql'
     expected_status: 200
     headers:
-      X-WAF-FP-Case: 'head-graphql-json'
+      X-Waf-Fp-Case: 'head-graphql-json'
       Content-Type: 'application/json'
     body: |-
       {
@@ -337,7 +337,7 @@ custom_checks:
     path: '/waf-fp/methods/head?select=a+type&union=Union+Station%3A+select+a+seat+from+the+map&type=alert&alert=on&script=use+the+%3Cscript%3E+tag&or=else&and=then&where=here&from=home&order=desc&drop=off&insert=coin&update=profile&delete=draft&exec=summary&sleep=8+hours'
     expected_status: 200
     headers:
-      X-WAF-FP-Case: 'head-keyword-query'
+      X-Waf-Fp-Case: 'head-keyword-query'
   # JSON body embedding all six payload kinds, over OPTIONS
   # HEAD and OPTIONS bodies are unusual: many servers and proxies ignore or reject them,
   # so a non-200 here may come from the server, not the WAF.
@@ -346,7 +346,7 @@ custom_checks:
     path: '/waf-fp/methods/options'
     expected_status: 200
     headers:
-      X-WAF-FP-Case: 'options-json-all-six'
+      X-Waf-Fp-Case: 'options-json-all-six'
       Content-Type: 'application/json'
     body: |-
       {
@@ -409,7 +409,7 @@ custom_checks:
     path: '/waf-fp/methods/options/graphql'
     expected_status: 200
     headers:
-      X-WAF-FP-Case: 'options-graphql-json'
+      X-Waf-Fp-Case: 'options-graphql-json'
       Content-Type: 'application/json'
     body: |-
       {
@@ -421,4 +421,4 @@ custom_checks:
     path: '/waf-fp/methods/options?select=a+type&union=Union+Station%3A+select+a+seat+from+the+map&type=alert&alert=on&script=use+the+%3Cscript%3E+tag&or=else&and=then&where=here&from=home&order=desc&drop=off&insert=coin&update=profile&delete=draft&exec=summary&sleep=8+hours'
     expected_status: 200
     headers:
-      X-WAF-FP-Case: 'options-keyword-query'
+      X-Waf-Fp-Case: 'options-keyword-query'

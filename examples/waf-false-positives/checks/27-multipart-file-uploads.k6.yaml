@@ -1,0 +1,136 @@
+# multipart/form-data bodies whose parts are FILE uploads (#79), kept in their own file.
+#
+# The form-field form of these cases is in 04-multipart-embedded.native.yaml. Here every
+# part has a filename, and OWASP CRS does not look inside file parts at all: whatever the
+# file holds, its content is not judged. What CRS 4.x does judge is the file NAME: its
+# rule 932180 (restricted file upload) blocks config.yaml, while 3.3.5 passes it. These
+# are positive tests for a WAF that does scan uploads (malware scanning, content
+# inspection), and the proof for every other multipart case in the pack that a
+# payload sent as a file would not be looked at.
+#
+# The bodies are in bodies/up-*.txt (CRLF) and are sent byte for byte via body_file,
+# on any method, by both executors.
+#
+# Raw XML / form / YAML / GraphQL bodies, sent as written by both executors. Run
+# with the default (native) executor, or with k6 by adding --use-k6:
+#   mockforge bench --conformance --conformance-custom checks/27-multipart-file-uploads.k6.yaml \
+#     --target https://your-waf.example.com --export-requests --output results/27-multipart-file-uploads
+# expected_status 200 means "the backend accepted it". A WAF block (403, 406,
+# a challenge page...) on any of these is a false positive.
+
+custom_checks:
+  # one file upload (nested.json) whose content is the nested_json payload
+  - name: 'custom:up-nested_json'
+    method: POST
+    path: '/waf-fp/upload/nested_json'
+    expected_status: 200
+    headers:
+      X-Waf-Fp-Case: 'up-nested_json'
+      Content-Type: 'multipart/form-data; boundary=fp-upload-79'
+    body_file: '../bodies/up-nested_json.txt'
+  # one file upload (order.xml) whose content is the xml payload
+  - name: 'custom:up-xml'
+    method: POST
+    path: '/waf-fp/upload/xml'
+    expected_status: 200
+    headers:
+      X-Waf-Fp-Case: 'up-xml'
+      Content-Type: 'multipart/form-data; boundary=fp-upload-79'
+    body_file: '../bodies/up-xml.txt'
+  # one file upload (form.txt) whose content is the urlencoded payload
+  - name: 'custom:up-urlencoded'
+    method: POST
+    path: '/waf-fp/upload/urlencoded'
+    expected_status: 200
+    headers:
+      X-Waf-Fp-Case: 'up-urlencoded'
+      Content-Type: 'multipart/form-data; boundary=fp-upload-79'
+    body_file: '../bodies/up-urlencoded.txt'
+  # one file upload (inner-multipart.txt) whose content is the multipart payload
+  - name: 'custom:up-multipart'
+    method: POST
+    path: '/waf-fp/upload/multipart'
+    expected_status: 200
+    headers:
+      X-Waf-Fp-Case: 'up-multipart'
+      Content-Type: 'multipart/form-data; boundary=fp-upload-79'
+    body_file: '../bodies/up-multipart.txt'
+  # one file upload (config.yaml) whose content is the yaml payload; CRS 4.x blocks it by the .yaml in its name (rule 932180), not by its content
+  - name: 'custom:up-yaml'
+    method: POST
+    path: '/waf-fp/upload/yaml'
+    expected_status: 200
+    headers:
+      X-Waf-Fp-Case: 'up-yaml'
+      Content-Type: 'multipart/form-data; boundary=fp-upload-79'
+    body_file: '../bodies/up-yaml.txt'
+  # one file upload (query.graphql) whose content is the graphql payload
+  - name: 'custom:up-graphql'
+    method: POST
+    path: '/waf-fp/upload/graphql'
+    expected_status: 200
+    headers:
+      X-Waf-Fp-Case: 'up-graphql'
+      Content-Type: 'multipart/form-data; boundary=fp-upload-79'
+    body_file: '../bodies/up-graphql.txt'
+  # the six payloads as six file uploads in one request, over POST. CRS 4.x blocks it by the
+  # .yaml in the name of one part (rule 932180); 3.3.5 passes it
+  - name: 'custom:up-all-six-post'
+    method: POST
+    path: '/waf-fp/upload/all-six-post'
+    expected_status: 200
+    headers:
+      X-Waf-Fp-Case: 'up-all-six-post'
+      Content-Type: 'multipart/form-data; boundary=fp-upload-79'
+    body_file: '../bodies/up-all-six-post.txt'
+  # the six payloads as six file uploads in one request, over PUT. CRS 4.x blocks it by the
+  # .yaml in the name of one part (rule 932180); 3.3.5 passes it
+  - name: 'custom:up-all-six-put'
+    method: PUT
+    path: '/waf-fp/upload/all-six-put'
+    expected_status: 200
+    headers:
+      X-Waf-Fp-Case: 'up-all-six-put'
+      Content-Type: 'multipart/form-data; boundary=fp-upload-79'
+    body_file: '../bodies/up-all-six-put.txt'
+  # the six payloads as six file uploads in one request, over PATCH. CRS 4.x blocks it by the
+  # .yaml in the name of one part (rule 932180); 3.3.5 passes it
+  - name: 'custom:up-all-six-patch'
+    method: PATCH
+    path: '/waf-fp/upload/all-six-patch'
+    expected_status: 200
+    headers:
+      X-Waf-Fp-Case: 'up-all-six-patch'
+      Content-Type: 'multipart/form-data; boundary=fp-upload-79'
+    body_file: '../bodies/up-all-six-patch.txt'
+  # the six payloads as six file uploads in one request, over DELETE. CRS 4.x blocks it by the
+  # .yaml in the name of one part (rule 932180); 3.3.5 passes it
+  - name: 'custom:up-all-six-delete'
+    method: DELETE
+    path: '/waf-fp/upload/all-six-delete'
+    expected_status: 200
+    headers:
+      X-Waf-Fp-Case: 'up-all-six-delete'
+      Content-Type: 'multipart/form-data; boundary=fp-upload-79'
+    body_file: '../bodies/up-all-six-delete.txt'
+  # one text FIELD with keyword prose, next to a CSV file upload: CRS flags this one,
+  # because of the field (942270). It is the positive control of this file, the one
+  # case here that stock CRS flags on every version.
+  - name: 'custom:up-field-with-keywords-and-a-file'
+    method: POST
+    path: '/waf-fp/upload/field-with-keywords-and-a-file'
+    expected_status: 200
+    headers:
+      X-Waf-Fp-Case: 'up-field-with-keywords-and-a-file'
+      Content-Type: 'multipart/form-data; boundary=fp-upload-79'
+    body_file: '../bodies/up-field-with-keywords-and-a-file.txt'
+  # a 140 KB CSV file upload, past the 128 KB limit for bodies that are not file uploads:
+  # file parts do not count towards it
+  - name: 'custom:up-file-over-128kb'
+    method: POST
+    path: '/waf-fp/upload/file-over-128kb'
+    expected_status: 200
+    headers:
+      X-Waf-Fp-Case: 'up-file-over-128kb'
+      Content-Type: 'multipart/form-data; boundary=fp-upload-79'
+    body_file: '../bodies/up-file-over-128kb.txt'

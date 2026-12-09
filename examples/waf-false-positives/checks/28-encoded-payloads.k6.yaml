@@ -1,0 +1,119 @@
+# Payloads that reach the WAF inside an encoding (#79): positive tests.
+#
+# Base64, hex, \u escapes, JWTs and gzip hold ordinary content here, the same keywords
+# as the rest of the pack. A WAF can only judge what it decodes: stock CRS decodes none
+# of these, so none is flagged for its content. That makes them positive tests for a WAF
+# that does decode (base64 in a parameter, a compressed request body), and the reason
+# a keyword hidden in an encoding is invisible to one that does not.
+#
+# Stock CRS does block two of them for what they are: encoded-base64-body, because
+# text/plain is not an allowed request Content-Type (920420), and encoded-gzip-json-body,
+# which it cannot decompress (200002).
+#
+# The same JSON sent as plain text in a parameter is flagged on CRS: get-base64-json-param
+# in 14-get-embedded-json.native.yaml.
+#
+# Raw XML / form / YAML / GraphQL bodies, sent as written by both executors. Run
+# with the default (native) executor, or with k6 by adding --use-k6:
+#   mockforge bench --conformance --conformance-custom checks/28-encoded-payloads.k6.yaml \
+#     --target https://your-waf.example.com --export-requests --output results/28-encoded-payloads
+# expected_status 200 means "the backend accepted it". A WAF block (403, 406,
+# a challenge page...) on any of these is a false positive.
+
+custom_checks:
+  # an OAuth callback whose state is base64 of {"type":"alert","select":"all"}
+  - name: 'custom:encoded-base64-state-oauth-callback'
+    method: GET
+    path: '/waf-fp/oauth/callback?state=eyJ0eXBlIjoiYWxlcnQiLCJzZWxlY3QiOiJhbGwifQ%3D%3D&code=39038b59672cd6e44d7f'
+    expected_status: 200
+    headers:
+      X-Waf-Fp-Case: 'encoded-base64-state-oauth-callback'
+  # the same base64 as one JSON field
+  - name: 'custom:encoded-base64-json-in-json-field'
+    method: POST
+    path: '/waf-fp/encoded/json'
+    expected_status: 200
+    headers:
+      X-Waf-Fp-Case: 'encoded-base64-json-in-json-field'
+      Content-Type: 'application/json'
+    body: |-
+      {
+        "name": "display-settings",
+        "payload": "eyJ0eXBlIjoiYWxlcnQiLCJzZWxlY3QiOiJhbGwifQ=="
+      }
+  # the same base64 as one form field
+  - name: 'custom:encoded-base64-json-in-form-field'
+    method: POST
+    path: '/waf-fp/encoded/form'
+    expected_status: 200
+    headers:
+      X-Waf-Fp-Case: 'encoded-base64-json-in-form-field'
+      Content-Type: 'application/x-www-form-urlencoded'
+    body: |-
+      payload=eyJ0eXBlIjoiYWxlcnQiLCJzZWxlY3QiOiJhbGwifQ%3D%3D
+  # a body that is nothing but the base64 text, declared text/plain. Stock CRS refuses that
+  # Content-Type (920420); this one is for a WAF that allows it
+  - name: 'custom:encoded-base64-body'
+    method: POST
+    path: '/waf-fp/encoded/body'
+    expected_status: 200
+    headers:
+      X-Waf-Fp-Case: 'encoded-base64-body'
+      Content-Type: 'text/plain'
+    body: |
+      eyJ0eXBlIjoiYWxlcnQiLCJzZWxlY3QiOiJhbGwifQ==
+  # the same JSON as hex digits
+  - name: 'custom:encoded-hex-in-form-field'
+    method: POST
+    path: '/waf-fp/encoded/form'
+    expected_status: 200
+    headers:
+      X-Waf-Fp-Case: 'encoded-hex-in-form-field'
+      Content-Type: 'application/x-www-form-urlencoded'
+    body: |-
+      payload=7b2274797065223a22616c657274222c2273656c656374223a22616c6c227d
+  # the same JSON with "alert" written as \u escapes, which every JSON parser decodes
+  - name: 'custom:encoded-json-unicode-escapes'
+    method: POST
+    path: '/waf-fp/encoded/json'
+    expected_status: 200
+    headers:
+      X-Waf-Fp-Case: 'encoded-json-unicode-escapes'
+      Content-Type: 'application/json'
+    body: |-
+      {"type":"\u0061\u006c\u0065\u0072\u0074","select":"all"}
+  # a JWT in an Authorization header (base64url segments)
+  - name: 'custom:encoded-jwt-in-bearer-header'
+    method: GET
+    path: '/waf-fp/encoded/me'
+    expected_status: 200
+    headers:
+      X-Waf-Fp-Case: 'encoded-jwt-in-bearer-header'
+      Authorization: 'Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIiwibmFtZSI6IkpvaG4gRG9lIn0.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c'
+  # HTTP Basic authentication (base64 of user and password)
+  - name: 'custom:encoded-basic-auth-header'
+    method: GET
+    path: '/waf-fp/encoded/me'
+    expected_status: 200
+    headers:
+      X-Waf-Fp-Case: 'encoded-basic-auth-header'
+      Authorization: 'Basic dXNlckBleGFtcGxlLmNvbTphcHAtdG9rZW4tMTIzNA=='
+  # a base64 cookie value
+  - name: 'custom:encoded-base64-cookie'
+    method: GET
+    path: '/waf-fp/encoded/prefs'
+    expected_status: 200
+    headers:
+      X-Waf-Fp-Case: 'encoded-base64-cookie'
+      Cookie: 'prefs=eyJ0eXBlIjoiYWxlcnQiLCJzZWxlY3QiOiJhbGwifQ%3D%3D'
+  # a gzip-compressed JSON body with keyword prose, as some clients send large bodies.
+  # Stock CRS does not decompress request bodies: it answers 400 (rule 200002)
+  - name: 'custom:encoded-gzip-json-body'
+    method: POST
+    path: '/waf-fp/encoded/gzip'
+    expected_status: 200
+    headers:
+      X-Waf-Fp-Case: 'encoded-gzip-json-body'
+      Content-Type: 'application/json'
+      Content-Encoding: 'gzip'
+    body_file: '../bodies/gzip-keywords.json.gz'

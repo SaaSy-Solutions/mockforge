@@ -15,7 +15,7 @@ custom_checks:
     path: '/waf-fp/json/nested'
     expected_status: 200
     headers:
-      X-WAF-FP-Case: 'json-nested-10-levels'
+      X-Waf-Fp-Case: 'json-nested-10-levels'
       Content-Type: 'application/json'
     body: |-
       {
@@ -70,7 +70,7 @@ custom_checks:
     path: '/waf-fp/json/nested-string'
     expected_status: 200
     headers:
-      X-WAF-FP-Case: 'json-nested-10-levels-as-string'
+      X-Waf-Fp-Case: 'json-nested-10-levels-as-string'
       Content-Type: 'application/json'
     body: |-
       {
@@ -83,7 +83,7 @@ custom_checks:
     path: '/waf-fp/json/xml'
     expected_status: 200
     headers:
-      X-WAF-FP-Case: 'json-with-xml-value'
+      X-Waf-Fp-Case: 'json-with-xml-value'
       Content-Type: 'application/json'
     body: |-
       {
@@ -96,7 +96,7 @@ custom_checks:
     path: '/waf-fp/json/urlencoded'
     expected_status: 200
     headers:
-      X-WAF-FP-Case: 'json-with-256-urlencoded-pairs'
+      X-Waf-Fp-Case: 'json-with-256-urlencoded-pairs'
       Content-Type: 'application/json'
     body: |-
       {
@@ -109,7 +109,7 @@ custom_checks:
     path: '/waf-fp/json/multipart'
     expected_status: 200
     headers:
-      X-WAF-FP-Case: 'json-with-multipart-value'
+      X-Waf-Fp-Case: 'json-with-multipart-value'
       Content-Type: 'application/json'
     body: |-
       {
@@ -122,7 +122,7 @@ custom_checks:
     path: '/waf-fp/json/yaml'
     expected_status: 200
     headers:
-      X-WAF-FP-Case: 'json-with-yaml-value'
+      X-Waf-Fp-Case: 'json-with-yaml-value'
       Content-Type: 'application/json'
     body: |-
       {
@@ -135,7 +135,7 @@ custom_checks:
     path: '/waf-fp/json/graphql'
     expected_status: 200
     headers:
-      X-WAF-FP-Case: 'json-with-graphql-value'
+      X-Waf-Fp-Case: 'json-with-graphql-value'
       Content-Type: 'application/json'
     body: |-
       {
@@ -151,7 +151,7 @@ custom_checks:
     path: '/waf-fp/json/all'
     expected_status: 200
     headers:
-      X-WAF-FP-Case: 'json-all-six-embedded'
+      X-Waf-Fp-Case: 'json-all-six-embedded'
       Content-Type: 'application/json'
     body: |-
       {

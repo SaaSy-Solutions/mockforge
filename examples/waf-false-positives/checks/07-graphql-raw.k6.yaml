@@ -14,7 +14,7 @@ custom_checks:
     path: '/waf-fp/graphql'
     expected_status: 200
     headers:
-      X-WAF-FP-Case: 'graphql-raw-post'
+      X-Waf-Fp-Case: 'graphql-raw-post'
       Content-Type: 'application/graphql'
     body: |-
       query SelectOrders($type: String = "alert", $first: Int = 10) {
@@ -33,7 +33,7 @@ custom_checks:
     path: '/waf-fp/graphql'
     expected_status: 200
     headers:
-      X-WAF-FP-Case: 'graphql-raw-put'
+      X-Waf-Fp-Case: 'graphql-raw-put'
       Content-Type: 'application/graphql'
     body: |-
       query SelectOrders($type: String = "alert", $first: Int = 10) {
@@ -52,7 +52,7 @@ custom_checks:
     path: '/waf-fp/graphql'
     expected_status: 200
     headers:
-      X-WAF-FP-Case: 'graphql-raw-patch'
+      X-Waf-Fp-Case: 'graphql-raw-patch'
       Content-Type: 'application/graphql'
     body: |-
       query SelectOrders($type: String = "alert", $first: Int = 10) {
