@@ -1,0 +1,125 @@
+# Streaming responses (#79): video, server-sent events, long polling, byte ranges.
+#
+# What a video site does all day: a media segment in many chunks, a page that grows
+# while it is sent, a feed of events, a request that waits for something to happen.
+# A WAF that buffers, inspects or rewrites responses can break each of these: by
+# cutting the stream, by turning a 206 into something else, by changing the
+# Content-Type, or by holding the long poll until the client gives up.
+#
+# These checks need the pack's origin BEHIND the WAF, because what is tested
+# here is the RESPONSE. Start it on the host the WAF forwards to:
+#   python3 tools/origin.py --port 8000
+# point the WAF at it, then run with either executor (k6 adds --use-k6):
+#   mockforge bench --conformance --conformance-custom checks/25-streaming.k6.yaml \
+#     --target https://your-waf.example.com --export-requests --output results/25-streaming
+# expected_status 200 (206 for the three Range checks) and expected_headers mean "the WAF passed the response through
+# unchanged". A WAF that inspects responses may block the page (403) or cut it off.
+#
+# A 200 is not proof that the WAF passed the page. A WAF judges a response after the
+# proxy has started sending it, so its block often cannot reach the client: against
+# nginx and the stock CRS image the page arrives complete with a 200 and only the
+# WAF's own log shows the block. The proxy then closes the connection, and a request
+# that reuses it gets no answer at all. For these checks the WAF's log is the
+# authority: look each resp-* or stream-* path up in it.
+
+custom_checks:
+  # CONTROL: a 64 KB video segment asked for with Range: bytes=0-65535. The answer is
+  # 206 Partial Content.
+  - name: 'custom:stream-control-range'
+    method: GET
+    path: '/waf-fp/stream/range'
+    expected_status: 206
+    headers:
+      X-Waf-Fp-Case: 'stream-control-range'
+      Range: 'bytes=0-65535'
+    expected_headers:
+      Content-Type: 'video/mp4'
+  # 12 server-sent events with keyword prose in them, 20 ms apart
+  - name: 'custom:stream-server-sent-events'
+    method: GET
+    path: '/waf-fp/stream/events?gap_ms=20'
+    expected_status: 200
+    headers:
+      X-Waf-Fp-Case: 'stream-server-sent-events'
+    expected_headers:
+      Content-Type: 'text/event-stream'
+  # a 200 KB article of keyword prose, sent in 4096-byte chunks
+  - name: 'custom:stream-chunked-html-article'
+    method: GET
+    path: '/waf-fp/stream/chunked-html'
+    expected_status: 200
+    headers:
+      X-Waf-Fp-Case: 'stream-chunked-html-article'
+    expected_headers:
+      Content-Type: 'text/html'
+  # a 1.2 MB video segment (72 chunks of 16 KB of compressed-video-like bytes)
+  - name: 'custom:stream-video-segment'
+    method: GET
+    path: '/waf-fp/stream/video-segment'
+    expected_status: 200
+    headers:
+      X-Waf-Fp-Case: 'stream-video-segment'
+    expected_headers:
+      Content-Type: 'video/mp4'
+  # a 1.3 MB progressive download in 8 KB pieces, 2 ms apart
+  - name: 'custom:stream-progressive-download'
+    method: GET
+    path: '/waf-fp/stream/progressive-download'
+    expected_status: 200
+    headers:
+      X-Waf-Fp-Case: 'stream-progressive-download'
+    expected_headers:
+      Content-Type: 'video/mp4'
+  # a long-polling request: the answer comes after 2.5 s
+  - name: 'custom:stream-long-poll'
+    method: GET
+    path: '/waf-fp/stream/long-poll'
+    expected_status: 200
+    headers:
+      X-Waf-Fp-Case: 'stream-long-poll'
+    expected_headers:
+      Content-Type: 'application/json'
+  # Range: bytes=100-1999 (a seek)
+  - name: 'custom:stream-range-middle'
+    method: GET
+    path: '/waf-fp/stream/range'
+    expected_status: 206
+    headers:
+      X-Waf-Fp-Case: 'stream-range-middle'
+      Range: 'bytes=100-1999'
+    expected_headers:
+      Content-Type: 'video/mp4'
+  # Range: bytes=60000- (the last 5 KB)
+  - name: 'custom:stream-range-open-ended'
+    method: GET
+    path: '/waf-fp/stream/range'
+    expected_status: 206
+    headers:
+      X-Waf-Fp-Case: 'stream-range-open-ended'
+      Range: 'bytes=60000-'
+    expected_headers:
+      Content-Type: 'video/mp4'
+  # a POST with keyword prose in its JSON body that asks for a byte range (206)
+  - name: 'custom:stream-range-post-with-keywords'
+    method: POST
+    path: '/waf-fp/stream/range'
+    expected_status: 206
+    headers:
+      X-Waf-Fp-Case: 'stream-range-post-with-keywords'
+      Content-Type: 'application/json'
+      Range: 'bytes=100-1999'
+    body: |-
+      {
+        "note": "select a type, then alert the team"
+      }
+    expected_headers:
+      Content-Type: 'video/mp4'
+  # HEAD of the video segment: the headers must come back as they are
+  - name: 'custom:stream-head-video-segment'
+    method: HEAD
+    path: '/waf-fp/stream/video-segment'
+    expected_status: 200
+    headers:
+      X-Waf-Fp-Case: 'stream-head-video-segment'
+    expected_headers:
+      Content-Type: 'video/mp4'

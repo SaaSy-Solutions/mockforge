@@ -59,6 +59,39 @@ fn find(hay: &[u8], needle: &[u8]) -> Option<usize> {
     hay.windows(needle.len()).position(|w| w == needle)
 }
 
+/// Where a chunked body ends (the offset just past its final blank line).
+/// `None` while bytes are still missing.
+fn chunked_end(mut rest: &[u8]) -> Option<usize> {
+    let mut used = 0;
+    loop {
+        let eol = find(rest, b"\r\n")? + 2;
+        let size = usize::from_str_radix(
+            String::from_utf8_lossy(&rest[..eol - 2]).split(';').next()?.trim(),
+            16,
+        )
+        .ok()?;
+        rest = &rest[eol..];
+        used += eol;
+        if size == 0 {
+            // Trailer fields, one per line, then a blank line (which is the
+            // whole trailer section when there are none).
+            loop {
+                let eol = find(rest, b"\r\n")? + 2;
+                rest = &rest[eol..];
+                used += eol;
+                if eol == 2 {
+                    return Some(used);
+                }
+            }
+        }
+        if rest.len() < size + 2 {
+            return None;
+        }
+        rest = &rest[size + 2..];
+        used += size + 2;
+    }
+}
+
 struct Listener {
     port: u16,
     seen: Arc<Mutex<Vec<Captured>>>,
@@ -79,8 +112,9 @@ impl Listener {
                 tokio::spawn(async move {
                     let mut buf: Vec<u8> = Vec::new();
                     let mut chunk = [0u8; 8192];
-                    // Read the head, then Content-Length more bytes.
-                    let (head_end, want) = loop {
+                    // Read the head, then Content-Length more bytes (or, for
+                    // a chunked body, up to the blank line that ends it).
+                    let (head_end, want, chunked) = loop {
                         let n = sock.read(&mut chunk).await.unwrap_or(0);
                         if n == 0 {
                             return;
@@ -93,10 +127,16 @@ impl Listener {
                                 .find_map(|l| l.strip_prefix("content-length:"))
                                 .and_then(|v| v.trim().parse::<usize>().ok())
                                 .unwrap_or(0);
-                            break (p + 4, len);
+                            let chunked = head.lines().any(|l| {
+                                l.strip_prefix("transfer-encoding:")
+                                    .is_some_and(|v| v.contains("chunked"))
+                            });
+                            break (p + 4, len, chunked);
                         }
                     };
-                    while buf.len() < head_end + want {
+                    while buf.len() < head_end + want
+                        || (chunked && chunked_end(&buf[head_end..]).is_none())
+                    {
                         let n = sock.read(&mut chunk).await.unwrap_or(0);
                         if n == 0 {
                             break;
@@ -624,6 +664,152 @@ async fn k6_verbatim_mode_sends_string_bodies_unquoted_and_head_with_a_body() {
     }
 }
 
+// ------------------------------------------------------- chunked request bodies (#79)
+
+const CHUNKED_BODY: &str = "{\"note\":\"select a seat from the map\"}";
+
+/// One POST with the JSON body above, `Content-Type: application/json` and
+/// the given `chunked:` block (already indented by four spaces) appended.
+fn chunked_yaml(chunked: &str) -> String {
+    format!(
+        "custom_checks:\n  - name: 'custom:chk'\n    method: POST\n    path: '/chunked'\n    expected_status: 200\n    headers:\n      Content-Type: application/json\n      X-Case: chk\n    body: '{CHUNKED_BODY}'\n{chunked}"
+    )
+}
+
+#[tokio::test]
+async fn native_sends_chunked_bodies_in_the_written_framing() {
+    // 5-byte chunks, a chunk extension and one trailer field.
+    let y = chunked_yaml("    chunked:\n      size: 5\n      extension: note=1\n      trailers:\n        X-Sum: '7'\n");
+    let l = Listener::start().await;
+    let fx = Fixture::new(&y, &[]);
+    run_native(&l, &fx).await;
+    let r = l.request_for("chk");
+    assert_eq!(r.header_values("transfer-encoding"), vec!["chunked"]);
+    assert!(
+        r.header_values("content-length").is_empty(),
+        "a chunked request must not carry Content-Length"
+    );
+    assert_eq!(r.header_values("trailer"), vec!["X-Sum"]);
+    let mut want = String::new();
+    for piece in CHUNKED_BODY.as_bytes().chunks(5) {
+        want.push_str(&format!(
+            "{:x};note=1\r\n{}\r\n",
+            piece.len(),
+            String::from_utf8_lossy(piece)
+        ));
+    }
+    want.push_str("0;note=1\r\nX-Sum: 7\r\n\r\n");
+    assert_eq!(String::from_utf8_lossy(r.body()), want);
+}
+
+#[tokio::test]
+async fn paced_chunked_body_file_arrives_one_chunk_at_a_time() {
+    let y = "custom_checks:\n  - name: 'custom:chk'\n    method: PUT\n    path: '/chunked'\n    expected_status: 200\n    headers:\n      X-Case: chk\n    body_file: b.bin\n    chunked:\n      size: 4\n      delay_ms: 80\n";
+    let l = Listener::start().await;
+    let fx = Fixture::new(y, &[("b.bin", b"abcdefghij")]);
+    let started = std::time::Instant::now();
+    run_native(&l, &fx).await;
+    // Three chunks, so two pauses of 80 ms between them.
+    assert!(
+        started.elapsed() >= std::time::Duration::from_millis(160),
+        "the chunks were not paced: {:?}",
+        started.elapsed()
+    );
+    assert_eq!(
+        String::from_utf8_lossy(l.request_for("chk").body()),
+        "4\r\nabcd\r\n4\r\nefgh\r\n2\r\nij\r\n0\r\n\r\n"
+    );
+}
+
+#[tokio::test]
+async fn k6_refuses_chunked_bodies_at_load_time() {
+    let fx = Fixture::new(&chunked_yaml("    chunked:\n      size: 5\n"), &[]);
+    let cfg = CustomConformanceConfig::from_file(&fx.yaml()).unwrap();
+    let err = cfg.validate_for_k6().unwrap_err().to_string();
+    assert!(err.contains("`chunked`") && err.contains("k6 executor"), "{err}");
+    let err = ConformanceGenerator::new(config("http://127.0.0.1:1", &fx.yaml()))
+        .generate()
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("`chunked`"), "{err}");
+}
+
+#[test]
+fn chunked_checks_with_a_smuggling_shape_or_bad_fields_fail_at_load() {
+    let base = |headers: &str, chunked: &str| {
+        format!(
+            "custom_checks:\n  - name: 'custom:x'\n    method: POST\n    path: '/'\n    expected_status: 200\n{headers}    body: 'abc'\n{chunked}"
+        )
+    };
+    let hdr = |h: &str| format!("    headers:\n      X-Case: x\n{h}");
+    let cases = [
+        // No body to send.
+        (
+            "custom_checks:\n  - name: 'custom:x'\n    method: POST\n    path: '/'\n    expected_status: 200\n    headers:\n      X-Case: x\n    chunked: {}\n".to_string(),
+            "needs a `body` or `body_file`",
+        ),
+        // Content-Length and Transfer-Encoding together.
+        (
+            base(
+                &hdr("      Content-Length: 3\n"),
+                "    chunked:\n      size: 1\n",
+            ),
+            "request-smuggling shape",
+        ),
+        (
+            base(
+                &hdr("      Transfer-Encoding: gzip\n"),
+                "    chunked:\n      size: 1\n",
+            ),
+            "set it to `chunked`",
+        ),
+        (base(&hdr(""), "    chunked:\n      size: 0\n"), "at least 1"),
+        (
+            base(&hdr(""), "    chunked:\n      extension: 'a;b'\n"),
+            "`extension` must be one chunk extension",
+        ),
+        (
+            base(
+                &hdr(""),
+                "    chunked:\n      trailers:\n        content-length: '3'\n",
+            ),
+            "framing or routing field",
+        ),
+        (
+            base(
+                &hdr(""),
+                "    chunked:\n      trailers:\n        - ['X-A', '1']\n        - ['Host', 'h']\n",
+            ),
+            "framing or routing field",
+        ),
+        (
+            "custom_checks:\n  - name: 'custom:x'\n    method: POST\n    path: '/'\n    expected_status: 200\n    headers:\n      X-Case: x\n    uploads:\n      - path: p.txt\n    chunked:\n      size: 1\n".to_string(),
+            "cannot be combined with `upload`",
+        ),
+    ];
+    for (y, want) in cases {
+        let fx = Fixture::new(&y, &[("p.txt", b"x")]);
+        let err = CustomConformanceConfig::from_file(&fx.yaml())
+            .err()
+            .unwrap_or_else(|| panic!("want {want:?}, but the check loaded:\n{y}"))
+            .to_string();
+        assert!(err.contains(want), "want {want:?} in: {err}\n{y}");
+    }
+}
+
+#[test]
+fn chunked_pacing_that_cannot_finish_in_the_timeout_fails_at_load() {
+    let y = "custom_checks:\n  - name: 'custom:x'\n    method: POST\n    path: '/'\n    expected_status: 200\n    headers:\n      X-Case: x\n    body: '0123456789'\n    chunked:\n      size: 1\n      delay_ms: 3000\n";
+    let fx = Fixture::new(y, &[]);
+    let err = NativeConformanceExecutor::new(config("http://127.0.0.1:1", &fx.yaml()))
+        .unwrap()
+        .with_custom_checks()
+        .err()
+        .expect("pacing beyond the request timeout must fail at load")
+        .to_string();
+    assert!(err.contains("30 s request timeout"), "{err}");
+}
+
 // ------------------------------------------------------- the shipped example pack
 
 /// Every file in examples/waf-false-positives/checks loads and sends one
@@ -640,11 +826,17 @@ async fn the_waf_false_positive_pack_loads_and_sends_on_both_executors() {
         .filter(|p| p.extension().is_some_and(|e| e == "yaml"))
         .collect();
     files.sort();
-    assert!(files.len() >= 19, "pack files missing: {files:?}");
+    assert!(files.len() >= 27, "pack files missing: {files:?}");
     let k6_available = k6_binary().is_some();
     let mut k6_files = 0;
     for f in &files {
         let cfg = CustomConformanceConfig::from_file(f).unwrap_or_else(|e| panic!("{f:?}: {e}"));
+        // The response-side files need the pack's own origin (tools/origin.py)
+        // behind the target; tools/crs_verify.py runs them against it. Here
+        // they only have to load.
+        if cfg.custom_checks.iter().any(|c| !c.expected_headers.is_empty()) {
+            continue;
+        }
         let n = cfg.custom_checks.len() * cfg.chain_iterations as usize;
         let l = Listener::start().await;
         let exec = NativeConformanceExecutor::new(config(&l.url(), f))
@@ -655,11 +847,16 @@ async fn the_waf_false_positive_pack_loads_and_sends_on_both_executors() {
         assert!(report.failure_details().is_empty(), "{f:?}: {:?}", report.failure_details());
         assert_eq!(l.seen.lock().unwrap().len(), n, "{f:?}: native request count");
         // #79: a multipart part with a filename is a file upload, and WAFs
-        // running OWASP CRS do not inspect file contents, so such a case can
-        // never be flagged. Every multipart payload in the pack is a field.
+        // running OWASP CRS do not inspect file contents. File parts belong
+        // to the one file that exists to probe that; every other multipart
+        // payload in the pack is a field.
+        let file_parts_ok = f.file_name().is_some_and(|n| n.to_string_lossy().starts_with("27-"));
         for c in l.seen.lock().unwrap().iter() {
             let head = c.raw[..c.head_end()].to_ascii_lowercase();
             if find(&head, b"content-type: multipart/").is_none() {
+                continue;
+            }
+            if file_parts_ok {
                 continue;
             }
             let body = &c.raw[c.head_end()..];

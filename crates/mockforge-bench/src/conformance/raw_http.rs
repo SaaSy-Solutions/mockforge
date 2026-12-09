@@ -17,6 +17,19 @@ use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpStream;
 
+/// `Transfer-Encoding: chunked` framing for a raw request (#79).
+#[derive(Debug, Clone, Copy)]
+pub struct RawChunked<'a> {
+    /// Bytes per chunk. The last chunk may be shorter.
+    pub size: usize,
+    /// Pause between chunks, in milliseconds. 0 sends them back to back.
+    pub delay_ms: u64,
+    /// Chunk extension written after every chunk size, without the `;`.
+    pub extension: &'a str,
+    /// Header fields sent after the final zero chunk.
+    pub trailers: &'a [(String, String)],
+}
+
 /// What to send. `target` is the request target exactly as it goes on the
 /// request line (origin-form: path and query).
 pub struct RawRequest<'a> {
@@ -24,6 +37,8 @@ pub struct RawRequest<'a> {
     pub target: &'a [u8],
     pub headers: &'a [(String, String)],
     pub body: &'a [u8],
+    /// Send `body` in chunked framing instead of with `Content-Length`.
+    pub chunked: Option<RawChunked<'a>>,
 }
 
 /// A parsed response.
@@ -66,6 +81,16 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Serialize the request head and body into the exact bytes sent.
 pub fn build_request_bytes(req: &RawRequest<'_>, host_header: &str) -> Vec<u8> {
+    let mut out = build_request_head(req, host_header);
+    match req.chunked {
+        Some(c) => out.extend(encode_chunked(req.body, &c)),
+        None => out.extend_from_slice(req.body),
+    }
+    out
+}
+
+/// The request head, up to and including the blank line that ends it.
+fn build_request_head(req: &RawRequest<'_>, host_header: &str) -> Vec<u8> {
     let has = |name: &str| req.headers.iter().any(|(k, _)| k.eq_ignore_ascii_case(name));
     let mut out = Vec::with_capacity(256 + req.body.len());
     out.extend_from_slice(req.method.as_bytes());
@@ -81,13 +106,63 @@ pub fn build_request_bytes(req: &RawRequest<'_>, host_header: &str) -> Vec<u8> {
     if !has("host") {
         out.extend_from_slice(format!("Host: {host_header}\r\n").as_bytes());
     }
-    let wants_length = !req.body.is_empty()
-        || matches!(req.method.to_ascii_uppercase().as_str(), "POST" | "PUT" | "PATCH");
+    let wants_length = req.chunked.is_none()
+        && (!req.body.is_empty()
+            || matches!(req.method.to_ascii_uppercase().as_str(), "POST" | "PUT" | "PATCH"));
     if wants_length && !has("content-length") && !has("transfer-encoding") {
         out.extend_from_slice(format!("Content-Length: {}\r\n", req.body.len()).as_bytes());
     }
+    if let Some(c) = req.chunked {
+        if !has("transfer-encoding") {
+            out.extend_from_slice(b"Transfer-Encoding: chunked\r\n");
+        }
+        if !c.trailers.is_empty() && !has("trailer") {
+            let names: Vec<&str> = c.trailers.iter().map(|(k, _)| k.as_str()).collect();
+            out.extend_from_slice(format!("Trailer: {}\r\n", names.join(", ")).as_bytes());
+        }
+    }
     out.extend_from_slice(b"\r\n");
-    out.extend_from_slice(req.body);
+    out
+}
+
+/// One chunk on the wire: `<hex size>[;extension] CRLF <data> CRLF`.
+fn push_frame(out: &mut Vec<u8>, data: &[u8], c: &RawChunked<'_>) {
+    out.extend_from_slice(format!("{:x}", data.len()).as_bytes());
+    if !c.extension.is_empty() {
+        out.push(b';');
+        out.extend_from_slice(c.extension.as_bytes());
+    }
+    out.extend_from_slice(b"\r\n");
+    out.extend_from_slice(data);
+    out.extend_from_slice(b"\r\n");
+}
+
+/// The end of a chunked body: the zero chunk (`0[;extension] CRLF`, with no
+/// data and so no second CRLF), the trailer fields and a blank line.
+fn push_last(out: &mut Vec<u8>, c: &RawChunked<'_>) {
+    out.extend_from_slice(b"0");
+    if !c.extension.is_empty() {
+        out.push(b';');
+        out.extend_from_slice(c.extension.as_bytes());
+    }
+    out.extend_from_slice(b"\r\n");
+    for (name, value) in c.trailers {
+        out.extend_from_slice(name.as_bytes());
+        out.extend_from_slice(b": ");
+        out.extend_from_slice(value.as_bytes());
+        out.extend_from_slice(b"\r\n");
+    }
+    out.extend_from_slice(b"\r\n");
+}
+
+/// The body in chunked framing: every chunk, the final zero chunk, then the
+/// trailer fields and a blank line. An empty body is just the zero chunk.
+pub fn encode_chunked(body: &[u8], c: &RawChunked<'_>) -> Vec<u8> {
+    let mut out = Vec::with_capacity(body.len() + (body.len() / c.size.max(1) + 2) * 12 + 8);
+    for piece in body.chunks(c.size.max(1)) {
+        push_frame(&mut out, piece, c);
+    }
+    push_last(&mut out, c);
     out
 }
 
@@ -162,11 +237,42 @@ async fn send_inner(
         Box::new(tcp)
     };
 
-    let bytes = build_request_bytes(req, &host_header);
-    stream
-        .write_all(&bytes)
-        .await
-        .map_err(|e| RawError::new("request", e.to_string()))?;
+    match req.chunked {
+        // Paced: one write per chunk with a pause after each, so a WAF sees
+        // a body that arrives over time instead of all at once.
+        Some(c) if c.delay_ms > 0 => {
+            let head = build_request_head(req, &host_header);
+            stream
+                .write_all(&head)
+                .await
+                .map_err(|e| RawError::new("request", e.to_string()))?;
+            let pieces: Vec<&[u8]> = req.body.chunks(c.size.max(1)).collect();
+            for (i, piece) in pieces.iter().enumerate() {
+                let mut frame = Vec::new();
+                push_frame(&mut frame, piece, &c);
+                stream
+                    .write_all(&frame)
+                    .await
+                    .map_err(|e| RawError::new("request", e.to_string()))?;
+                if i + 1 < pieces.len() {
+                    tokio::time::sleep(Duration::from_millis(c.delay_ms)).await;
+                }
+            }
+            let mut last = Vec::new();
+            push_last(&mut last, &c);
+            stream
+                .write_all(&last)
+                .await
+                .map_err(|e| RawError::new("request", e.to_string()))?;
+        }
+        _ => {
+            let bytes = build_request_bytes(req, &host_header);
+            stream
+                .write_all(&bytes)
+                .await
+                .map_err(|e| RawError::new("request", e.to_string()))?;
+        }
+    }
     stream.flush().await.map_err(|e| RawError::new("request", e.to_string()))?;
 
     read_response(&mut stream, req.method, Limits::default()).await
@@ -553,6 +659,7 @@ mod tests {
             target: b"/waf-fp/encoding?sep=\xc0\xaf",
             headers: &[],
             body: b"",
+            chunked: None,
         };
         let opts = RawOptions {
             skip_tls_verify: true,
@@ -575,6 +682,7 @@ mod tests {
             target: b"/p?q=\xe9",
             headers: &headers,
             body: b"xyz",
+            chunked: None,
         };
         let got = build_request_bytes(&req, "h:1");
         assert_eq!(
@@ -595,10 +703,78 @@ mod tests {
             target: b"/",
             headers: &headers,
             body: b"abc",
+            chunked: None,
         };
         let got = String::from_utf8(build_request_bytes(&req, "h")).unwrap();
         assert_eq!(got.matches("ost:").count(), 1);
         assert_eq!(got.to_lowercase().matches("content-length").count(), 1);
+    }
+
+    #[test]
+    fn chunked_request_carries_no_length_and_frames_the_body() {
+        let headers = vec![("X-Waf-Fp-Case".to_string(), "c".to_string())];
+        let trailers = vec![("X-Sum".to_string(), "7".to_string())];
+        let req = RawRequest {
+            method: "POST",
+            target: b"/c",
+            headers: &headers,
+            body: b"abcdefg",
+            chunked: Some(RawChunked {
+                size: 3,
+                delay_ms: 0,
+                extension: "n=1",
+                trailers: &trailers,
+            }),
+        };
+        assert_eq!(
+            build_request_bytes(&req, "h"),
+            b"POST /c HTTP/1.1\r\nX-Waf-Fp-Case: c\r\nHost: h\r\nTransfer-Encoding: chunked\r\nTrailer: X-Sum\r\n\r\n3;n=1\r\nabc\r\n3;n=1\r\ndef\r\n1;n=1\r\ng\r\n0;n=1\r\nX-Sum: 7\r\n\r\n".to_vec()
+        );
+    }
+
+    #[test]
+    fn chunked_request_without_extension_or_trailers() {
+        let plain = RawChunked {
+            size: 1024,
+            delay_ms: 0,
+            extension: "",
+            trailers: &[],
+        };
+        let req = RawRequest {
+            method: "PUT",
+            target: b"/c",
+            headers: &[],
+            body: b"ab",
+            chunked: Some(plain),
+        };
+        assert_eq!(
+            build_request_bytes(&req, "h"),
+            b"PUT /c HTTP/1.1\r\nHost: h\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nab\r\n0\r\n\r\n"
+                .to_vec()
+        );
+        // An empty body is only the terminating chunk.
+        let req = RawRequest {
+            method: "POST",
+            target: b"/c",
+            headers: &[],
+            body: b"",
+            chunked: Some(RawChunked { size: 1, ..plain }),
+        };
+        assert_eq!(
+            build_request_bytes(&req, "h"),
+            b"POST /c HTTP/1.1\r\nHost: h\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n".to_vec()
+        );
+        // A header written in the YAML is not repeated.
+        let headers = vec![("Transfer-Encoding".to_string(), "chunked".to_string())];
+        let req = RawRequest {
+            method: "POST",
+            target: b"/c",
+            headers: &headers,
+            body: b"ab",
+            chunked: Some(plain),
+        };
+        let got = String::from_utf8(build_request_bytes(&req, "h")).unwrap();
+        assert_eq!(got.to_lowercase().matches("transfer-encoding").count(), 1);
     }
 
     async fn parse(wire: &[u8], method: &str, limits: Limits) -> Result<RawResponse, RawError> {

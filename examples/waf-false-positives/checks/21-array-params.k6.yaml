@@ -1,0 +1,144 @@
+# Array and collection parameters (#79): keys written as items[3].name, tags[], items.0.name.
+#
+# The *-plain checks carry nothing a WAF should flag, and are the baseline: if one of
+# those is blocked, the WAF is blocking the shape of the key. The *-prose checks use
+# the same shapes with ordinary prose in one element; on CRS the SQLi rules look
+# inside such keys (ARGS:items[3].description), so the keyword is what gets flagged.
+#
+# Raw XML / form / YAML / GraphQL bodies, sent as written by both executors. Run
+# with the default (native) executor, or with k6 by adding --use-k6:
+#   mockforge bench --conformance --conformance-custom checks/21-array-params.k6.yaml \
+#     --target https://your-waf.example.com --export-requests --output results/21-array-params
+# expected_status 200 means "the backend accepted it". A WAF block (403, 406,
+# a challenge page...) on any of these is a false positive.
+
+custom_checks:
+  # indexed bracket keys, the way PHP, Rails and Express send arrays (ARGS:items[3].name for a WAF)
+  - name: 'custom:arr-query-bracket-index-plain'
+    method: GET
+    path: '/waf-fp/array?items[0][name]=Chair&items[1][name]=Table&items[2][name]=Lamp&items[3][name]=Desk&items[4][name]=Sofa'
+    expected_status: 200
+    headers:
+      X-Waf-Fp-Case: 'arr-query-bracket-index-plain'
+  # the same shape, one element holding prose with SQL keywords
+  - name: 'custom:arr-query-bracket-index-prose'
+    method: GET
+    path: '/waf-fp/array?items[0][name]=Chair&items[1][name]=Table&items[3][description]=meet+at+Union+Station%2C+then+select+a+seat+from+the+map'
+    expected_status: 200
+    headers:
+      X-Waf-Fp-Case: 'arr-query-bracket-index-prose'
+  # empty brackets, the name repeated (ARGS:tags[])
+  - name: 'custom:arr-query-empty-brackets-plain'
+    method: GET
+    path: '/waf-fp/array?tags[]=red&tags[]=green&tags[]=blue'
+    expected_status: 200
+    headers:
+      X-Waf-Fp-Case: 'arr-query-empty-brackets-plain'
+  # empty brackets with prose
+  - name: 'custom:arr-query-empty-brackets-prose'
+    method: GET
+    path: '/waf-fp/array?tags[]=meet+at+Union+Station%2C+then+select+a+seat+from+the+map'
+    expected_status: 200
+    headers:
+      X-Waf-Fp-Case: 'arr-query-empty-brackets-prose'
+  # ten nested keys
+  - name: 'custom:arr-query-deep-nesting'
+    method: GET
+    path: '/waf-fp/array?a[b][c][d][e][f][g][h][i][j]=1'
+    expected_status: 200
+    headers:
+      X-Waf-Fp-Case: 'arr-query-deep-nesting'
+  # numeric keys
+  - name: 'custom:arr-query-numeric-keys'
+    method: GET
+    path: '/waf-fp/array?0=Chair&1=Table&2=Lamp'
+    expected_status: 200
+    headers:
+      X-Waf-Fp-Case: 'arr-query-numeric-keys'
+  # a dotted index (ARGS:items.0.name)
+  - name: 'custom:arr-query-dotted-index'
+    method: GET
+    path: '/waf-fp/array?items.0.name=Chair&items.1.name=Table'
+    expected_status: 200
+    headers:
+      X-Waf-Fp-Case: 'arr-query-dotted-index'
+  # one name, sent twice
+  - name: 'custom:arr-query-repeated-name'
+    method: GET
+    path: '/waf-fp/array?name=Chair&name=Table'
+    expected_status: 200
+    headers:
+      X-Waf-Fp-Case: 'arr-query-repeated-name'
+  # a JSON filter object as one parameter
+  - name: 'custom:arr-query-json-in-param'
+    method: GET
+    path: '/waf-fp/array?filter=%7B%22and%22%3A%20%5B%7B%22field%22%3A%20%22status%22%2C%20%22op%22%3A%20%22eq%22%2C%20%22value%22%3A%20%22open%22%7D%5D%7D'
+    expected_status: 200
+    headers:
+      X-Waf-Fp-Case: 'arr-query-json-in-param'
+  # the same, with prose inside the filter
+  - name: 'custom:arr-query-json-in-param-prose'
+    method: GET
+    path: '/waf-fp/array?filter=%7B%22or%22%3A%20%5B%7B%22field%22%3A%20%22note%22%2C%20%22op%22%3A%20%22contains%22%2C%20%22value%22%3A%20%22meet%20at%20Union%20Station%2C%20then%20select%20a%20seat%20from%20the%20map%22%7D%5D%7D'
+    expected_status: 200
+    headers:
+      X-Waf-Fp-Case: 'arr-query-json-in-param-prose'
+  # a comma-separated list
+  - name: 'custom:arr-query-csv'
+    method: GET
+    path: '/waf-fp/array?ids=1,2,3,4,5&sort=name'
+    expected_status: 200
+    headers:
+      X-Waf-Fp-Case: 'arr-query-csv'
+  # a quoted comma-separated list
+  - name: 'custom:arr-query-csv-quoted'
+    method: GET
+    path: '/waf-fp/array?names=%22Ann%22,%22Bob%22'
+    expected_status: 200
+    headers:
+      X-Waf-Fp-Case: 'arr-query-csv-quoted'
+  # a JSON array as one parameter
+  - name: 'custom:arr-query-json-array'
+    method: GET
+    path: '/waf-fp/array?colors=%5B%22red%22%2C%22blue%22%5D'
+    expected_status: 200
+    headers:
+      X-Waf-Fp-Case: 'arr-query-json-array'
+  # the bracket-index shape in a form body
+  - name: 'custom:arr-form-bracket-index-prose'
+    method: POST
+    path: '/waf-fp/array/form'
+    expected_status: 200
+    headers:
+      X-Waf-Fp-Case: 'arr-form-bracket-index-prose'
+      Content-Type: 'application/x-www-form-urlencoded'
+    body: |-
+      items[0][name]=Chair&items[1][description]=meet+at+Union+Station%2C+then+select+a+seat+from+the+map
+  # empty brackets in a form body, over PUT
+  - name: 'custom:arr-form-empty-brackets-prose'
+    method: PUT
+    path: '/waf-fp/array/form'
+    expected_status: 200
+    headers:
+      X-Waf-Fp-Case: 'arr-form-empty-brackets-prose'
+      Content-Type: 'application/x-www-form-urlencoded'
+    body: |-
+      tags[]=meet+at+Union+Station%2C+then+select+a+seat+from+the+map
+  # a JSON array of objects, one description holding prose
+  - name: 'custom:arr-json-items-with-prose'
+    method: POST
+    path: '/waf-fp/array/json'
+    expected_status: 200
+    headers:
+      X-Waf-Fp-Case: 'arr-json-items-with-prose'
+      Content-Type: 'application/json'
+    body: |-
+      {
+        "items": [
+          {
+            "id": 1,
+            "name": "Chair",
+            "description": "meet at Union Station, then select a seat from the map"
+          }
+        ]
+      }

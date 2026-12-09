@@ -15,7 +15,7 @@ custom_checks:
     raw_path: '/waf-fp/encoding?city=Montr\xE9al'
     expected_status: 200
     headers:
-      X-WAF-FP-Case: 'raw-latin1-byte'
+      X-Waf-Fp-Case: 'raw-latin1-byte'
   # the overlong two-byte encoding of '/' (C0 AF), unencoded
   - name: 'custom:raw-overlong-slash'
     method: GET
@@ -23,7 +23,7 @@ custom_checks:
     raw_path: '/waf-fp/encoding?sep=\xC0\xAF'
     expected_status: 200
     headers:
-      X-WAF-FP-Case: 'raw-overlong-slash'
+      X-Waf-Fp-Case: 'raw-overlong-slash'
   # raw Latin-1 bytes in a query KEY
   - name: 'custom:raw-latin1-key'
     method: GET
@@ -31,7 +31,7 @@ custom_checks:
     raw_path: '/waf-fp/encoding?r\xE9sum\xE9=yes'
     expected_status: 200
     headers:
-      X-WAF-FP-Case: 'raw-latin1-key'
+      X-Waf-Fp-Case: 'raw-latin1-key'
   # a raw 0xE9 in the PATH
   - name: 'custom:raw-latin1-path'
     method: GET
@@ -39,7 +39,7 @@ custom_checks:
     raw_path: '/waf-fp/encoding/r\xE9sum'
     expected_status: 200
     headers:
-      X-WAF-FP-Case: 'raw-latin1-path'
+      X-Waf-Fp-Case: 'raw-latin1-path'
   # CONTROL: raw double quotes in the query, as a browser-less client sends them
   # (a normal `path` would be sent as {%22bar%22:42}). Plain JSON, no keywords: a WAF
   # should let it through.
@@ -49,7 +49,7 @@ custom_checks:
     raw_path: '/waf-fp/json-raw?parameter={"bar":42}'
     expected_status: 200
     headers:
-      X-WAF-FP-Case: 'control-raw-quotes-in-json-query'
+      X-Waf-Fp-Case: 'control-raw-quotes-in-json-query'
   # raw quotes around keyword values
   - name: 'custom:raw-quotes-in-select-alert'
     method: GET
@@ -57,4 +57,4 @@ custom_checks:
     raw_path: '/waf-fp/json-raw?parameter={"type1":"select","type2":"alert()"}'
     expected_status: 200
     headers:
-      X-WAF-FP-Case: 'raw-quotes-in-select-alert'
+      X-Waf-Fp-Case: 'raw-quotes-in-select-alert'

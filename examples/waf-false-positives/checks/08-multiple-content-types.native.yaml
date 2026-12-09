@@ -14,7 +14,7 @@ custom_checks:
     path: '/waf-fp/multi-ct/two-lines-json'
     expected_status: 200
     headers:
-      - ['X-WAF-FP-Case', 'two-content-type-lines-json']
+      - ['X-Waf-Fp-Case', 'two-content-type-lines-json']
       - ['Content-Type', 'application/json']
       - ['Content-Type', 'application/xml']
     body: |-
@@ -30,7 +30,7 @@ custom_checks:
     path: '/waf-fp/multi-ct/two-lines-multipart'
     expected_status: 200
     headers:
-      - ['X-WAF-FP-Case', 'two-content-type-lines-multipart']
+      - ['X-Waf-Fp-Case', 'two-content-type-lines-multipart']
       - ['Content-Type', 'application/json']
       - ['Content-Type', 'multipart/form-data; boundary=fp-outer-79']
     body_file: '../bodies/mp-nested_json.txt'
@@ -40,7 +40,7 @@ custom_checks:
     path: '/waf-fp/multi-ct/list-json'
     expected_status: 200
     headers:
-      X-WAF-FP-Case: 'comma-list-json-first'
+      X-Waf-Fp-Case: 'comma-list-json-first'
       Content-Type: 'application/json, application/xml'
     body: |-
       {
@@ -52,7 +52,7 @@ custom_checks:
     path: '/waf-fp/multi-ct/list-json-second'
     expected_status: 200
     headers:
-      X-WAF-FP-Case: 'comma-list-json-second'
+      X-Waf-Fp-Case: 'comma-list-json-second'
       Content-Type: 'text/plain, application/json'
     body: |-
       {
@@ -64,7 +64,7 @@ custom_checks:
     path: '/waf-fp/graphql'
     expected_status: 200
     headers:
-      X-WAF-FP-Case: 'comma-list-graphql-json'
+      X-Waf-Fp-Case: 'comma-list-graphql-json'
       Content-Type: 'application/graphql, application/json'
     body: |-
       {

@@ -7,7 +7,10 @@ Needs PyYAML. GraphQL is parsed with graphql-core when installed
 Exits non-zero on the first class of failure, after printing every problem.
 """
 
+import base64
+import gzip
 import json
+import math
 import os
 import re
 import sys
@@ -22,13 +25,32 @@ except ImportError:  # pragma: no cover
     gql_parse = None
 
 PACK = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else os.path.join(os.path.dirname(__file__), ".."))
+# Every request carries one header naming its case (#79). HTTP header names are
+# case-insensitive, so the YAML uses one spelling of it everywhere.
+CASE_HEADER = "X-Waf-Fp-Case"
+# The one file whose multipart parts may have a filename (a file upload).
+FILE_UPLOAD_FILES = "27-"
 problems = []
 stats = {"files": 0, "checks": 0, "bodies": 0, "embedded": 0, "uploads": 0, "queries": 0,
-         "body_files": 0, "raw_paths": 0, "header_lists": 0}
+         "body_files": 0, "raw_paths": 0, "header_lists": 0, "chunked": 0, "expected_headers": 0,
+         "file_parts": 0, "latin1_bodies": 0, "gzip_bodies": 0}
+all_names = {}
+entropies = []
+# The file being validated: rules that depend on which file a check is in.
+current = {"file": "", "k6": False}
 
 
 def fail(where, msg):
     problems.append(f"{where}: {msg}")
+
+
+def entropy(text):
+    """Shannon entropy in bits per character (0 to 8)."""
+    counts = {}
+    for ch in text:
+        counts[ch] = counts.get(ch, 0) + 1
+    n = len(text)
+    return -sum(c / n * math.log2(c / n) for c in counts.values())
 
 
 def parse_graphql(text, where):
@@ -102,7 +124,10 @@ def sniff_and_parse(text, where, depth=0):
             if len(v) > 20:
                 sniff_and_parse(v, f"{where}&{k}", depth + 1)
         return "form"
-    doc = yaml.safe_load(s)
+    try:
+        doc = yaml.safe_load(s)
+    except yaml.YAMLError:
+        return "text"
     if isinstance(doc, (dict, list)):
         stats["embedded"] += depth > 0
         walk_json(doc, where, depth + 1)
@@ -156,6 +181,10 @@ def validate_body(c, where, body=None):
     if ct.startswith("multipart/form-data"):
         validate_multipart_fields(body, ct, where)
         return
+    if name.startswith("encoded-") and ct.split(";")[0].strip() in ("application/octet-stream", "application/base64", "text/plain"):
+        # A body that is nothing but base64 text (28-encoded-payloads).
+        base64.b64decode(body.strip(), validate=True)
+        return
     if "json" in ct.split(",")[0] or (ct in ("foo/test.abc.xyz", "abc.xyz/xyz.abc") and body.lstrip().startswith(("{", "["))):
         if "graphql" in ct.split(",")[0] and not body.lstrip().startswith("{"):
             parse_graphql(body, where)
@@ -173,12 +202,13 @@ def validate_body(c, where, body=None):
                 sniff_and_parse(v, f"{where}&{k}", 1)
     elif "yaml" in ct.split(",")[0] or "yaml" in name:
         doc = yaml.safe_load(body)
-        if not isinstance(doc, dict):
-            raise ValueError("YAML body is not a mapping")
+        if not isinstance(doc, (dict, list)):
+            raise ValueError("YAML body is not a mapping or a list")
         walk_json(doc, where, 1)
-        for k in ("document", "raw_form", "query"):
-            if k in doc:
-                sniff_and_parse(doc[k], f"{where}.{k}", 1)
+        if isinstance(doc, dict):
+            for k in ("document", "raw_form", "query"):
+                if k in doc:
+                    sniff_and_parse(doc[k], f"{where}.{k}", 1)
     elif "graphql" in ct or "graphql" in name:
         parse_graphql(body, where)
     else:
@@ -189,8 +219,8 @@ def validate_body(c, where, body=None):
 def validate_multipart_fields(body, ct, where):
     """A multipart/form-data body: CRLF line endings, the boundary from the header,
     and each part parsed by its own Content-Type. A part with a filename is a file
-    upload, which WAFs running OWASP CRS do not inspect, so every part here must be
-    a form field (#79)."""
+    upload, which a WAF running OWASP CRS does not inspect, so parts have no
+    filename except in the one file that exists to test that (#79)."""
     m = re.search(r'boundary=("?)([^";]+)\1', ct)
     if not m:
         raise ValueError("multipart Content-Type without a boundary")
@@ -202,7 +232,10 @@ def validate_multipart_fields(body, ct, where):
         head, _, content = part[2:].partition("\r\n\r\n")
         content = content[:-2] if content.endswith("\r\n") else content
         if "filename=" in head:
-            raise ValueError(f"part {i} has a filename (a file upload, which CRS does not inspect); make it a field")
+            if not current["file"].startswith(FILE_UPLOAD_FILES):
+                raise ValueError(f"part {i} has a filename (a file upload, which CRS does not inspect); make it a field, "
+                                 f"or move the case to a {FILE_UPLOAD_FILES} file")
+            stats["file_parts"] += 1
         pm = re.search(r"(?im)^Content-Type:\s*(.+)$", head)
         part_ct = pm.group(1).strip() if pm else "text/plain"
         sub = {"name": f"part{i}", "body": content, "headers": {"Content-Type": part_ct}}
@@ -223,6 +256,9 @@ def validate_path(c, where):
     if path != "/waf-fp" and not path.startswith(("/waf-fp/", "/waf-fp?")):
         raise ValueError("path must start with /waf-fp")
     q = urlsplit(path).query
+    if current["file"].startswith("20-"):
+        # URI entropy (#79): every target of file 20 must be a high-entropy string.
+        entropies.append(entropy(path))
     if not q:
         return
     stats["queries"] += 1
@@ -276,6 +312,48 @@ def validate_raw_path(c, where, k6):
         raise ValueError("raw_path has a backslash that is not an escape")
 
 
+def validate_chunked(c, where, k6):
+    """`chunked`: Transfer-Encoding: chunked framing for the body (#79), native executor only.
+    Mirrors what the bench refuses at load time, so a mistake names the check, not the run."""
+    ch = c["chunked"]
+    stats["chunked"] += 1
+    if k6:
+        raise ValueError("chunked belongs in a .native.yaml file (k6 decides the framing of a body itself)")
+    if not isinstance(ch, dict):
+        raise ValueError("chunked must be a map")
+    unknown = sorted(set(ch) - {"size", "delay_ms", "extension", "trailers"})
+    if unknown:
+        raise ValueError(f"unknown chunked field(s): {unknown}")
+    if c.get("body") is None and c.get("body_file") is None:
+        raise ValueError("chunked needs a body or a body_file to send")
+    if c.get("uploads") or c.get("upload"):
+        raise ValueError("chunked cannot be combined with uploads")
+    size = ch.get("size", 1024)
+    if not isinstance(size, int) or isinstance(size, bool) or size < 1:
+        raise ValueError("chunked.size must be an integer of at least 1")
+    delay = ch.get("delay_ms", 0)
+    if not isinstance(delay, int) or isinstance(delay, bool) or delay < 0:
+        raise ValueError("chunked.delay_ms must be an integer of 0 or more")
+    for k, v in header_pairs(c):
+        if k.lower() == "content-length":
+            raise ValueError("a chunked request has no Content-Length: both together is a request-smuggling shape")
+        if k.lower() == "transfer-encoding" and v.strip().lower() != "chunked":
+            raise ValueError(f"chunked sends Transfer-Encoding: chunked, the check says '{v}'")
+    ext = ch.get("extension")
+    if ext is not None and (not isinstance(ext, str) or not ext.strip() or any(x in ext for x in ";\r\n\0")):
+        raise ValueError("chunked.extension must be one chunk extension such as note=1 (no ';')")
+    trailers = ch.get("trailers")
+    if trailers is not None:
+        if not (isinstance(trailers, list) and all(isinstance(p, list) and len(p) == 2 for p in trailers)):
+            raise ValueError("chunked.trailers must be a list of [name, value] pairs")
+        for name, value in trailers:
+            if not isinstance(name, str) or not name.strip() or name.strip().lower() in (
+                    "content-length", "transfer-encoding", "trailer", "host"):
+                raise ValueError(f"trailer '{name}' is a framing or routing field (RFC 9110 forbids it in a trailer); pick another name")
+            if any(x in str(name) + str(value) for x in "\r\n\0"):
+                raise ValueError(f"trailer '{name}' contains CR, LF or NUL")
+
+
 def validate_body_file(c, where):
     stats["body_files"] += 1
     rel = c["body_file"]
@@ -287,7 +365,22 @@ def validate_body_file(c, where):
         raise ValueError(f"body_file missing: {rel}")
     if not p.startswith(os.path.join(PACK, "bodies") + os.sep):
         raise ValueError("body_file must point into bodies/")
-    validate_body(c, where, body=open(p, encoding="utf-8", newline="").read())
+    raw = open(p, "rb").read()
+    if rel.endswith(".gz"):
+        # A gzip-compressed JSON body (28-encoded-payloads).
+        stats["gzip_bodies"] += 1
+        validate_body(c, where, body=gzip.decompress(raw).decode("utf-8"))
+    elif rel.rsplit("/", 1)[-1].startswith("latin1-"):
+        # A form body holding bytes that are not UTF-8 (26-crs-3-3-vs-4-31).
+        stats["latin1_bodies"] += 1
+        try:
+            raw.decode("utf-8")
+        except UnicodeDecodeError:
+            parse_form(raw.decode("latin-1"), where)
+        else:
+            raise ValueError("a latin1- body file must hold at least one byte that is not UTF-8")
+    else:
+        validate_body(c, where, body=raw.decode("utf-8"))
 
 
 def validate_uploads(c, where):
@@ -303,23 +396,35 @@ def validate_parts():
     for f in sorted(os.listdir(d)):
         p = os.path.join(d, f)
         raw = open(p, "rb").read()
-        text = raw.decode("utf-8")
         where = f"bodies/{f}"
         try:
-            if f.endswith(".json"):
-                walk_json(json.loads(text), where, 1)
-            elif f.endswith(".xml"):
-                sniff_and_parse(text, where)
-            elif f.endswith(".yaml"):
-                yaml.safe_load(text)
-            elif f.endswith(".graphql"):
-                parse_graphql(text, where)
-            elif f == "form.txt":
-                parse_form(text, where, expect=256)
-            elif "multipart" in f:
-                if b"\r\n" not in raw or re.search(rb"[^\r]\n", raw):
-                    raise ValueError("multipart part files must use CRLF line endings throughout")
-                parse_multipart(text, where)
+            if f.endswith(".gz"):
+                walk_json(json.loads(gzip.decompress(raw).decode("utf-8")), where, 1)
+            elif f.startswith("latin1-"):
+                try:
+                    raw.decode("utf-8")
+                except UnicodeDecodeError:
+                    parse_form(raw.decode("latin-1"), where)
+                else:
+                    raise ValueError("holds no byte outside UTF-8")
+            else:
+                text = raw.decode("utf-8")
+                if f.endswith(".json"):
+                    walk_json(json.loads(text), where, 1)
+                elif f.endswith(".xml"):
+                    sniff_and_parse(text, where)
+                elif f.endswith(".yaml"):
+                    yaml.safe_load(text)
+                elif f.endswith(".graphql"):
+                    parse_graphql(text, where)
+                elif f.endswith(".form"):
+                    parse_form(text, where)
+                elif f == "form.txt":
+                    parse_form(text, where, expect=256)
+                elif f.startswith(("mp-", "up-")) or "multipart" in f:
+                    if b"\r\n" not in raw or re.search(rb"[^\r]\n", raw):
+                        raise ValueError("multipart part files must use CRLF line endings throughout")
+                    parse_multipart(text, where)
         except Exception as e:  # noqa: BLE001
             fail(where, f"{type(e).__name__}: {e}")
 
@@ -330,6 +435,7 @@ def main():
         if not f.endswith(".yaml"):
             continue
         stats["files"] += 1
+        current["file"], current["k6"] = f, f.endswith(".k6.yaml")
         text = open(os.path.join(cdir, f), encoding="utf-8").read()
         doc = yaml.safe_load(text)
         if not isinstance(doc, dict) or not isinstance(doc.get("custom_checks"), list):
@@ -345,16 +451,31 @@ def main():
             if c["name"] in names:
                 fail(where, "duplicate name")
             names.add(c["name"])
+            if c["name"] in all_names:
+                fail(where, f"the name is also used in {all_names[c['name']]} (case names must be unique in the pack)")
+            all_names[c["name"]] = f
             if c["method"] not in ("GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"):
                 fail(where, f"unsupported method {c['method']}")
-            k6 = f.endswith(".k6.yaml")
+            k6 = current["k6"]
             if k6 and c.get("uploads"):
                 fail(where, "uploads belong in .native.yaml files")
             if "${" in (c.get("body") or "") + c["path"] + (c.get("raw_path") or ""):
                 fail(where, "contains ${, which the bench treats as a substitution token")
+            eh = c.get("expected_headers") or {}
+            if not isinstance(eh, dict) or not all(isinstance(k, str) and isinstance(v, str) and v for k, v in eh.items()):
+                fail(where, "expected_headers must be a map of header name to a regular expression")
+            elif eh:
+                stats["expected_headers"] += 1
             try:
                 validate_path(c, where)
                 pairs = header_pairs(c)
+                # One header names the case, in one spelling, with the check's own name in it (#79).
+                if [k for k, _ in pairs if k.lower() == CASE_HEADER.lower()] != [CASE_HEADER]:
+                    raise ValueError(f"the case header must appear once and be spelled {CASE_HEADER}")
+                if [v for k, v in pairs if k.lower() == CASE_HEADER.lower()] != [c["name"].split(":", 1)[-1]]:
+                    raise ValueError(f"the {CASE_HEADER} header must carry exactly the check's name")
+                if isinstance(c.get("headers"), list) and pairs[0][0] != CASE_HEADER:
+                    raise ValueError(f"in a header list the {CASE_HEADER} header comes first")
                 if isinstance(c.get("headers"), list):
                     stats["header_lists"] += 1
                     hnames = [k.lower() for k, _ in pairs]
@@ -362,6 +483,8 @@ def main():
                         raise ValueError("a repeated header belongs in a .native.yaml file (k6 joins repeats)")
                 if c.get("raw_path") is not None:
                     validate_raw_path(c, where, k6)
+                if c.get("chunked") is not None:
+                    validate_chunked(c, where, k6)
                 if c.get("body") is not None:
                     validate_body(c, where)
                 if c.get("body_file") is not None:
@@ -387,7 +510,14 @@ def main():
     print(f"files={stats['files']} checks={stats['checks']} bodies={stats['bodies']} "
           f"embedded_payloads_parsed={stats['embedded']} uploads={stats['uploads']} "
           f"body_files={stats['body_files']} raw_paths={stats['raw_paths']} header_lists={stats['header_lists']} "
+          f"chunked={stats['chunked']} expected_headers={stats['expected_headers']} file_parts={stats['file_parts']} "
+          f"latin1_bodies={stats['latin1_bodies']} gzip_bodies={stats['gzip_bodies']} "
           f"query_strings={stats['queries']} graphql_parser={'graphql-core' if gql_parse else 'brace-check'}")
+    if entropies:
+        low, mid, high = min(entropies), sorted(entropies)[len(entropies) // 2], max(entropies)
+        print(f"uri_entropy_bits_per_char: min={low:.2f} median={mid:.2f} max={high:.2f} over {len(entropies)} targets")
+        if low < 3.0:
+            fail("20-uri-entropy", f"a target has an entropy of only {low:.2f} bits per character")
     if problems:
         print(f"{len(problems)} problem(s):")
         for p in problems:

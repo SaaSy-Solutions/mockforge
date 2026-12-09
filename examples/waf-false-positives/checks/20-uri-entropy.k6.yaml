@@ -1,0 +1,119 @@
+# URIs of high entropy (#79): long opaque tokens that real URLs carry.
+#
+# A WAF that scores the Shannon entropy of the request target, or of a parameter,
+# sees a random-looking string in every one of these: signatures, hashes, JWTs,
+# base64 tokens. Each comment gives the entropy of its target in bits per
+# character (8 is the maximum; a hex string cannot exceed 4).
+#
+# Raw XML / form / YAML / GraphQL bodies, sent as written by both executors. Run
+# with the default (native) executor, or with k6 by adding --use-k6:
+#   mockforge bench --conformance --conformance-custom checks/20-uri-entropy.k6.yaml \
+#     --target https://your-waf.example.com --export-requests --output results/20-uri-entropy
+# expected_status 200 means "the backend accepted it". A WAF block (403, 406,
+# a challenge page...) on any of these is a false positive.
+
+custom_checks:
+  # a Next.js image optimizer URL: an encoded URL and two short parameters.
+  # Shannon entropy of the target: 5.1 bits per character
+  - name: 'custom:uri-next-image-proxy'
+    method: GET
+    path: '/waf-fp/_next/image?url=https%3A%2F%2Fcdn.example.com%2Fphotos%2Fa1b2c3.jpg&w=1080&q=75'
+    expected_status: 200
+    headers:
+      X-Waf-Fp-Case: 'uri-next-image-proxy'
+  # an S3 presigned URL: a 64-hex signature, an encoded credential and a timestamp.
+  # Shannon entropy of the target: 5.4 bits per character
+  - name: 'custom:uri-presigned-s3-url'
+    method: GET
+    path: '/waf-fp/downloads/report.pdf?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=AKIAIOSFODNN7EXAMPLE%2F20261209%2Fus-east-1%2Fs3%2Faws4_request&X-Amz-Date=20261209T101112Z&X-Amz-Expires=3600&X-Amz-SignedHeaders=host&X-Amz-Signature=39038b59672cd6e44d7fd2755aaa785ff98d68e1d238f81f99d1b8e9b641d673'
+    expected_status: 200
+    headers:
+      X-Waf-Fp-Case: 'uri-presigned-s3-url'
+  # a signed JWT (three base64url segments, 155 characters) as a query value.
+  # Shannon entropy of the target: 5.6 bits per character
+  - name: 'custom:uri-jwt-in-query'
+    method: GET
+    path: '/waf-fp/export?token=eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIiwibmFtZSI6IkpvaG4gRG9lIn0.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c'
+    expected_status: 200
+    headers:
+      X-Waf-Fp-Case: 'uri-jwt-in-query'
+  # a base64url share token in the path.
+  # Shannon entropy of the target: 5.1 bits per character
+  - name: 'custom:uri-base64url-path-segment'
+    method: GET
+    path: '/waf-fp/s/Qm9ndXMtVG9rZW4tMTIzNDU2Nzg5MC1hYmNkZWY/download'
+    expected_status: 200
+    headers:
+      X-Waf-Fp-Case: 'uri-base64url-path-segment'
+  # a bundler's content hash in a file name.
+  # Shannon entropy of the target: 4.7 bits per character
+  - name: 'custom:uri-hashed-asset-name'
+    method: GET
+    path: '/waf-fp/static/js/39038b59672cd6e44d7f.chunk.js'
+    expected_status: 200
+    headers:
+      X-Waf-Fp-Case: 'uri-hashed-asset-name'
+  # two digests in the path (a deploy id and an artifact id).
+  # Shannon entropy of the target: 4.3 bits per character
+  - name: 'custom:uri-two-hashes-in-path'
+    method: GET
+    path: '/waf-fp/builds/39038b59672cd6e44d7fd2755aaa785f/artifacts/39038b59672cd6e44d7fd2755aaa785ff98d68e1d238f81f99d1b8e9b641d673'
+    expected_status: 200
+    headers:
+      X-Waf-Fp-Case: 'uri-two-hashes-in-path'
+  # a video watch URL: an 11-character video id and a 34-character playlist id.
+  # Shannon entropy of the target: 5.2 bits per character
+  - name: 'custom:uri-video-watch'
+    method: GET
+    path: '/waf-fp/watch?v=dQw4w9WgXcQ&t=42s&list=PLrAXtmErZgOeiKm4sgNOknGvNjby9efdf&index=5'
+    expected_status: 200
+    headers:
+      X-Waf-Fp-Case: 'uri-video-watch'
+  # a signed HLS playlist: key=value pairs joined by ~ and a 64-hex HMAC.
+  # Shannon entropy of the target: 4.9 bits per character
+  - name: 'custom:uri-signed-hls-playlist'
+    method: GET
+    path: '/waf-fp/hls/video/1080p/playlist.m3u8?hdnts=st=1733750400~exp=1733757600~acl=/hls/video/*~hmac=39038b59672cd6e44d7fd2755aaa785ff98d68e1d238f81f99d1b8e9b641d673'
+    expected_status: 200
+    headers:
+      X-Waf-Fp-Case: 'uri-signed-hls-playlist'
+  # three ids in the path: two UUIDs and a 32-hex id.
+  # Shannon entropy of the target: 4.5 bits per character
+  - name: 'custom:uri-ids-in-path'
+    method: GET
+    path: '/waf-fp/api/v2/users/550e8400-e29b-41d4-a716-446655440000/orders/8f14e45f-ceea-467f-a8d3-6d2c2f2b9c11/items/c4ca4238a0b923820dcc509a6f75849b'
+    expected_status: 200
+    headers:
+      X-Waf-Fp-Case: 'uri-ids-in-path'
+  # an encoded return URL in one parameter.
+  # Shannon entropy of the target: 4.7 bits per character
+  - name: 'custom:uri-encoded-redirect-param'
+    method: GET
+    path: '/waf-fp/login?next=%2Fdashboard%2Fsettings%3Ftab%3Dsecurity%26theme%3Ddark'
+    expected_status: 200
+    headers:
+      X-Waf-Fp-Case: 'uri-encoded-redirect-param'
+  # a GeoJSON polygon (a map viewport) as base64.
+  # Shannon entropy of the target: 5.5 bits per character
+  - name: 'custom:uri-base64-json-param'
+    method: GET
+    path: '/waf-fp/map?polygon=eyJ0eXBlIjoiUG9seWdvbiIsImNvb3JkaW5hdGVzIjpbWzQwLjcxNDIsLTczLjk2MTVdLFs0MC43MTU0LC03My45NjE1NF1dfQ'
+    expected_status: 200
+    headers:
+      X-Waf-Fp-Case: 'uri-base64-json-param'
+  # cache-busting query values: a 64-hex and a 32-hex digest.
+  # Shannon entropy of the target: 4.4 bits per character
+  - name: 'custom:uri-cache-busting-digests'
+    method: GET
+    path: '/waf-fp/bundle?h=39038b59672cd6e44d7fd2755aaa785ff98d68e1d238f81f99d1b8e9b641d673&v=39038b59672cd6e44d7fd2755aaa785f'
+    expected_status: 200
+    headers:
+      X-Waf-Fp-Case: 'uri-cache-busting-digests'
+  # four opaque values: two hex, one base64, one UUID.
+  # Shannon entropy of the target: 4.2 bits per character
+  - name: 'custom:uri-opaque-ids-in-four-params'
+    method: GET
+    path: '/waf-fp/cb?a=39038b59672cd6e44d7fd2755aaa785f&b=39038b59672cd6e44d7fd2755aaa785f&c=2e7d2c03a9507ae265ecf5b5356885a53393a2029d2&d=550e8400-e29b-41d4-a716-446655440000'
+    expected_status: 200
+    headers:
+      X-Waf-Fp-Case: 'uri-opaque-ids-in-four-params'

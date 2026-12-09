@@ -133,10 +133,15 @@ If you only want the generated script, add `--generate-only` and inspect
 ## False-positive examples
 
 [`examples/waf-false-positives`](https://github.com/SaaSy-Solutions/mockforge/tree/main/examples/waf-false-positives)
-is a pack of `--conformance-custom` files whose requests carry ordinary, valid
-content that WAF rules commonly block: SQL keywords in prose, `<script>` inside
-XML CDATA, non-UTF-8 query bytes, repeated and custom `Content-Type` headers,
-and the same cases over every method. Every check expects `200`, so a blocked
-request is a false positive to tune. Its README lists what each file trips, why
-the block is a false positive, and which executor each file needs (the default,
-or `--use-k6` for non-JSON bodies).
+is a pack of `--conformance-custom` files: 355 checks in 29 files whose requests
+carry ordinary, valid content that WAF rules commonly block: SQL keywords in
+prose, `<script>` inside XML CDATA, non-UTF-8 query bytes, repeated and custom
+`Content-Type` headers, chunked and large bodies, file uploads, and the same
+cases over every method. Two files test responses instead (a page a response
+rule blocks although the backend serves it on purpose, a video stream a WAF may
+buffer or cut), and one holds the requests that CRS 3.3 and CRS 4 judge
+differently. Every check expects `200`, so a blocked request is a false
+positive to tune. Its README lists what each file trips, why the block is a
+false positive, and which executor each file needs (the default, or `--use-k6`),
+and `tools/crs-reference.json` in the pack says what stock OWASP CRS 3.3.5 and
+4.31.0 did for every case.

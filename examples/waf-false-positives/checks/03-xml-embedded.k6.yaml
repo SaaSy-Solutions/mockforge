@@ -14,7 +14,7 @@ custom_checks:
     path: '/waf-fp/xml/json'
     expected_status: 200
     headers:
-      X-WAF-FP-Case: 'xml-with-nested-json'
+      X-Waf-Fp-Case: 'xml-with-nested-json'
       Content-Type: 'application/xml'
     body: |-
       <?xml version="1.0" encoding="UTF-8"?>
@@ -73,7 +73,7 @@ custom_checks:
     path: '/waf-fp/xml/nested'
     expected_status: 200
     headers:
-      X-WAF-FP-Case: 'xml-nested-10-levels-attributes'
+      X-Waf-Fp-Case: 'xml-nested-10-levels-attributes'
       Content-Type: 'application/xml'
     body: |-
       <?xml version="1.0" encoding="UTF-8"?>
@@ -104,7 +104,7 @@ custom_checks:
     path: '/waf-fp/xml/urlencoded'
     expected_status: 200
     headers:
-      X-WAF-FP-Case: 'xml-with-256-pairs'
+      X-Waf-Fp-Case: 'xml-with-256-pairs'
       Content-Type: 'application/xml'
     body: |-
       <?xml version="1.0" encoding="UTF-8"?>
@@ -117,7 +117,7 @@ custom_checks:
     path: '/waf-fp/xml/multipart'
     expected_status: 200
     headers:
-      X-WAF-FP-Case: 'xml-with-multipart'
+      X-Waf-Fp-Case: 'xml-with-multipart'
       Content-Type: 'application/xml'
     body: |-
       <?xml version="1.0" encoding="UTF-8"?>
@@ -140,7 +140,7 @@ custom_checks:
     path: '/waf-fp/xml/yaml'
     expected_status: 200
     headers:
-      X-WAF-FP-Case: 'xml-with-yaml'
+      X-Waf-Fp-Case: 'xml-with-yaml'
       Content-Type: 'application/xml'
     body: |-
       <?xml version="1.0" encoding="UTF-8"?>
@@ -164,7 +164,7 @@ custom_checks:
     path: '/waf-fp/xml/graphql'
     expected_status: 200
     headers:
-      X-WAF-FP-Case: 'xml-with-graphql'
+      X-Waf-Fp-Case: 'xml-with-graphql'
       Content-Type: 'application/xml'
     body: |-
       <?xml version="1.0" encoding="UTF-8"?>
@@ -186,7 +186,7 @@ custom_checks:
     path: '/waf-fp/xml/all'
     expected_status: 200
     headers:
-      X-WAF-FP-Case: 'xml-soap-style-all-six'
+      X-Waf-Fp-Case: 'xml-soap-style-all-six'
       Content-Type: 'text/xml; charset=utf-8'
     body: |-
       <?xml version="1.0" encoding="UTF-8"?>

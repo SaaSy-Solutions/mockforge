@@ -125,6 +125,59 @@ A missing file fails at load time, before any request. `body_file` is only
 available in a custom-checks file, not in an inline config (for example the
 cloud runner's `custom_checks_yaml`). Chain substitution does not touch it.
 
+### `chunked`: the body in pieces
+
+`chunked` sends the check's body with `Transfer-Encoding: chunked` instead of
+a `Content-Length`, in pieces you choose. Streaming and mobile clients, and
+some proxies, send bodies that way, and a WAF has to put the pieces back
+together before it can judge the content
+([#79](https://github.com/SaaSy-Solutions/mockforge/issues/79)).
+
+```yaml
+  - name: "custom:note-in-small-chunks"
+    method: POST
+    path: /api/notes
+    expected_status: 200
+    headers:
+      Content-Type: application/json
+    body: '{"note":"select a type, then alert the team"}'
+    chunked:
+      size: 7                # bytes per chunk (default 1024; minimum 1)
+      delay_ms: 0            # pause between chunks
+      extension: note=1      # one chunk extension, written after every chunk size
+      trailers:              # fields sent after the last chunk; announced in `Trailer`
+        - ['X-Content-SHA256', '9f86d081884c7d659a2feaa0c55ad015']
+```
+
+`body` or `body_file` is sent byte for byte; only the framing is added. A
+small `size` splits every word of the body across chunk boundaries, which is
+the point of the test. `trailers` takes the same two shapes as `headers`.
+
+The framing is written by the bench's own HTTP/1.1 client, the one that sends
+header lists and `raw_path`, so the chunks go out exactly as written, with
+`delay_ms` between them. It works with `body_file` on any method.
+
+The following stop the run at load time, with an error naming the check:
+
+- `chunked` without a `body` or `body_file`, or together with
+  `upload`/`uploads` (send the multipart bytes with `body_file` instead);
+- `size` below 1;
+- a `Content-Length` header on the check: a request with both
+  `Content-Length` and `Transfer-Encoding` is a request-smuggling shape, not a
+  false-positive test;
+- a `Transfer-Encoding` header that says anything but `chunked`;
+- an `extension` with a `;`, CR, LF or NUL in it, or a trailer whose name or
+  value would add a header line, or whose name is `Content-Length`,
+  `Transfer-Encoding`, `Trailer` or `Host` (RFC 9110 forbids those in a
+  trailer);
+- pauses that could not finish in time: `delay_ms` adding up to more than
+  20 seconds, where that client gives up on a request after 30.
+
+`--use-k6` refuses every `chunked` check at load time: k6 decides the framing
+of a request body itself, so it cannot send these pieces as written. The
+native executor follows the same rule as for `raw_path`: it does not follow
+redirects and opens one connection per request.
+
 ### Ordered and repeated `headers`
 
 `headers` is either the original `name: value` map or an ordered list of
@@ -140,11 +193,15 @@ cloud runner's `custom_checks_yaml`). Chain substitution does not touch it.
 
 The list is sent in the order written, with repeats preserved and names in the
 case written. A map has no order of its own; it is sent in name-sorted order.
+A value written as a plain number or boolean (`Content-Length: 3`,
+`X-Flag: true`) is sent as text. Quote a value that must keep its exact
+spelling (`'1.10'`), and write an empty one as `''`: YAML reads a bare `null`
+as no value, which is refused with an error.
 
-A check with a header list (or a `raw_path`) is sent by the bench's own
-HTTP/1.1 client rather than reqwest, because reqwest lowercases names and
-groups repeats. That client sends exactly the headers you list, plus `Host`
-and `Content-Length` when you do not list them (no `Accept`, no
+A check with a header list, a `raw_path` or a `chunked` body is sent by the
+bench's own HTTP/1.1 client rather than reqwest, because reqwest lowercases
+names and groups repeats. That client sends exactly the headers you list,
+plus `Host` and `Content-Length` when you do not list them (no `Accept`, no
 `User-Agent`). It does not follow redirects, does not use proxy settings,
 and opens one connection per request. It honours `--insecure`, including for
 servers with an X.509 v1 self-signed certificate. It
@@ -196,11 +253,48 @@ than once (a header list) shows as an array of its values in send order.
 | literal space or `"` in `path` | `%20` and `%22` | `%20` and `%22` (same) |
 | a pipe character in the path part of `path` | sent raw | refused at load time (Go would send `%7C`); write `%7C` |
 | `upload`/`uploads` with `method: PUT` etc. | honoured | honoured |
-| redirects | followed (map headers); not followed (header list or `raw_path`) | followed (k6 default) |
+| `chunked` body | framed as written | refused at load time: k6 decides the framing itself |
+| redirects | followed (map headers); not followed (header list, `raw_path` or `chunked`) | followed (k6 default) |
 
 The k6 executor writes JavaScript, so the file is checked first: a check it
 cannot send exactly as written stops the run with an error naming the check,
 instead of sending something different.
+
+### What the response must contain
+
+Besides `expected_status`, a check can name response headers and JSON fields
+it expects. The check passes only when all of them hold, on either executor.
+
+```yaml
+  - name: "custom:upload-accepted"
+    method: POST
+    path: /api/uploads
+    expected_status: 201
+    expected_headers:
+      Content-Type: 'application/json'      # a regular expression, tested against the header
+      X-Request-Id: '[0-9a-f-]{36}'
+    expected_body_fields:
+      - name: id                            # a path into the JSON body
+        type: integer
+      - name: owner.name                    # a key of a key
+        type: string
+      - name: items[].sku                   # the first element of an array
+        type: string
+```
+
+`expected_headers` maps a header name to a regular expression. The name is
+looked up without regard to case; the pattern is searched for in the value, so
+`json` matches `application/json; charset=utf-8`. A header that is missing
+counts as an empty value. `expected_body_fields` takes `name` and `type`: the
+path is keys joined by dots, and `items[]` means the first element of `items`;
+the type is one of `string`, `integer`, `number`, `boolean`, `array` or
+`object`. A path that is not in the body fails the check. (Up to 0.3.253 the
+native executor looked a dotted path up as one literal key, so a check with one
+failed there and passed under `--use-k6`.)
+
+A WAF or proxy that rewrites a response shows up here with the status intact:
+that is what the pack's response and streaming files test with
+`Content-Type`.
 
 ## Cookie + CSRF capture and reuse
 
