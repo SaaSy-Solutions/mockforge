@@ -20,6 +20,10 @@ on:
       - 'scripts/tests/test_docs_canonicals.py'
       - 'scripts/check_docs_drift.py'
       - 'scripts/check_config_field_drift.py'
+      - 'scripts/check_version_refs.py'
+      - 'scripts/tests/test_check_version_refs.py'
+      # A release bumps the workspace version; the documented pins must follow it.
+      - 'Cargo.toml'
       - 'scripts/docs-cli-surface.json'
       - '.github/workflows/docs-check.yml'
       - '.github/actions/setup-mdbook/**'
@@ -72,6 +76,15 @@ jobs:
         # scripts/check_config_field_drift.py for the target list and
         # allowlist.
         run: python3 scripts/check_config_field_drift.py
+
+      - name: Version-reference drift gate
+        # Fails when a documented pin (container tag, CLI dependency, example
+        # response) names a release other than the workspace version in
+        # Cargo.toml. See scripts/check_version_refs.py.
+        run: python3 scripts/check_version_refs.py
+
+      - name: Version-reference gate unit tests
+        run: python3 scripts/tests/test_check_version_refs.py
 
       - name: CLI / HTTP path accuracy gate
         # Fails if any `mockforge ...` command in a book code block uses a

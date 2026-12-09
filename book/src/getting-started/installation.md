@@ -39,15 +39,17 @@ MockForge is also available as a Docker image, which is ideal for:
 - CI/CD pipelines
 - Systems without Rust installed
 
-### Build Docker image
+### Pull the published image
 
-Since pre-built images are not yet published to Docker Hub, build the image locally:
+Prebuilt `linux/amd64` images are published to GitHub Container Registry.
+No authentication is needed to pull:
 
 ```bash
-# Clone and build
-git clone https://github.com/SaaSy-Solutions/mockforge.git
-cd mockforge
-docker build -t mockforge .
+# Newest published build
+docker pull ghcr.io/saasy-solutions/mockforge:latest
+
+# A specific release
+docker pull ghcr.io/saasy-solutions/mockforge:0.3.253
 ```
 
 ### Run with basic configuration
@@ -56,7 +58,7 @@ docker build -t mockforge .
 docker run -p 3000:3000 -p 3001:3001 -p 50051:50051 -p 9080:9080 \
   -e MOCKFORGE_ADMIN_ENABLED=true \
   -e MOCKFORGE_RESPONSE_TEMPLATE_EXPAND=true \
-  mockforge
+  ghcr.io/saasy-solutions/mockforge:latest
 ```
 
 ### Alternative: Docker Compose
@@ -69,7 +71,7 @@ cd mockforge
 docker-compose up
 ```
 
-### Build from source (without Docker)
+### Build the image yourself
 
 ```bash
 git clone https://github.com/SaaSy-Solutions/mockforge.git

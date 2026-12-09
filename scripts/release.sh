@@ -68,7 +68,10 @@ echo ""
 scripts/update-changelog.sh "$TARGET_VERSION"
 scripts/update-version-refs.sh "$TARGET_VERSION"
 
-git add CHANGELOG.md book/src/reference/changelog.md README.md book/src/README.md
+# -u rather than a file list: the version-reference rewrite touches whichever
+# docs carry a pin, and a list that named only two of them is how the README
+# pin stopped being bumped.
+git add -u
 if ! git diff --cached --quiet; then
   git commit -m "docs: prepare release $TARGET_VERSION"
 fi

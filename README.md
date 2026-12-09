@@ -559,7 +559,7 @@ Prebuilt `linux/amd64` images are published to GitHub Container Registry through
 docker pull ghcr.io/saasy-solutions/mockforge:latest
 
 # Pinned release (recommended for production)
-docker pull ghcr.io/saasy-solutions/mockforge:0.3.116
+docker pull ghcr.io/saasy-solutions/mockforge:0.3.253
 
 # Run with the bundled example spec + admin UI
 docker run -p 3000:3000 -p 3001:3001 -p 50051:50051 -p 9080:9080 \
