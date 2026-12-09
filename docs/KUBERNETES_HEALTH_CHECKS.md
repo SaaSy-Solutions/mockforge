@@ -21,7 +21,7 @@ MockForge provides three health check endpoints following Kubernetes best practi
   "status": "alive",
   "timestamp": "2025-01-27T12:00:00Z",
   "uptime_seconds": 3600,
-  "version": "0.3.252"
+  "version": "0.3.253"
 }
 ```
 
@@ -40,7 +40,7 @@ MockForge provides three health check endpoints following Kubernetes best practi
   "status": "ready",
   "timestamp": "2025-01-27T12:00:00Z",
   "uptime_seconds": 3600,
-  "version": "0.3.252",
+  "version": "0.3.253",
   "details": {
     "initialization": "complete"
   }
@@ -53,7 +53,7 @@ MockForge provides three health check endpoints following Kubernetes best practi
   "status": "not_ready",
   "timestamp": "2025-01-27T12:00:00Z",
   "uptime_seconds": 5,
-  "version": "0.3.252",
+  "version": "0.3.253",
   "details": {
     "initialization": "initializing"
   }
@@ -75,7 +75,7 @@ MockForge provides three health check endpoints following Kubernetes best practi
   "status": "startup_complete",
   "timestamp": "2025-01-27T12:00:00Z",
   "uptime_seconds": 10,
-  "version": "0.3.252",
+  "version": "0.3.253",
   "details": {
     "initialization": "complete"
   }
@@ -109,7 +109,7 @@ spec:
     spec:
       containers:
       - name: mockforge
-        image: ghcr.io/saasy-solutions/mockforge:0.3.252
+        image: ghcr.io/saasy-solutions/mockforge:0.3.253
         ports:
         - containerPort: 3000
           name: http
