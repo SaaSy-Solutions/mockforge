@@ -6,6 +6,7 @@ import os
 import re
 import subprocess
 import unittest
+from types import SimpleNamespace
 
 ROOT = Path(__file__).resolve().parents[2]
 FILENAMES = ['ashburn-images.yml', 'docker-build.yml']
@@ -206,6 +207,38 @@ class AshburnImagesTest(unittest.TestCase):
         self.assertIn("vars.MOCKFORGE_AUTO_IMAGE_PUBLISH == 'true'", root_image)
         self.assertIn("github.event_name == 'workflow_dispatch'", ashburn)
         self.assertIn("github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'", root_image)
+
+    def test_release_tags_publish_the_root_image_without_the_switch(self) -> None:
+        # The publishing job's gate, read as GitHub reads it. A release tag
+        # publishes on its own: each release moves the documented image tag to
+        # the new version, and with the switch unset no image was tagged for
+        # 0.3.225 to 0.3.252 (#1856). A push to main stays opt-in, and a manual
+        # run on main always works (#1056).
+        workflow = (ROOT / ".github/workflows/docker-build.yml").read_text()
+        job = workflow.split("\n  build-and-push:\n", 1)[1]
+        gate = job.split("    if: >-\n", 1)[1].split("\n    runs-on:", 1)[0]
+        expression = " ".join(gate.split())
+        expression = re.sub(r"startsWith\(([^,]+), ('[^']*')\)", r"(\1).startswith(\2)", expression)
+        self.assertNotIn("startsWith", expression)
+        self.assertIn("github.ref_protected", expression)
+        expression = expression.replace("&&", " and ").replace("||", " or ")
+        for event, ref, protected, switch, publishes in (
+            ("push", "refs/tags/v0.3.255", True, "", True),
+            ("push", "refs/tags/v0.3.255", False, "", False),
+            ("push", "refs/heads/main", True, "", False),
+            ("push", "refs/heads/main", True, "true", True),
+            ("push", "refs/heads/main", True, "false", False),
+            ("push", "refs/heads/main", False, "true", False),
+            ("workflow_dispatch", "refs/heads/main", True, "", True),
+            ("workflow_dispatch", "refs/heads/main", False, "", False),
+            ("workflow_dispatch", "refs/tags/v0.3.255", True, "", False),
+        ):
+            with self.subTest(event=event, ref=ref, protected=protected, switch=switch):
+                context = {
+                    "github": SimpleNamespace(event_name=event, ref=ref, ref_protected=protected),
+                    "vars": SimpleNamespace(MOCKFORGE_AUTO_IMAGE_PUBLISH=switch),
+                }
+                self.assertEqual(bool(eval(expression, {"__builtins__": {}}, context)), publishes)
 
     def test_manual_canary_selects_one_known_image(self) -> None:
         workflow = (ROOT / ".github/workflows/ashburn-images.yml").read_text()

@@ -1,5 +1,9 @@
 ## [Unreleased]
 
+### Fixed
+
+- **[DevX]** The root `mockforge` image is published for every `v*` release tag. From 2026-09-26 the tag's build ran only while the `MOCKFORGE_AUTO_IMAGE_PUBLISH` repository variable was `true` (#1056), so no image was tagged for the releases from 0.3.225 to 0.3.252, and since #1859 each release moves the documented image tag to a version whose image did not exist. A push to `main` still publishes only while the variable is `true`, and the Ashburn images keep their switch.
+
 ## [0.3.254] - 2026-12-09
 
 ### Security
