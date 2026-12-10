@@ -51,8 +51,11 @@ no other workflow uses) and switch `runs-on` in both workflows.
 ## Triggers
 
 The workflows accept only pushes to protected `main` and protected `v*` tags,
-or a manual run on protected `main`. Automatic publishing on push is gated by
-the `MOCKFORGE_AUTO_IMAGE_PUBLISH` repository variable; manual dispatch always
-works. The `Trusted MockForge release tags` ruleset limits `v*` creation,
-updates and deletion to organization admins. Review the release commit before
-creating a tag.
+or a manual run on protected `main`. A push of a protected `v*` tag always
+publishes the root `mockforge` image (`docker-build.yml`): each release moves
+the documented image tag to the new version, and with nothing published the
+documented pull fails. Publishing on a push to `main`, in both workflows, is
+gated by the `MOCKFORGE_AUTO_IMAGE_PUBLISH` repository variable; manual
+dispatch always works. The `Trusted MockForge release tags` ruleset limits
+`v*` creation, updates and deletion to organization admins. Review the release
+commit before creating a tag.
