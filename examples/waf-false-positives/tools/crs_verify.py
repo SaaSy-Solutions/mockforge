@@ -2,6 +2,7 @@
 """Run the pack through a real OWASP CRS WAF and compare every case with the reference.
 
     python3 tools/crs_verify.py --mockforge mockforge --start-crs                # CRS 3.3.5
+    python3 tools/crs_verify.py --mockforge mockforge --start-crs --crs 3.3.10
     python3 tools/crs_verify.py --mockforge mockforge --start-crs --crs 4.31.0
     python3 tools/crs_verify.py --mockforge mockforge --start-crs --crs all --k6
     python3 tools/crs_verify.py --mockforge mockforge --target http://localhost:8080  # your own WAF
@@ -89,16 +90,18 @@ import yaml
 
 PACK = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 REFERENCE = os.path.join(PACK, "tools", "crs-reference.json")
-COLUMNS = ("3.3.5", "3.3.5+utf8", "4.31.0")
+COLUMNS = ("3.3.5", "3.3.5+utf8", "3.3.10", "4.31.0")
 
 IMAGES = {
     "3.3.5": "owasp/modsecurity-crs:3.3.5-nginx-202402140602",
+    "3.3.10": "owasp/modsecurity-crs:3.3.10-nginx-202612100312-lts",
     "4.31.0": "owasp/modsecurity-crs:4.31.0-nginx-202612090212",
 }
 # How each reference column was measured.
 SETUPS = {
     "3.3.5": "stock image, defaults (UTF-8 validation off), reached as http://localhost:PORT",
     "3.3.5+utf8": "same image with VALIDATE_UTF8_ENCODING=1, reached by IP address (the setup in #79)",
+    "3.3.10": "stock image, defaults (UTF-8 validation off), reached as http://localhost:PORT",
     "4.31.0": "stock image, defaults (UTF-8 validation on since 4.28), reached as http://localhost:PORT",
 }
 SETTINGS = ("paranoia level 1, inbound threshold 5, outbound 4, all methods allowed, "
@@ -321,7 +324,7 @@ def main():
     ap.add_argument("--target", help="a WAF in blocking mode, in front of tools/origin.py "
                     "(or any backend that answers 200)")
     ap.add_argument("--start-crs", action="store_true", help="start stock CRS containers and the pack's origin")
-    ap.add_argument("--crs", default="3.3.5", help="with --start-crs: 3.3.5, 4.31.0 or all (default 3.3.5)")
+    ap.add_argument("--crs", default="3.3.5", help="with --start-crs: 3.3.5, 3.3.10, 4.31.0 or all (default 3.3.5)")
     ap.add_argument("--port", type=int, default=18490, help="first host port for --start-crs (2 per container)")
     ap.add_argument("--k6", action="store_true", help="also run the *.k6.yaml files with --use-k6")
     ap.add_argument("--pcre-limit", type=int, help="SecPcreMatchLimit (and its recursion limit) of the CRS containers")
@@ -418,7 +421,10 @@ def main():
 
     # One entry per case: blocked, the status the WAF answered, the rule IDs that fired.
     # The reference holds the native executor's outcome; k6 is compared with it.
-    rows, recorded, executor_gaps = [], dict(old), []
+    # `recorded` starts as a copy of the reference and takes the measured entries. The copy is
+    # per case: a case's columns are replaced one by one, and the reference the report compares
+    # with must stay as it was read.
+    rows, recorded, executor_gaps = [], {case: dict(rec) for case, rec in old.items()}, []
     for (stem, k6, column), cases in sorted(measured.items()):
         audit = audits.get(column, {})
         for check, outcome in cases.items():

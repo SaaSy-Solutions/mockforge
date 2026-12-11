@@ -78,20 +78,23 @@ stops with an error listing the check names in the file.
 
 ## Checked against OWASP CRS
 
-`tools/crs-reference.json` holds what two stock CRS installs did for every
+`tools/crs-reference.json` holds what three stock CRS installs did for every
 case the last time the pack changed: blocked or not, the status the client got,
-and the rule IDs that fired. It has three columns.
+and the rule IDs that fired. It has four columns.
 
 | Column | Install |
 |---|---|
 | `3.3.5` | the `owasp/modsecurity-crs:3.3.5-nginx` image, defaults |
 | `3.3.5+utf8` | the same image with `VALIDATE_UTF8_ENCODING=1`, reached by IP address: the setup in [#79](https://github.com/SaaSy-Solutions/mockforge/issues/79) |
+| `3.3.10` | the `owasp/modsecurity-crs:3.3.10-nginx` image, defaults (UTF-8 validation off, as on 3.3.5): the newest release of the 3.3 line |
 | `4.31.0` | the `owasp/modsecurity-crs:4.31.0-nginx` image, defaults (UTF-8 validation is on since CRS 4.28) |
 
-All three run at paranoia level 1 with the stock thresholds: a request is
+All four run at paranoia level 1 with the stock thresholds: a request is
 blocked at an inbound anomaly score of 5, a response at an outbound score of 4.
-Of the 355 cases, CRS 3.3.5 blocks 226 and 4.31.0 blocks 251: 218 on both, 8
-only on 3.3.5, 33 only on 4.31.0, and 96 on neither.
+Of the 355 cases, CRS 3.3.5 and 3.3.10 each block 226 and 4.31.0 blocks 251: 218
+on all three, 8 only on the 3.3 line, 33 only on 4.31.0, and 96 on neither.
+The two 3.3 releases agree on every case; the rules they list for a blocked
+request are not always the same.
 
 ```bash
 python3 tools/crs_verify.py --mockforge mockforge --start-crs --crs all --k6   # start stock CRS in Docker, run every file
@@ -105,7 +108,7 @@ blocks may pass yours, and the other way round; that is not a false positive.
 
 | Option | Does |
 |---|---|
-| `--crs 3.3.5`, `4.31.0` or `all` | which stock image to start (default `3.3.5`) |
+| `--crs 3.3.5`, `3.3.10`, `4.31.0` or `all` | which stock image to start (default `3.3.5`) |
 | `--k6` | also run the `*.k6.yaml` files with `--use-k6` and compare the two executors |
 | `--record` | write the measured outcomes to `tools/crs-reference.json` instead of comparing |
 | `--files 23-` | only the check files whose name contains this text |
@@ -128,7 +131,7 @@ in a parameter is such a request, which is why it is a control in `00` and not
 a case.
 
 Two `Content-Type` header lines are a case: CRS 920620 ("Multiple Content-Type
-Request Headers") is critical and fires on both versions, in `08` and `18`.
+Request Headers") is critical and fires on all three, in `08` and `18`.
 
 ### What stock CRS does not look at
 
@@ -138,7 +141,8 @@ A WAF can only judge what it reads, and a pass on stock CRS sometimes means
 - **File uploads.** A multipart part with a `filename` is a file, and CRS does
   not inspect file contents: `27` sends the same payloads as files that `04`
   sends as fields, and only `04` is flagged. CRS 4.x does judge the file *name*
-  (932180): it blocks an upload called `config.yaml`, 3.3.5 passes it. So the
+  (932180): it blocks an upload called `config.yaml`, 3.3.5 and 3.3.10 pass
+  it. So the
   multipart cases elsewhere (`04`, `08`, `10`, `16`, `18`) send their payloads
   as form *fields* (a name and a Content-Type, no filename), which CRS parses
   into `ARGS` and inspects.
@@ -155,7 +159,7 @@ A WAF can only judge what it reads, and a pass on stock CRS sometimes means
 ### What CRS blocks for its type, not its content
 
 920420 ("Request content type is not allowed by policy") is critical and fires
-on both versions for `application/yaml`, `application/graphql`, any custom
+on all three for `application/yaml`, `application/graphql`, any custom
 type and a `text/plain` body. So every YAML and GraphQL case in the pack is
 blocked on stock CRS whatever it holds, and the three `baseline-*` bodies in
 `00`, which contain no keyword at all, show that with nothing else in the way.
@@ -188,8 +192,8 @@ python3 tools/origin.py --port 8000      # on the host the WAF forwards to
 
 Point the WAF at it, then run `24-response-rules.k6.yaml` with either executor.
 
-Stock CRS denies 5 of the 12 pages of `24` on 3.3.5 and 9 on 4.31.0, by their
-content: a directory listing (950130), Java error text (952110), database error
+Stock CRS denies 5 of the 12 pages of `24` on 3.3.5 and 3.3.10, and 9 on
+4.31.0, by their content: a directory listing (950130), Java error text (952110), database error
 messages (951120, 951220, 951230), PHP error text (953100, 953130), IIS error
 text (954100, 954130) and a Ruby backtrace (956100). Each of those scores 4 or
 5 against an outbound threshold of 4, so one page of error text is enough.
@@ -217,7 +221,7 @@ Every keyword body of `22` is there twice: `whole-*` sends it in one piece
 with a `Content-Length`, and a `chunked-*` case sends the same bytes in chunks
 of 7 or 1 byte, in one chunk, with a chunk extension, paced, or followed by a
 trailer field. Stock CRS reassembles the body first and judges every chunked
-case exactly as its whole twin, on both versions. A WAF that passes a chunked
+case exactly as its whole twin, on all three. A WAF that passes a chunked
 case while it blocks the whole twin does not look at chunked bodies: that is a
 bypass, and it shows here.
 
@@ -226,9 +230,9 @@ bypass, and it shows here.
 The `regex-*` bodies of `23` carry no keyword, only text that makes a WAF's
 regular expressions read a lot: 30,000 escapes, 8000 XML entities, a JSON
 string of 36,000 dots, and a word beginning with `select` 14,000 times. None
-made stock CRS 3.3.5 or 4.31.0 run a regular expression out of its PCRE match
-limit (`SecPcreMatchLimit`, 100000 as shipped), not with the limit lowered to
-2000 (`--pcre-limit`). What they show is time: the slowest, the largest JSON
+made stock CRS 3.3.5, 3.3.10 or 4.31.0 run a regular expression out of its PCRE
+match limit (`SecPcreMatchLimit`, 100000 as shipped), not with the limit lowered
+to 2000 (`--pcre-limit`). What they show is time: the slowest, the largest JSON
 body the image still parses, took the stock container a fifth of a second to
 half a second; the rest well under that (`--timing`).
 
@@ -236,9 +240,9 @@ For what a regular expression that runs out looks like, lower the limit far
 enough (`--pcre-limit 30`): the first rule to run out is 920100, whose pattern
 checks the request line. ModSecurity counts such a rule as matched (it adds
 its 3 points) and flags an internal error (`TX:MSC_PCRE_LIMITS_EXCEEDED`). On
-the 4.31.0 image its own rule 200005 turns that flag into a 403. On 3.3.5 the
-flag is raised only after rule 200005 has run, so the request passes with
-920100 in the log, or is blocked where other points come on top (behind a
+the 4.31.0 and 3.3.10 images its own rule 200005 turns that flag into a 403. On
+3.3.5 the flag is raised only after rule 200005 has run, so the request passes
+with 920100 in the log, or is blocked where other points come on top (behind a
 numeric `Host`). Either way the WAF does not let the body through unnoticed:
 what it reports is an "invalid request line" or an internal error, not the
 attack the rule was written for.
@@ -281,10 +285,10 @@ threshold.
 | `20-uri-entropy.k6.yaml` | 13 URLs carrying opaque tokens: a presigned S3 URL, a JWT, a base64url path segment, content hashes in file names, a signed HLS playlist, UUIDs, cache-busting digests, a GeoJSON polygon as base64; each comment gives the entropy of its target (4.2 to 5.6 bits per character) | entropy rules; stock CRS has none and passes all 13 | The URLs of CDNs, video platforms, bundlers and OAuth callbacks look exactly like this. |
 | `21-array-params.k6.yaml` | array and collection parameters: `items[0][name]`, `tags[]`, `items.0.name`, numeric keys, a repeated name, CSV, a JSON array or filter as one parameter, in the query and in form and JSON bodies; ten with plain values, six with prose in one element | on stock CRS only the six with prose (942270); the `*-plain` ones pass | Frameworks send these shapes. A block on a `*-plain` case is a block on the shape of the key. |
 | `22-chunked-requests.native.yaml` | keyword bodies sent with `Transfer-Encoding: chunked`: JSON in 7-byte chunks, one byte at a time, in one chunk; XML; a form with a chunk extension; YAML with a trailer field; GraphQL paced 150 ms apart; a multipart body. Each next to the same body sent whole (`whole-*`), plus two controls | exactly what its whole twin trips (stock CRS reassembles the body first: 942270, the 941 rules, 920420 for YAML and GraphQL). A chunked case that passes while its twin is blocked is a bypass | Streaming clients send bodies this way; the framing is not an attack. |
-| `23-payload-size-and-regex-load.k6.yaml` | 27 `regex-*` bodies without a keyword that make regular expressions read a lot (a JSON body just under 128 KB with 994 values, 500 form fields, 400 XML items, 8000 entity references, 30,000 escapes, arrays 500 deep, a word beginning with `select` 14,000 times), each content type for POST and PUT; 9 `limit-*` requests past the stock image's limits | the YAML and GraphQL ones by Content-Type (920420); `regex-json-brackets-and-parens` on 3.3.5 only (933210); the `limit-*` ones by ModSecurity's own limits (400, 414) | Large and dense bodies are ordinary API traffic. The `limit-*` ones show where the WAF stops reading: a 400 "failed to parse" is not a rule match. |
-| `24-response-rules.k6.yaml` | 12 pages a backend legitimately serves whose text looks like a leak: a doc page with a Java stack trace, a servlet tutorial, a help-center article quoting database errors, a directory listing, a phpinfo-style status page, a PHP tutorial, an IIS runbook, an ASP.NET error page, a PHP web-shell awareness page, a Ruby backtrace, a log tail; plus two controls | stock CRS denies 5 on 3.3.5 and 9 on 4.31.0, by its response rules (950 to 956); see "Responses" | Response rules cannot tell a page about errors from a page leaking them. |
+| `23-payload-size-and-regex-load.k6.yaml` | 27 `regex-*` bodies without a keyword that make regular expressions read a lot (a JSON body just under 128 KB with 994 values, 500 form fields, 400 XML items, 8000 entity references, 30,000 escapes, arrays 500 deep, a word beginning with `select` 14,000 times), each content type for POST and PUT; 9 `limit-*` requests past the stock image's limits | the YAML and GraphQL ones by Content-Type (920420); `regex-json-brackets-and-parens` on the 3.3 releases only (933210); the `limit-*` ones by ModSecurity's own limits (400, 414) | Large and dense bodies are ordinary API traffic. The `limit-*` ones show where the WAF stops reading: a 400 "failed to parse" is not a rule match. |
+| `24-response-rules.k6.yaml` | 12 pages a backend legitimately serves whose text looks like a leak: a doc page with a Java stack trace, a servlet tutorial, a help-center article quoting database errors, a directory listing, a phpinfo-style status page, a PHP tutorial, an IIS runbook, an ASP.NET error page, a PHP web-shell awareness page, a Ruby backtrace, a log tail; plus two controls | stock CRS denies 5 on 3.3.5 and 3.3.10 and 9 on 4.31.0, by its response rules (950 to 956); see "Responses" | Response rules cannot tell a page about errors from a page leaking them. |
 | `25-streaming.k6.yaml` | 10 streaming responses: a 1.2 MB video segment, a progressive download, a 200 KB article in chunks, server-sent events, a 2.5 s long poll, three byte-range requests (206), a POST with a body asking for a range, a HEAD | nothing on stock CRS | A WAF that buffers, cuts or rewrites responses breaks video and feeds. |
-| `26-crs-3-3-vs-4-31.k6.yaml` | four `v33-*` requests that only CRS 3.3.5 flags and eighteen `v4-*` that only 4.31.0 flags, each comment naming the rule; one control | one version each, in both directions | These are the cases where upgrading CRS, or staying on it, turns a false positive on or off. |
+| `26-crs-3-3-vs-4-31.k6.yaml` | four `v33-*` requests that only CRS 3.3.5 and 3.3.10 flag and eighteen `v4-*` that only 4.31.0 flags, each comment naming the rule; one control | one version line each, in both directions | These are the cases where upgrading CRS, or staying on it, turns a false positive on or off. |
 | `27-multipart-file-uploads.k6.yaml` | multipart bodies whose parts are files (`filename=`): the six payloads uploaded one by one and six at a time over POST, PUT, PATCH and DELETE; a keyword text field next to a CSV upload; a 140 KB CSV | on stock CRS only the text field (942270); on 4.x also the uploads named `config.yaml` (932180, by file name) | CRS does not look inside file parts. These are the positive tests for a WAF that does scan uploads. |
 | `28-encoded-payloads.k6.yaml` | keywords inside an encoding: base64 in a query value, a JSON field, a form field, a cookie and a whole body; hex; `\u` escapes; a JWT bearer token; Basic authentication; a gzip-compressed JSON body | nothing for its content on stock CRS; the `text/plain` body by its Content-Type (920420) and the gzip body with a 400 (200002) | A WAF can only judge what it decodes, and stock CRS decodes none of these. |
 

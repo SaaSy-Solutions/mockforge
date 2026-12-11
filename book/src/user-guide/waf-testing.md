@@ -143,5 +143,5 @@ buffer or cut), and one holds the requests that CRS 3.3 and CRS 4 judge
 differently. Every check expects `200`, so a blocked request is a false
 positive to tune. Its README lists what each file trips, why the block is a
 false positive, and which executor each file needs (the default, or `--use-k6`),
-and `tools/crs-reference.json` in the pack says what stock OWASP CRS 3.3.5 and
-4.31.0 did for every case.
+and `tools/crs-reference.json` in the pack says what stock OWASP CRS 3.3.5,
+3.3.10 and 4.31.0 did for every case.
