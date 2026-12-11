@@ -33,6 +33,10 @@ base64 = { workspace = true }
 hex = "0.4"
 openapiv3 = { workspace = true }
 prost-reflect = { workspace = true }
+# To read a descriptor set before prost-reflect does, looking for a ring of
+# public imports. Already in the tree, by way of mockforge-core.
+prost = "0.14"
+prost-types = "0.14"
 jsonschema = { workspace = true }
 bytes = { workspace = true }
 tempfile = { workspace = true }

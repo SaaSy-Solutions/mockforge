@@ -10,7 +10,7 @@
 use crate::encryption::init_key_store;
 use crate::request_chaining::ChainTemplatingContext;
 use crate::Config;
-use chrono::{Duration as ChronoDuration, Utc};
+use chrono::{TimeDelta, Utc};
 use mockforge_foundation::time_travel::VirtualClock;
 use once_cell::sync::{Lazy, OnceCell};
 use rand::{rng, Rng};
@@ -455,17 +455,24 @@ fn replace_now_offset_with_time(input: &str, current_time: chrono::DateTime<Utc>
             let amount: i64 = caps.get(2).map(|m| m.as_str().parse().unwrap_or(0)).unwrap_or(0);
             let unit = caps.get(3).map(|m| m.as_str()).unwrap_or("d");
             let dur = match unit {
-                "s" => ChronoDuration::seconds(amount),
-                "m" => ChronoDuration::minutes(amount),
-                "h" => ChronoDuration::hours(amount),
-                _ => ChronoDuration::days(amount),
+                "s" => TimeDelta::try_seconds(amount),
+                "m" => TimeDelta::try_minutes(amount),
+                "h" => TimeDelta::try_hours(amount),
+                _ => TimeDelta::try_days(amount),
             };
-            let ts = if sign == "+" {
-                current_time + dur
-            } else {
-                current_time - dur
-            };
-            ts.to_rfc3339()
+            // An offset that is too large to be a duration, or that takes the
+            // date past the last one there is, leaves the token as it was
+            // written (#1865).
+            match dur.and_then(|dur| {
+                if sign == "+" {
+                    current_time.checked_add_signed(dur)
+                } else {
+                    current_time.checked_sub_signed(dur)
+                }
+            }) {
+                Some(ts) => ts.to_rfc3339(),
+                None => caps[0].to_string(),
+            }
         })
         .to_string()
 }
@@ -722,6 +729,32 @@ fn replace_with_fallback(input: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_now_offset_no_date_can_hold_leaves_the_token_as_written() {
+        use chrono::TimeZone as _;
+        // Found by fuzz_template_engine on 2026-12-08 (#1865): the offset is
+        // too large to be a duration, and the template engine panicked.
+        let now = Utc.with_ymd_and_hms(2026, 12, 11, 12, 0, 0).unwrap();
+        let tomorrow = (now + TimeDelta::days(1)).to_rfc3339();
+        assert_eq!(replace_now_offset_with_time("on {{now+1d}}", now), format!("on {tomorrow}"));
+        // Too large to be a duration.
+        assert_eq!(
+            replace_now_offset_with_time("{{now-88888888888888d}}", now),
+            "{{now-88888888888888d}}"
+        );
+        // A duration, but one that takes the date past the last one there is.
+        for token in ["{{now+200000000d}}", "{{now-99999999999999s}}"] {
+            assert_eq!(replace_now_offset_with_time(token, now), token);
+        }
+
+        // The way the fuzz target hands a template in.
+        let context = TemplatingContext::empty();
+        assert_eq!(
+            expand_str_with_context("{{now-88888888888888d}}", &context),
+            "{{now-88888888888888d}}"
+        );
+    }
 
     // #1273: encrypt/secure/decrypt used to fall back to a password in the
     // source. Without a configured key they must fail, never encrypt.

@@ -13,7 +13,7 @@ use tracing::debug;
 /// Errors that can occur during condition evaluation
 #[derive(Debug, Error)]
 pub enum ConditionError {
-    /// JSONPath expression is invalid or cannot be parsed
+    /// JSONPath expression is invalid, cannot be parsed, or is one the evaluator cannot run
     #[error("Invalid JSONPath expression: {0}")]
     InvalidJsonPath(String),
 
@@ -227,6 +227,28 @@ fn evaluate_not_condition(
     Ok(!evaluate_condition(condition, context)?)
 }
 
+/// Run a JSONPath query over a value and return everything it finds, the way
+/// the `jsonpath` crate finds it, or an error when the query cannot be run.
+///
+/// The crate, 0.1.1, gives up on some queries that parse by panicking: a
+/// filter that compares from the root, `$.items[?($.price < 10)]`, reaches a
+/// comparison it never wrote (#1833). The query is the user's, and a panic
+/// would end the thread that runs it, so a panic is read as a query that
+/// cannot be run. Every query the workspace runs goes through here.
+pub fn find_jsonpath<'a>(query: &str, value: &'a Value) -> Result<Vec<&'a Value>, ConditionError> {
+    let find =
+        || Selector::new(query).map(|selector| selector.find(value).collect::<Vec<&Value>>());
+    // The message a panic prints is said by the error instead.
+    let hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(|_| {}));
+    let answered = std::panic::catch_unwind(std::panic::AssertUnwindSafe(find));
+    std::panic::set_hook(hook);
+    match answered {
+        Ok(Ok(found)) => Ok(found),
+        _ => Err(ConditionError::InvalidJsonPath(query.to_string())),
+    }
+}
+
 /// Evaluate JSONPath query
 fn evaluate_jsonpath(query: &str, context: &ConditionContext) -> Result<bool, ConditionError> {
     // Check if this is a comparison expression (e.g., $.user.role == 'admin')
@@ -264,10 +286,8 @@ fn evaluate_jsonpath(query: &str, context: &ConditionContext) -> Result<bool, Co
         return Ok(false); // No body to query
     };
 
-    match Selector::new(jsonpath_expr) {
-        Ok(selector) => {
-            let results: Vec<_> = selector.find(json_value).collect();
-
+    match find_jsonpath(jsonpath_expr, json_value) {
+        Ok(results) => {
             // If there's a comparison, check the value
             if let (Some(op), Some(expected)) = (comparison_op, expected_value) {
                 if results.is_empty() {
@@ -541,6 +561,29 @@ mod tests {
 
         // Test non-existent path
         assert!(!evaluate_condition("$.nonexistent", &context).unwrap());
+    }
+
+    #[test]
+    fn a_filter_compared_from_the_root_is_an_error_and_not_a_panic() {
+        // Found by fuzz_conditions on 2026-12-11 (#1833): the library parses
+        // the query and gives up on the comparison by panicking.
+        let context = ConditionContext::new().with_request_body(json!({
+            "items": [{"price": 5}, {"price": 15}]
+        }));
+
+        let refused = evaluate_condition("$[?($>116)]", &context).unwrap_err();
+        assert!(matches!(refused, ConditionError::InvalidJsonPath(_)), "{refused:?}");
+
+        // A filter that compares each element still runs.
+        assert!(evaluate_condition("$.items[?(@.price < 10)]", &context).unwrap());
+        let body = context.request_body.as_ref().unwrap();
+        assert_eq!(find_jsonpath("$.items.*.price", body).unwrap().len(), 2);
+        for query in ["$[?($>116)]", "$.items[?($.price < 10)]"] {
+            assert!(matches!(
+                find_jsonpath(query, body),
+                Err(ConditionError::InvalidJsonPath(refused)) if refused == query
+            ));
+        }
     }
 
     #[test]

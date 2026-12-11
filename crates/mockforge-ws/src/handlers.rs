@@ -72,6 +72,7 @@
 use async_trait::async_trait;
 use axum::extract::ws::Message;
 use futures_util::{SinkExt, StreamExt};
+use mockforge_core::conditions::find_jsonpath;
 use regex::Regex;
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
@@ -191,13 +192,7 @@ impl MessagePattern {
             MessagePattern::JsonPath(query) => {
                 // Try to parse as JSON and check if path exists
                 if let Ok(json) = serde_json::from_str::<Value>(text) {
-                    // Use jsonpath crate's Selector
-                    if let Ok(selector) = jsonpath::Selector::new(query) {
-                        let results: Vec<_> = selector.find(&json).collect();
-                        !results.is_empty()
-                    } else {
-                        false
-                    }
+                    find_jsonpath(query, &json).map(|results| !results.is_empty()).unwrap_or(false)
                 } else {
                     false
                 }
@@ -210,12 +205,9 @@ impl MessagePattern {
     /// Check if pattern matches and extract value using JSONPath
     pub fn extract(&self, text: &str, query: &str) -> Option<Value> {
         if let Ok(json) = serde_json::from_str::<Value>(text) {
-            if let Ok(selector) = jsonpath::Selector::new(query) {
-                let results: Vec<_> = selector.find(&json).collect();
-                results.first().cloned().cloned()
-            } else {
-                None
-            }
+            find_jsonpath(query, &json)
+                .ok()
+                .and_then(|results| results.first().cloned().cloned())
         } else {
             None
         }
@@ -832,6 +824,15 @@ mod tests {
     fn test_message_pattern_jsonpath_invalid_json() {
         let pattern = MessagePattern::jsonpath("$.type");
         assert!(!pattern.matches("not json"));
+    }
+
+    #[test]
+    fn test_message_pattern_jsonpath_filter_compared_from_the_root() {
+        // Found by fuzz_conditions on 2026-12-11 (#1833): the library parses
+        // this query and gives up on the comparison by panicking.
+        let pattern = MessagePattern::jsonpath("$[?($>116)]");
+        assert!(!pattern.matches(r#"{"type": "message"}"#));
+        assert!(pattern.extract(r#"{"type": "message"}"#, "$[?($>116)]").is_none());
     }
 
     #[test]

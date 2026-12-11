@@ -628,38 +628,13 @@ pub fn validate_openapi_operation(
     }
 }
 
-/// Decode a file descriptor set, reading a panic in the library as an error
-/// about the set.
+/// Decode a file descriptor set, refusing the sets that would end the process
+/// that is handed the bytes.
 ///
-/// `prost-reflect` 0.16.5, its newest release, reports some malformed sets by
-/// taking a file out of the list of files with an index the set itself
-/// names, and panics when the index is past the list (#1820). A panic would
-/// end the process that was handed the bytes; the bytes are what is wrong, so
-/// they are refused as any other set that cannot be read is.
+/// The sets that are refused, and why, are said by [the one implementation in
+/// the workspace](mockforge_contracts::contract_drift::grpc_contract::decode_descriptor_set).
 pub fn decode_descriptor_set(bytes: &[u8]) -> std::result::Result<DescriptorPool, String> {
-    let decode = || {
-        let mut pool = DescriptorPool::new();
-        pool.decode_file_descriptor_set(bytes).map(|()| pool)
-    };
-    // The message a panic prints is said by the error instead.
-    let hook = std::panic::take_hook();
-    std::panic::set_hook(Box::new(|_| {}));
-    let answered = std::panic::catch_unwind(std::panic::AssertUnwindSafe(decode));
-    std::panic::set_hook(hook);
-    match answered {
-        Ok(Ok(pool)) => Ok(pool),
-        Ok(Err(error)) => Err(error.to_string()),
-        Err(payload) => {
-            let message = payload
-                .downcast_ref::<&str>()
-                .copied()
-                .or_else(|| payload.downcast_ref::<String>().map(String::as_str));
-            Err(match message {
-                Some(message) => format!("the library that reads it panicked: {message}"),
-                None => "the library that reads it panicked".to_string(),
-            })
-        }
-    }
+    mockforge_contracts::contract_drift::grpc_contract::decode_descriptor_set(bytes)
 }
 
 /// Validate Protobuf message against schema
@@ -1656,5 +1631,32 @@ mod tests {
         let result = validate_protobuf(&[], &SET);
         assert!(!result.valid);
         assert!(result.errors[0].contains("panicked"), "{result:?}");
+    }
+
+    #[test]
+    fn a_descriptor_set_with_a_ring_of_public_imports_is_refused() {
+        // Found by fuzz_protobuf on 2026-12-11 (#1834): the file imports itself
+        // publicly, which the library follows until the stack overflows.
+        const SET: [u8; 110] = [
+            0x0a, 0x58, 0x58, 0x5c, 0x58, 0x58, 0x58, 0x58, 0x58, 0x58, 0x58, 0x58, 0x58, 0x58,
+            0x58, 0x58, 0x58, 0x58, 0x58, 0x58, 0x50, 0x58, 0x58, 0x58, 0x50, 0x58, 0x58, 0x58,
+            0x58, 0x58, 0x50, 0x58, 0x0a, 0x04, 0x2a, 0x02, 0x12, 0x12, 0x1a, 0x04, 0x2a, 0x02,
+            0x12, 0x12, 0x1a, 0x04, 0x2a, 0x02, 0x58, 0x58, 0x58, 0x58, 0x58, 0x58, 0x58, 0x58,
+            0x68, 0x68, 0x68, 0x68, 0x68, 0x48, 0x50, 0x00, 0x80, 0x68, 0x68, 0x58, 0x58, 0x58,
+            0x58, 0x58, 0x68, 0x68, 0x68, 0x68, 0x68, 0x68, 0x95, 0x5d, 0x68, 0x68, 0x68, 0x68,
+            0x68, 0x68, 0x70, 0x68, 0x68, 0x68, 0x58, 0x58, 0x58, 0x58, 0x50, 0x58, 0x58, 0x58,
+            0x68, 0x68, 0x68, 0x60, 0x95, 0x68, 0x68, 0x68, 0x68, 0x68, 0x68, 0x08,
+        ];
+        let refused = match decode_descriptor_set(&SET) {
+            Ok(_) => panic!("the set was decoded"),
+            Err(refused) => refused,
+        };
+        assert!(
+            refused.starts_with("the descriptor set has a ring of public imports: "),
+            "{refused}"
+        );
+        let result = validate_protobuf_with_type(&[], &SET, "Order");
+        assert!(!result.valid);
+        assert!(result.errors[0].contains("ring of public imports"), "{result:?}");
     }
 }

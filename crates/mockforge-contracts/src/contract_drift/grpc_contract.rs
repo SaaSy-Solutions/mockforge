@@ -11,19 +11,30 @@ use mockforge_foundation::contract_diff_types::{
     ContractDiffResult, Mismatch, MismatchSeverity, MismatchType,
 };
 use mockforge_foundation::protocol::Protocol;
+use prost::Message as _;
 use prost_reflect::{DescriptorPool, MessageDescriptor, MethodDescriptor, ServiceDescriptor};
+use prost_types::{FileDescriptorProto, FileDescriptorSet};
 use std::collections::HashMap;
 use std::sync::Arc;
 
-/// Decode a file descriptor set, reading a panic in the library as an error
-/// about the set.
+/// Decode a file descriptor set, refusing the sets that would end the process
+/// that is handed the bytes.
 ///
 /// `prost-reflect` 0.16.5, its newest release, reports some malformed sets by
 /// taking a file out of the list of files with an index the set itself
 /// names, and panics when the index is past the list (#1820). A panic would
 /// end the process that was handed the bytes; the bytes are what is wrong, so
 /// they are refused as any other set that cannot be read is.
-fn decode_descriptor_set(bytes: &[u8]) -> Result<DescriptorPool, String> {
+///
+/// The same library follows the public imports of a set without keeping track
+/// of the files it has seen, so a ring of them, a file that imports itself
+/// publicly or two that import each other, is followed until the stack
+/// overflows (#1834). Nothing can catch that, so the ring is looked for in the
+/// set before the library reads it.
+///
+/// This is the one place the workspace decodes a descriptor set from bytes.
+pub fn decode_descriptor_set(bytes: &[u8]) -> Result<DescriptorPool, String> {
+    refuse_ring_of_public_imports(bytes)?;
     let decode = || {
         let mut pool = DescriptorPool::new();
         pool.decode_file_descriptor_set(bytes).map(|()| pool)
@@ -47,6 +58,101 @@ fn decode_descriptor_set(bytes: &[u8]) -> Result<DescriptorPool, String> {
             })
         }
     }
+}
+
+/// Refuse a descriptor set whose public imports form a ring.
+///
+/// `protoc` refuses a set with a ring of imports of any kind, so no set it
+/// wrote is refused here. A set that cannot be read at all is left to the
+/// library, which refuses it in its own words.
+fn refuse_ring_of_public_imports(bytes: &[u8]) -> Result<(), String> {
+    let Ok(set) = FileDescriptorSet::decode(bytes) else {
+        return Ok(());
+    };
+    let Some(ring) = public_import_ring(&set.file) else {
+        return Ok(());
+    };
+    let names: Vec<&str> = ring.iter().map(|name| named(name)).collect();
+    Err(format!(
+        "the descriptor set has a ring of public imports: {}",
+        names.join(" -> ")
+    ))
+}
+
+/// A file without a name is shown as the empty string it has.
+fn named(name: &str) -> &str {
+    if name.is_empty() {
+        "\"\""
+    } else {
+        name
+    }
+}
+
+/// The names along a ring of public imports in the files of a descriptor set,
+/// the first name repeated at the end, or `None` when the public imports form
+/// no ring.
+///
+/// Files that share a name are one file here: the pool keeps one file per
+/// name, and which one it keeps is not said.
+fn public_import_ring(files: &[FileDescriptorProto]) -> Option<Vec<&str>> {
+    let mut file_of_name: HashMap<&str, usize> = HashMap::with_capacity(files.len());
+    for (index, file) in files.iter().enumerate() {
+        file_of_name.entry(file.name.as_deref().unwrap_or("")).or_insert(index);
+    }
+    let mut public_imports: Vec<Vec<usize>> = vec![Vec::new(); files.len()];
+    for (index, file) in files.iter().enumerate() {
+        for position in &file.public_dependency {
+            if let Ok(position) = usize::try_from(*position) {
+                if let Some(imported) = file.dependency.get(position) {
+                    if let Some(&imported) = file_of_name.get(imported.as_str()) {
+                        public_imports[index].push(imported);
+                    }
+                }
+            }
+        }
+    }
+
+    // Depth first, with a stack rather than by calling itself: a set may hold
+    // more files than the stack has room for calls. 0 is not seen, 1 is on the
+    // path and 2 is left behind.
+    let mut seen = vec![0u8; files.len()];
+    let mut path: Vec<usize> = Vec::new();
+    for start in 0..files.len() {
+        if seen[start] != 0 {
+            continue;
+        }
+        seen[start] = 1;
+        path.push(start);
+        let mut stack = vec![(start, 0)];
+        while let Some((file, next_import)) = stack.last_mut().map(|top| (top.0, &mut top.1)) {
+            let Some(&imported) = public_imports[file].get(*next_import) else {
+                stack.pop();
+                path.pop();
+                seen[file] = 2;
+                continue;
+            };
+            *next_import += 1;
+            match seen[imported] {
+                0 => {
+                    seen[imported] = 1;
+                    path.push(imported);
+                    stack.push((imported, 0));
+                }
+                1 => {
+                    // The ring is the part of the path from the first visit of the file.
+                    let from = path.iter().position(|&visited| visited == imported)?;
+                    path.push(imported);
+                    let ring: Vec<&str> = path[from..]
+                        .iter()
+                        .map(|&file| files[file].name.as_deref().unwrap_or(""))
+                        .collect();
+                    return Some(ring);
+                }
+                _ => {}
+            }
+        }
+    }
+    None
 }
 
 /// gRPC contract implementation
@@ -1007,6 +1113,11 @@ pub fn diff_grpc_contracts(
 
 #[cfg(test)]
 mod tests {
+    use prost::Message as _;
+    use prost_types::{FileDescriptorProto, FileDescriptorSet};
+
+    use super::decode_descriptor_set;
+
     #[test]
     fn test_grpc_contract_creation() {
         // This test would require a sample descriptor set
@@ -1016,7 +1127,7 @@ mod tests {
 
     #[test]
     fn a_descriptor_set_the_library_panics_on_is_refused() {
-        use super::{decode_descriptor_set, GrpcContract};
+        use super::GrpcContract;
 
         // Found by fuzz_protobuf on 2026-12-01 (#1820): prost-reflect reports
         // this set by taking the second file of a set of one.
@@ -1029,5 +1140,108 @@ mod tests {
                 .map(|_| ())
                 .unwrap_err();
         assert!(refused.to_string().contains("panicked"), "{refused}");
+    }
+
+    /// A descriptor set of files that by name, imports and the positions of the
+    /// imports that are public.
+    fn descriptor_set(files: &[(&str, &[&str], &[i32])]) -> Vec<u8> {
+        let set = FileDescriptorSet {
+            file: files
+                .iter()
+                .map(|(name, imports, public)| FileDescriptorProto {
+                    name: Some((*name).to_string()),
+                    dependency: imports.iter().map(|imported| (*imported).to_string()).collect(),
+                    public_dependency: public.to_vec(),
+                    ..Default::default()
+                })
+                .collect(),
+            ..Default::default()
+        };
+        set.encode_to_vec()
+    }
+
+    fn refusal(set: &[u8]) -> String {
+        // The pool does not print, so the error is read without `unwrap_err`.
+        match decode_descriptor_set(set) {
+            Ok(_) => panic!("the set was decoded"),
+            Err(refused) => refused,
+        }
+    }
+
+    #[test]
+    fn a_file_that_imports_itself_publicly_is_refused() {
+        // Found by fuzz_protobuf on 2026-12-11 (#1834): the file imports itself
+        // publicly, which the library follows until the stack overflows.
+        const SET: [u8; 110] = [
+            0x0a, 0x58, 0x58, 0x5c, 0x58, 0x58, 0x58, 0x58, 0x58, 0x58, 0x58, 0x58, 0x58, 0x58,
+            0x58, 0x58, 0x58, 0x58, 0x58, 0x58, 0x50, 0x58, 0x58, 0x58, 0x50, 0x58, 0x58, 0x58,
+            0x58, 0x58, 0x50, 0x58, 0x0a, 0x04, 0x2a, 0x02, 0x12, 0x12, 0x1a, 0x04, 0x2a, 0x02,
+            0x12, 0x12, 0x1a, 0x04, 0x2a, 0x02, 0x58, 0x58, 0x58, 0x58, 0x58, 0x58, 0x58, 0x58,
+            0x68, 0x68, 0x68, 0x68, 0x68, 0x48, 0x50, 0x00, 0x80, 0x68, 0x68, 0x58, 0x58, 0x58,
+            0x58, 0x58, 0x68, 0x68, 0x68, 0x68, 0x68, 0x68, 0x95, 0x5d, 0x68, 0x68, 0x68, 0x68,
+            0x68, 0x68, 0x70, 0x68, 0x68, 0x68, 0x58, 0x58, 0x58, 0x58, 0x50, 0x58, 0x58, 0x58,
+            0x68, 0x68, 0x68, 0x60, 0x95, 0x68, 0x68, 0x68, 0x68, 0x68, 0x68, 0x08,
+        ];
+        assert!(refusal(&SET).contains("ring of public imports"), "{}", refusal(&SET));
+
+        let set = descriptor_set(&[("a.proto", &["a.proto"], &[0])]);
+        assert_eq!(
+            refusal(&set),
+            "the descriptor set has a ring of public imports: a.proto -> a.proto"
+        );
+    }
+
+    #[test]
+    fn files_that_import_each_other_publicly_are_refused() {
+        let set = descriptor_set(&[
+            ("a.proto", &["b.proto"], &[0]),
+            ("b.proto", &["a.proto"], &[0]),
+        ]);
+        assert_eq!(
+            refusal(&set),
+            "the descriptor set has a ring of public imports: a.proto -> b.proto -> a.proto"
+        );
+
+        // The ring is found whichever file the set lists first.
+        let set = descriptor_set(&[
+            ("c.proto", &["a.proto"], &[]),
+            ("a.proto", &["b.proto"], &[0]),
+            ("b.proto", &["a.proto"], &[0]),
+        ]);
+        assert_eq!(
+            refusal(&set),
+            "the descriptor set has a ring of public imports: a.proto -> b.proto -> a.proto"
+        );
+
+        let set = descriptor_set(&[("", &[""], &[0])]);
+        assert_eq!(refusal(&set), "the descriptor set has a ring of public imports: \"\" -> \"\"");
+    }
+
+    #[test]
+    fn imports_that_form_no_ring_of_public_ones_are_decoded() {
+        // A file that imports itself, but not publicly.
+        let set = descriptor_set(&[("a.proto", &["a.proto"], &[])]);
+        assert_eq!(decode_descriptor_set(&set).unwrap().files().count(), 1);
+
+        // Two files that import each other, only one of them publicly.
+        let set = descriptor_set(&[
+            ("a.proto", &["b.proto"], &[]),
+            ("b.proto", &["a.proto"], &[0]),
+        ]);
+        assert_eq!(decode_descriptor_set(&set).unwrap().files().count(), 2);
+
+        // Public imports in a line.
+        let set = descriptor_set(&[
+            ("c.proto", &[], &[]),
+            ("b.proto", &["c.proto"], &[0]),
+            ("a.proto", &["b.proto", "c.proto"], &[0, 1]),
+        ]);
+        let pool = decode_descriptor_set(&set).unwrap();
+        assert_eq!(pool.files().count(), 3);
+        assert_eq!(pool.get_file_by_name("a.proto").unwrap().public_dependencies().count(), 2);
+
+        // An import that is public by a position out of range is left to the library.
+        let set = descriptor_set(&[("a.proto", &[], &[3])]);
+        assert!(refusal(&set).contains("import index"), "{}", refusal(&set));
     }
 }
