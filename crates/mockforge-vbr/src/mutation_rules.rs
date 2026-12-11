@@ -30,6 +30,7 @@
 
 use crate::{Error, Result};
 use chrono::{DateTime, Duration, Utc};
+use mockforge_core::conditions::find_jsonpath;
 use mockforge_core::time_travel_now;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -370,8 +371,7 @@ impl MutationRuleManager {
                 // If not found, try JSONPath expression
                 if var_name.starts_with('$') {
                     // Use JSONPath to extract value
-                    if let Ok(selector) = jsonpath::Selector::new(var_name) {
-                        let results: Vec<_> = selector.find(&record_value).collect();
+                    if let Ok(results) = find_jsonpath(var_name, &record_value) {
                         if let Some(first) = results.first() {
                             if let Some(s) = first.as_str() {
                                 return s.to_string();
@@ -511,9 +511,8 @@ impl MutationRuleManager {
         // For comparison expressions (e.g., "$.field == 'value'"), parse and evaluate
 
         // Try to parse as JSONPath selector
-        if let Ok(selector) = jsonpath::Selector::new(condition) {
+        if let Ok(results) = find_jsonpath(condition, record) {
             // If condition is just a path (no comparison), check if it exists and is truthy
-            let results: Vec<_> = selector.find(record).collect();
             if !results.is_empty() {
                 // Check if any result is truthy
                 for result in results {
@@ -549,8 +548,7 @@ impl MutationRuleManager {
                 let path = parts[0].trim();
                 let expected = parts[1].trim().trim_matches('\'').trim_matches('"');
 
-                if let Ok(selector) = jsonpath::Selector::new(path) {
-                    let results: Vec<_> = selector.find(record).collect();
+                if let Ok(results) = find_jsonpath(path, record) {
                     for result in results {
                         match result {
                             Value::String(s) if s == expected => return Ok(true),
@@ -571,8 +569,7 @@ impl MutationRuleManager {
             if parts.len() == 2 {
                 let path = parts[0].trim();
                 if let Ok(expected_num) = parts[1].trim().parse::<f64>() {
-                    if let Ok(selector) = jsonpath::Selector::new(path) {
-                        let results: Vec<_> = selector.find(record).collect();
+                    if let Ok(results) = find_jsonpath(path, record) {
                         for result in results {
                             if let Value::Number(n) = result {
                                 if n.as_f64().map(|f| f > expected_num).unwrap_or(false) {
@@ -588,8 +585,7 @@ impl MutationRuleManager {
             if parts.len() == 2 {
                 let path = parts[0].trim();
                 if let Ok(expected_num) = parts[1].trim().parse::<f64>() {
-                    if let Ok(selector) = jsonpath::Selector::new(path) {
-                        let results: Vec<_> = selector.find(record).collect();
+                    if let Ok(results) = find_jsonpath(path, record) {
                         for result in results {
                             if let Value::Number(n) = result {
                                 if n.as_f64().map(|f| f < expected_num).unwrap_or(false) {
