@@ -1,5 +1,9 @@
 ## [Unreleased]
 
+### Security
+
+- **[DevX]** Update `lettre` to 0.11.26, which brings `email-encoding` 0.4.4, and `p521` to 0.14.1, which brings `ecdsa` 0.17.1 and `elliptic-curve` 0.14.3: six RustSec advisories published on 2026-12-09, RUSTSEC-2026-0665 to 0669 in `lettre` and RUSTSEC-2026-0662 in `p521`. Until it landed the required Security Audit failed on every pull request. Four of the five in `lettre` need a header name, an argument of an SMTP command or an id of the file transport that someone else chooses, or a Wasm target, none of which MockForge has. The fifth is the time it took to turn the line endings of a text body into CRLF, which grew with the square of the number of lines: a megabyte of line feeds kept a core busy for about 13 seconds. MockForge gives `lettre` a text body in three places, the SMTP provider of the registry server, the notify step of a pipeline and the email report. `p521` reaches MockForge through `bergshamra`, with which the registry server verifies the signatures of SAML responses; MockForge signs nothing with a P-521 key, so the advisory's advice to rotate such a key does not apply to it.
+
 ### Fixed
 
 - **[DevX]** The root `mockforge` image is published for every `v*` release tag. From 2026-09-26 the tag's build ran only while the `MOCKFORGE_AUTO_IMAGE_PUBLISH` repository variable was `true` (#1056), so no image was tagged for the releases from 0.3.225 to 0.3.252, and since #1859 each release moves the documented image tag to a version whose image did not exist. A push to `main` still publishes only while the variable is `true`, and the Ashburn images keep their switch.
