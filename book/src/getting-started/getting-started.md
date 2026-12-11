@@ -128,14 +128,14 @@ mockforge --version
 ### Method 2: Docker
 
 ```bash
-# Build the Docker image
-git clone https://github.com/SaaSy-Solutions/mockforge.git
-cd mockforge
-docker build -t mockforge .
+# Run the published image with the demo specification it ships with
+docker run --rm -p 3000:3000 ghcr.io/saasy-solutions/mockforge:latest serve --spec examples/openapi-demo.json --http-port 3000
 
-# Run with default ports
-docker run -p 3000:3000 -p 3001:3001 -p 9080:9080 mockforge
+# In another terminal
+curl http://localhost:3000/users
 ```
+
+This is the command on the homepage. The [Installation Guide](installation.md#method-2-docker-containerized) also has the other ports, Docker Compose, and how to build the image yourself.
 
 ### Method 3: Build from Source
 

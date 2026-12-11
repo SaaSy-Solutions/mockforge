@@ -109,6 +109,19 @@ check_pillar_tags() {
     has_errors=1
   fi
 
+  # A release's entry starts with its upgrade notes (#1856): whether a migration
+  # runs, which settings are new and their defaults, what changed in behaviour, and
+  # anything to do before or after the upgrade.
+  if ! grep -q '^\*\*Upgrade notes:\*\*' <<<"$version_section"; then
+    echo "ERROR: The latest version section in $changelog_file has no upgrade notes!" >&2
+    echo "       A release's entry starts with a line such as:" >&2
+    echo "       **Upgrade notes:** No config changes." >&2
+    echo "       It says whether a migration runs, which settings are new and their defaults," >&2
+    echo "       what changed in behaviour, and anything to do before or after the upgrade." >&2
+    echo "       See book/src/contributing/release.md, under Documentation Updates." >&2
+    has_errors=1
+  fi
+
   if [ $has_errors -eq 1 ]; then
     return 1
   fi
@@ -125,4 +138,4 @@ if ! check_pillar_tags "book/src/reference/changelog.md"; then
   exit 1
 fi
 
-echo "✅ Changelog validation passed: pillar tags found in new version sections."
+echo "✅ Changelog validation passed: pillar tags found in new version sections, and upgrade notes in the newest release."
