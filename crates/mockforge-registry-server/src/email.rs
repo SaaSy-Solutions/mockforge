@@ -1140,9 +1140,9 @@ The MockForge Team
 </body>
 </html>
 "#,
-            username,
+            html_escape(username),
             ticket_id,
-            subject,
+            html_escape(subject),
             chrono::Utc::now().year()
         );
 
@@ -1595,7 +1595,7 @@ Privacy: https://mockforge.dev/privacy
 }
 
 /// Escape text interpolated into an HTML email body.
-fn html_escape(text: &str) -> String {
+pub(crate) fn html_escape(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for c in text.chars() {
         match c {
