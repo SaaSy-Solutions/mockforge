@@ -52,6 +52,18 @@ docker pull ghcr.io/saasy-solutions/mockforge:latest
 docker pull ghcr.io/saasy-solutions/mockforge:0.3.254
 ```
 
+### Serve the demo specification
+
+The one command the [homepage](https://mockforge.dev) shows: the newest published build, serving the demo specification the image ships with.
+
+```bash
+docker run --rm -p 3000:3000 ghcr.io/saasy-solutions/mockforge:latest serve --spec examples/openapi-demo.json --http-port 3000
+```
+
+```bash
+curl http://localhost:3000/users
+```
+
 ### Run with basic configuration
 
 ```bash

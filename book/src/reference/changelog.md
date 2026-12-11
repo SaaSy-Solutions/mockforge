@@ -1,5 +1,7 @@
 ## [Unreleased]
 
+**Upgrade notes:** No config changes and no migration. Three inputs that could stop a process or a thread are refused or left as written instead: a descriptor set whose public imports form a ring, a JSONPath filter that compares the root with a number, and a `now` offset no date can hold. The contact form of the registry server refuses a subject longer than 200 characters, a category or priority longer than 40, any of these on more than one line, and a message longer than 20,000.
+
 ### Security
 
 - **[DevX]** Update `lettre` to 0.11.26, which brings `email-encoding` 0.4.4, and `p521` to 0.14.1, which brings `ecdsa` 0.17.1 and `elliptic-curve` 0.14.3: six RustSec advisories published on 2026-12-09, RUSTSEC-2026-0665 to 0669 in `lettre` and RUSTSEC-2026-0662 in `p521`. Until it landed the required Security Audit failed on every pull request. Four of the five in `lettre` need a header name, an argument of an SMTP command or an id of the file transport that someone else chooses, or a Wasm target, none of which MockForge has. The fifth is the time it took to turn the line endings of a text body into CRLF, which grew with the square of the number of lines: a megabyte of line feeds kept a core busy for about 13 seconds. MockForge gives `lettre` a text body in three places, the SMTP provider of the registry server, the notify step of a pipeline and the email report. `p521` reaches MockForge through `bergshamra`, with which the registry server verifies the signatures of SAML responses; MockForge signs nothing with a P-521 key, so the advisory's advice to rotate such a key does not apply to it.
@@ -8,6 +10,7 @@
 ### Added
 
 - **[DevX]** The reference of the WAF false-positive pack says what stock OWASP CRS 3.3.10 did for every case too (`examples/waf-false-positives/tools/crs-reference.json`), measured as the other columns were: the `owasp/modsecurity-crs:3.3.10-nginx` image with its defaults, every file with the default executor and the 25 files k6 can send with k6 as well. The two releases of the 3.3 line judge all 355 cases alike. Each blocks 226 and 4.31.0 blocks 251: 218 on all three, 8 on the 3.3 line alone, 33 on 4.31.0 alone, and 96 on neither. No regular expression of 3.3.10 ran out of the PCRE match limit either, at the shipped limit of 100000 or lowered to 2000. `tools/crs_verify.py --start-crs --crs 3.3.10` starts that image, `--crs all` now runs 3.3.5, 3.3.10 and 4.31.0, and `--baseline 3.3.10` is the column `--target` compares a WAF with. The stock 3.3.10 image validates UTF-8 no more than the stock 3.3.5 one, so for the files that send bytes that are not UTF-8 (`13`, `19`, `26`) the `3.3.5+utf8` column is still the one to compare a setup with that validation on. (#79)
+- **[DevX]** Every release's entry in the changelog starts with its upgrade notes: one line that says whether a migration runs, which settings are new and whether they are on or off by default, what changed in behaviour, and anything to do before or after the upgrade, with "No config changes" when that is so. `scripts/check-changelog.sh` fails a release whose entry has none, the release guide says how to write one, the entries of 0.3.253 and 0.3.254 now carry the notes published on their releases, and `[Unreleased]` keeps its own while work goes on. The Getting Started guide and the Installation guide show the one Docker command the homepage shows, which runs the published image with the demo specification; the Getting Started guide told readers to build the image themselves. (#1856)
 
 ### Fixed
 
@@ -16,6 +19,8 @@
 - **[Security]** Three crashes the fuzzers found. A protobuf descriptor set in which a file imports itself publicly, or files import each other publicly in a ring, made the library that builds the pool follow the imports without an end, until the stack overflowed and the process that was handed the bytes was aborted. Nothing can catch that, so the ring is looked for in the set before the library reads it, and the set is refused with the names of its files. `protoc` refuses a ring of imports of any kind, so no set it wrote is refused. The workspace decoded a descriptor set in two places, and does in one now. A JSONPath filter that compares from the root, `$.items[?($.price < 10)]`, parsed and then reached a comparison the `jsonpath` crate never wrote, and the crate panicked. Every query the workspace runs goes through one function now, which answers a query the crate panics on with an error: in conditions, in the mutation rules of VBR and in the WebSocket handlers. A template with a `now` offset too large for a date, `{{now-88888888888888d}}`, panicked; the token is left as it was written now. (#1834, #1833, #1865)
 
 ## [0.3.254] - 2026-12-09
+
+**Upgrade notes:** No config changes. If you are upgrading from 0.3.252 or earlier, read the notes of 0.3.253: one request can stop a MockForge release older than 0.3.253.
 
 ### Security
 
@@ -35,6 +40,8 @@
 - **[Docs]** The Bench Custom Checks page of the book describes what it had left out: `expected_headers` and `expected_body_fields`, `chunked`, and a header value written as a plain number or boolean. The WAF testing guide says what the false-positive pack holds now, and that its reference file says what stock CRS did for every case. (#79)
 
 ## [0.3.253] - 2026-12-08
+
+**Upgrade notes:** No config changes. Upgrade if clients you do not trust can reach a release older than 0.3.253: one request, a JSON body shaped as described in RUSTSEC-2026-0650, can stop such a release, and 0.3.253 rejects it with `422`. Until then, a 2 KB request body limit in front of MockForge blocks that request on that route. The same update moves Wasmtime to 36.0.24, which closes nine RustSec advisories in Wasmtime and Cranelift, two of them rated critical.
 
 ### Security
 

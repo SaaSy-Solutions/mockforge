@@ -84,6 +84,7 @@ make benchmark
 # Update CHANGELOG.md with release notes
 # IMPORTANT: Tag all changelog entries with pillars: [Reality], [Contracts], [DevX], [Cloud], [AI]
 # See docs/PILLARS.md for pillar definitions and examples
+# Start the release's entry with its upgrade notes (see "Upgrade Notes" below)
 # Update version numbers in documentation
 # Build and test documentation
 make docs
@@ -112,6 +113,20 @@ All changelog entries must be tagged with at least one pillar. The release scrip
 - **[AI]** – LLM/voice flows, AI diff/assist, generative behaviors
 
 See [docs/PILLARS.md](../../../docs/PILLARS.md) for detailed pillar definitions, feature mappings, and examples.
+
+**Upgrade Notes:**
+
+Every release's entry starts with an upgrade note, before its first section. From that one line a self-hoster can tell whether the upgrade needs anything from them: whether a migration runs, which settings are new and whether they are on or off by default, what changed in behaviour, and anything to do before or after the upgrade. Write "No config changes" when that is so.
+
+```markdown
+## [0.3.255] - 2026-12-12
+
+**Upgrade notes:** No config changes.
+
+### Added
+```
+
+Keep the note of the `[Unreleased]` section current while you work. `scripts/check-changelog.sh` fails a release whose entry has no note (#1856).
 
 ### 3. Version Bump
 
