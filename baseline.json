@@ -1,0 +1,182 @@
+{
+  "data_generation/generate_single_record": {
+    "current": {
+      "mean": 853.1501151663605,
+      "stddev": 68.82738755836229,
+      "unit": "ns"
+    },
+    "new": {
+      "mean": 853.1501151663605,
+      "stddev": 68.82738755836229,
+      "unit": "ns"
+    }
+  },
+  "encryption/aes256_gcm": {
+    "current": {
+      "mean": 1241.145465651822,
+      "stddev": 97.25716617036367,
+      "unit": "ns"
+    },
+    "new": {
+      "mean": 1241.145465651822,
+      "stddev": 97.25716617036367,
+      "unit": "ns"
+    }
+  },
+  "encryption/chacha20_poly1305": {
+    "current": {
+      "mean": 4444.886959946226,
+      "stddev": 131.85667827891132,
+      "unit": "ns"
+    },
+    "new": {
+      "mean": 4444.886959946226,
+      "stddev": 131.85667827891132,
+      "unit": "ns"
+    }
+  },
+  "json_validation/complex": {
+    "current": {
+      "mean": 325.5319410210099,
+      "stddev": 54.74293367664674,
+      "unit": "ns"
+    },
+    "new": {
+      "mean": 325.5319410210099,
+      "stddev": 54.74293367664674,
+      "unit": "ns"
+    }
+  },
+  "json_validation/complex_invalid": {
+    "current": {
+      "mean": 1994.9797035550923,
+      "stddev": 134.0943573376909,
+      "unit": "ns"
+    },
+    "new": {
+      "mean": 1994.9797035550923,
+      "stddev": 134.0943573376909,
+      "unit": "ns"
+    }
+  },
+  "json_validation/simple": {
+    "current": {
+      "mean": 30.34159320618031,
+      "stddev": 2.4005095105631593,
+      "unit": "ns"
+    },
+    "new": {
+      "mean": 30.34159320618031,
+      "stddev": 2.4005095105631593,
+      "unit": "ns"
+    }
+  },
+  "json_validation/simple_invalid": {
+    "current": {
+      "mean": 670.4875985794768,
+      "stddev": 64.68016741017416,
+      "unit": "ns"
+    },
+    "new": {
+      "mean": 670.4875985794768,
+      "stddev": 64.68016741017416,
+      "unit": "ns"
+    }
+  },
+  "memory/deep_template_rendering": {
+    "current": {
+      "mean": 1705.4086863941604,
+      "stddev": 58.23364244687685,
+      "unit": "ns"
+    },
+    "new": {
+      "mean": 1705.4086863941604,
+      "stddev": 58.23364244687685,
+      "unit": "ns"
+    }
+  },
+  "memory/large_data_validation": {
+    "current": {
+      "mean": 81173.2005504136,
+      "stddev": 5951.5549516833535,
+      "unit": "ns"
+    },
+    "new": {
+      "mean": 81173.2005504136,
+      "stddev": 5951.5549516833535,
+      "unit": "ns"
+    }
+  },
+  "memory/large_spec_parsing": {
+    "current": {
+      "mean": 10977407.757959183,
+      "stddev": 937007.8800627385,
+      "unit": "ns"
+    },
+    "new": {
+      "mean": 10977407.757959183,
+      "stddev": 937007.8800627385,
+      "unit": "ns"
+    }
+  },
+  "openapi_parsing/medium_spec_10_paths": {
+    "current": {
+      "mean": 207785.27415163367,
+      "stddev": 24710.022668018257,
+      "unit": "ns"
+    },
+    "new": {
+      "mean": 207785.27415163367,
+      "stddev": 24710.022668018257,
+      "unit": "ns"
+    }
+  },
+  "openapi_parsing/small_spec": {
+    "current": {
+      "mean": 29291.951257811143,
+      "stddev": 3210.7718338838654,
+      "unit": "ns"
+    },
+    "new": {
+      "mean": 29291.951257811143,
+      "stddev": 3210.7718338838654,
+      "unit": "ns"
+    }
+  },
+  "template_rendering/arrays": {
+    "current": {
+      "mean": 372.266567579775,
+      "stddev": 32.07961569878185,
+      "unit": "ns"
+    },
+    "new": {
+      "mean": 372.266567579775,
+      "stddev": 32.07961569878185,
+      "unit": "ns"
+    }
+  },
+  "template_rendering/complex": {
+    "current": {
+      "mean": 456.51129626111174,
+      "stddev": 39.44793454731148,
+      "unit": "ns"
+    },
+    "new": {
+      "mean": 456.51129626111174,
+      "stddev": 39.44793454731148,
+      "unit": "ns"
+    }
+  },
+  "template_rendering/simple": {
+    "current": {
+      "mean": 618.4806432672391,
+      "stddev": 33.63833058869839,
+      "unit": "ns"
+    },
+    "new": {
+      "mean": 618.4806432672391,
+      "stddev": 33.63833058869839,
+      "unit": "ns"
+    }
+  }
+}
