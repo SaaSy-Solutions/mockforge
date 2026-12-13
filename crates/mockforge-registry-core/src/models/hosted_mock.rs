@@ -120,6 +120,25 @@ pub enum Protocol {
 }
 
 impl Protocol {
+    pub fn is_fly_only_name(name: &str) -> bool {
+        matches!(name, "grpc" | "smtp" | "mqtt" | "kafka" | "amqp" | "tcp")
+    }
+
+    /// Protocols that require a Fly backend and dedicated TCP services.
+    pub fn is_fly_only(self) -> bool {
+        Self::is_fly_only_name(match self {
+            Self::Http => "http",
+            Self::WebSocket => "websocket",
+            Self::GraphQL => "graphql",
+            Self::Grpc => "grpc",
+            Self::Smtp => "smtp",
+            Self::Mqtt => "mqtt",
+            Self::Kafka => "kafka",
+            Self::Amqp => "amqp",
+            Self::Tcp => "tcp",
+        })
+    }
+
     /// Lowest plan tier that may enable this protocol.
     pub fn min_plan(self) -> &'static str {
         match self {

@@ -28,6 +28,7 @@ import { useDeploymentStateMachines } from '@/hooks/useDeploymentStateMachines';
 import { ManagementTokenField } from '@/components/hosted/ManagementTokenField';
 import { DeploymentWorkspaceEditor, DeploymentWorkspaceSelect } from '@/components/hosted/DeploymentWorkspaceField';
 import { getAuthToken } from '@/services/tokenStorage';
+import { useI18n } from '@/i18n/I18nProvider';
 import {
   Box,
   Card,
@@ -169,6 +170,7 @@ interface ProjectOption {
 }
 
 export const HostedMocksPage: React.FC = () => {
+  const { t } = useI18n();
   const routerNavigate = useNavigate();
   const specUploadInput = useRef<HTMLInputElement>(null);
 
@@ -239,6 +241,19 @@ export const HostedMocksPage: React.FC = () => {
   const [settingDomain, setSettingDomain] = useState(false);
   const [projects, setProjects] = useState<ProjectOption[]>([]);
   const [projectsLoadError, setProjectsLoadError] = useState<string | null>(null);
+  const [capabilities, setCapabilities] = useState({ paid: true, plugins: false, protocols_beyond_http: false });
+  const [capabilitiesLoaded, setCapabilitiesLoaded] = useState(false);
+  const [capabilitiesFetchSucceeded, setCapabilitiesFetchSucceeded] = useState(false);
+
+  useEffect(() => {
+    const token = getAuthToken();
+    if (!token) return;
+    fetch('/api/v1/hosted-mocks/capabilities', { credentials: 'include', headers: { Authorization: `Bearer ${token}` } })
+      .then((response) => response.ok ? response.json() : null)
+      .then((data) => { if (data) { setCapabilities(data); setCapabilitiesFetchSucceeded(true); } })
+      .finally(() => setCapabilitiesLoaded(true))
+      .catch(() => {});
+  }, []);
 
   // Real-time stream for the selected hosted mock deployment.
   // This goes direct to the deployment's `/__mockforge/ws` and gives
@@ -1357,6 +1372,12 @@ export const HostedMocksPage: React.FC = () => {
             />
 
             <Box sx={{ mb: 2 }}>
+              {capabilitiesLoaded && capabilitiesFetchSucceeded && (!capabilities.plugins || !capabilities.protocols_beyond_http) && (
+                <Alert severity="info" sx={{ mb: 1 }}>
+                  {!capabilities.plugins ? t('hostedMocks.capabilities.pluginsUnavailable') + ' ' : ''}
+                  {!capabilities.protocols_beyond_http ? t('hostedMocks.capabilities.protocolsUnavailable') : ''}
+                </Alert>
+              )}
               <Typography variant="subtitle2" sx={{ mb: 0.5 }}>
                 Protocols
               </Typography>
@@ -1391,6 +1412,7 @@ export const HostedMocksPage: React.FC = () => {
                         </Box>
                       }
                       onClick={() => toggleOptionalProtocol(opt.id)}
+                      disabled={!capabilities.protocols_beyond_http}
                       color={checked ? 'primary' : 'default'}
                       variant={checked ? 'filled' : 'outlined'}
                       title={opt.hint}

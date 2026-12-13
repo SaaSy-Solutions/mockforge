@@ -115,6 +115,10 @@ const en: Dictionary = {
   'tab.cloudTestRuns': 'Cloud Test Runs',
   'tab.cloudTraces': 'Cloud Traces',
   'tab.cloudChaos': 'Cloud Chaos',
+
+  'hostedMocks.capabilities.paidUnavailable': 'Paid hosted mocks are not available yet.',
+  'hostedMocks.capabilities.pluginsUnavailable': 'Plugin-enabled hosted mocks are not available yet.',
+  'hostedMocks.capabilities.protocolsUnavailable': 'Protocols beyond HTTP are not available for hosted mocks yet.',
   'tab.cloudFlows': 'Cloud Flows',
   'tab.cloudContract': 'Cloud Contract',
   'tab.cloudRecorder': 'Cloud Recorder',
@@ -189,6 +193,9 @@ const en: Dictionary = {
 
 const es: Dictionary = {
   'app.brand': 'MockForge',
+  'hostedMocks.capabilities.paidUnavailable': 'Los mocks alojados de pago aún no están disponibles.',
+  'hostedMocks.capabilities.pluginsUnavailable': 'Los mocks alojados con plugins aún no están disponibles.',
+  'hostedMocks.capabilities.protocolsUnavailable': 'Los protocolos aparte de HTTP aún no están disponibles para mocks alojados.',
   'app.home': 'Inicio',
   'app.refresh': 'Actualizar',
   'app.loading': 'Cargando...',

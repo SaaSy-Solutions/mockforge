@@ -8,6 +8,15 @@ and [Ashburn image supply](../docs/ASHBURN_IMAGE_SUPPLY.md) for the supported re
 The Fly.io/Neon provisioning sections below describe an alternative deployment,
 not the current production registry. Hosted customer mocks may still use Fly.io.
 
+# Hosted mock runtime configuration
+
+Set `MOCKFORGE_MULTITENANT_BASE_URL` to the public registry API origin used for
+Free-plan mock URLs. It defaults to `https://api.mockforge.dev` and trailing
+slashes are removed. Paid hosted mocks require either a usable Fly setup
+(`FLYIO_API_TOKEN` and `FLYIO_ORG_SLUG`) or Cloudflare mocks configuration.
+Requests that need an unavailable backend, protocol, or plugin image return
+HTTP 503 before reserving deployment capacity.
+
 The historical Fly.io/Neon cost estimate was ~$8–10/month; it does not describe
 the current Ashburn deployment's costs.
 
@@ -78,13 +87,15 @@ fly ips allocate-v6 -a mockforge-registry
 JWT_SECRET=$(openssl rand -hex 32)
 
 # Core secrets
+# Free hosted-mock URLs use the registry API origin. Paid hosting requires a
+# matching Fly token and organization slug, or Cloudflare mock settings.
 fly secrets set -a mockforge-registry \
   DATABASE_URL="postgresql://neondb_owner:PASSWORD@ep-xxx-pooler.us-east-1.aws.neon.tech/neondb?sslmode=require" \
   JWT_SECRET="$JWT_SECRET" \
   FLYIO_API_TOKEN="$(fly tokens create deploy -a mockforge-registry)" \
   FLYIO_ORG_SLUG="your-fly-org-slug" \
   CORS_ALLOWED_ORIGINS="https://app.mockforge.dev" \
-  MOCKFORGE_BASE_URL="https://mocks.mockforge.dev"
+  MOCKFORGE_MULTITENANT_BASE_URL="https://api.mockforge.dev"
 
 # Cloudflare R2 storage (for spec/plugin uploads)
 # Production uses the R2 bucket "mockforge-cloud-storage". Create it in the

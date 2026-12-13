@@ -195,6 +195,14 @@ pub async fn create_deployment(
         }
     }
 
+    let capabilities = crate::deployment::orchestrator::HostedMockCapabilities::from_env();
+    check_hosted_mock_capabilities(
+        effective_plan,
+        capabilities,
+        false,
+        false,
+        enabled_protocols.iter().any(|protocol| protocol.is_fly_only()),
+    )?;
     // Count and insert under one tenant-scoped organization lock. Pending
     // rows reserve capacity immediately, before the deployer starts work.
     let deployment =
@@ -551,7 +559,54 @@ pub async fn redeploy_deployment(
         .require_permission(user_id, org_ctx.org_id, Permission::HostedMockCreate)
         .await?;
 
-    // Get existing deployment
+    // Read the row before locking it so deployment capability failures do
+    // not acquire lifecycle state or mutate the row.
+    let deployment = state
+        .store
+        .find_hosted_mock_by_id(deployment_id)
+        .await?
+        .ok_or_else(|| ApiError::InvalidRequest("Deployment not found".to_string()))?;
+
+    // Verify ownership
+    if deployment.org_id != org_ctx.org_id {
+        return Err(ApiError::InvalidRequest("Deployment not found".to_string()));
+    }
+
+    let request = body.map(|b| b.0).unwrap_or_default();
+    let capabilities = crate::deployment::orchestrator::HostedMockCapabilities::from_env();
+    let plan = crate::handlers::entitlements::effective_plan(&state, &org_ctx.org).await?;
+    let requested_fly_protocol =
+        request.config_json.as_ref().is_some_and(|config| {
+            config
+                .get("enabled_protocols")
+                .and_then(serde_json::Value::as_array)
+                .is_some_and(|protocols| {
+                    protocols.iter().any(|protocol| {
+                        protocol.as_str().is_some_and(crate::models::Protocol::is_fly_only_name)
+                    })
+                })
+        }) || deployment.enabled_protocols().iter().any(|protocol| protocol.is_fly_only());
+    let plugin_deployment_id = deployment.id;
+    let plugins_attached =
+        crate::store::with_org_context(state.db.runtime_pool(), org_ctx.org_id, move |tx| {
+            Box::pin(async move {
+                Ok(crate::models::HostedMockPlugin::count_active_by_deployment(
+                    &mut **tx,
+                    plugin_deployment_id,
+                )
+                .await?)
+            })
+        })
+        .await?
+            > 0;
+    check_hosted_mock_capabilities(
+        plan,
+        capabilities,
+        plugins_attached,
+        crate::deployment::local_runtime::is_local(&deployment),
+        requested_fly_protocol,
+    )?;
+
     let mut lifecycle = super::hosted_capacity::LifecycleGuard::acquire(
         state.db.runtime_pool(),
         org_ctx.org_id,
@@ -563,11 +618,6 @@ pub async fn redeploy_deployment(
         .find()
         .await?
         .ok_or_else(|| ApiError::InvalidRequest("Deployment not found".to_string()))?;
-
-    // Verify ownership
-    if deployment.org_id != org_ctx.org_id {
-        return Err(ApiError::InvalidRequest("Deployment not found".to_string()));
-    }
 
     if !crate::deployment::local_runtime::is_local(&deployment) {
         crate::deployment::cloudflare::require_paid_plan(state.db.pool(), deployment.org_id)
@@ -584,7 +634,6 @@ pub async fn redeploy_deployment(
     }
 
     // Update spec if provided
-    let request = body.map(|b| b.0).unwrap_or_default();
     if request.config_json.is_some() || request.openapi_spec_url.is_some() {
         let mut query = String::from("UPDATE hosted_mocks SET updated_at = NOW()");
         let mut param_count = 0;
@@ -734,6 +783,101 @@ pub async fn redeploy_deployment(
         "status": "deploying",
         "message": "Redeployment initiated"
     })))
+}
+
+#[derive(Serialize)]
+pub struct HostedMockCapabilitiesResponse {
+    paid: bool,
+    plugins: bool,
+    protocols_beyond_http: bool,
+}
+
+fn check_hosted_mock_capabilities(
+    _plan: crate::models::Plan,
+    capabilities: crate::deployment::orchestrator::HostedMockCapabilities,
+    plugins_attached: bool,
+    _multitenant_redeploy: bool,
+    fly_protocol_requested: bool,
+) -> ApiResult<()> {
+    if plugins_attached && !capabilities.plugins {
+        return Err(ApiError::ServiceUnavailable(
+            "Plugin-enabled hosted mocks are not available yet".into(),
+        ));
+    }
+    if fly_protocol_requested && !capabilities.protocols_beyond_http {
+        return Err(ApiError::ServiceUnavailable(
+            "This protocol is not available for hosted mocks yet".into(),
+        ));
+    }
+    Ok(())
+}
+
+pub async fn get_capabilities(
+    AuthUser(_user_id): AuthUser,
+) -> Json<HostedMockCapabilitiesResponse> {
+    let capabilities = crate::deployment::orchestrator::HostedMockCapabilities::from_env();
+    Json(HostedMockCapabilitiesResponse {
+        paid: capabilities.paid,
+        plugins: capabilities.plugins,
+        protocols_beyond_http: capabilities.protocols_beyond_http,
+    })
+}
+
+#[cfg(test)]
+mod hosted_mock_capability_decision_tests {
+    use super::*;
+
+    fn check(
+        plan: crate::models::Plan,
+        paid: bool,
+        plugins: bool,
+        protocols_beyond_http: bool,
+        plugins_attached: bool,
+        multitenant_redeploy: bool,
+        fly_protocol_requested: bool,
+    ) -> ApiResult<()> {
+        check_hosted_mock_capabilities(
+            plan,
+            crate::deployment::orchestrator::HostedMockCapabilities {
+                paid,
+                plugins,
+                protocols_beyond_http,
+            },
+            plugins_attached,
+            multitenant_redeploy,
+            fly_protocol_requested,
+        )
+    }
+
+    #[test]
+    fn paid_http_uses_multitenant_without_external_backend() {
+        assert!(check(crate::models::Plan::Pro, false, false, false, false, false, false).is_ok());
+    }
+
+    #[test]
+    fn paid_with_cloudflare_is_available() {
+        assert!(check(crate::models::Plan::Pro, true, false, false, false, false, false).is_ok());
+    }
+
+    #[test]
+    fn free_plan_is_always_available() {
+        assert!(check(crate::models::Plan::Free, false, false, false, false, false, false).is_ok());
+    }
+
+    #[test]
+    fn unavailable_plugins_reject_attached_plugins() {
+        assert!(check(crate::models::Plan::Free, true, false, true, true, false, false).is_err());
+    }
+
+    #[test]
+    fn fly_only_protocol_without_fly_is_unavailable() {
+        assert!(check(crate::models::Plan::Free, true, false, false, false, false, true).is_err());
+    }
+
+    #[test]
+    fn multitenant_redeploy_does_not_require_paid_backend() {
+        assert!(check(crate::models::Plan::Pro, false, false, false, false, true, false).is_ok());
+    }
 }
 
 /// Append a `deployment_logs` row bound to `org_id`.

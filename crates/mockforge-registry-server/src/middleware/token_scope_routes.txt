@@ -69,6 +69,7 @@ POST /api/v1/billing/portal manage:billing
 GET /api/v1/billing/invoices manage:billing
 POST /api/v1/auth/verify-email/resend session-only
 POST /api/v1/hosted-mocks/specs/upload deploy:mocks
+GET /api/v1/hosted-mocks/capabilities deploy:mocks
 POST /api/v1/hosted-mocks deploy:mocks
 GET /api/v1/hosted-mocks deploy:mocks
 GET /api/v1/hosted-mocks/{deployment_id} deploy:mocks

@@ -132,6 +132,10 @@ pub enum ApiError {
     #[error("Payment required: {0}")]
     PaymentRequired(String),
 
+    /// A hosted-mock backend or required runtime image is not configured.
+    #[error("Service unavailable: {0}")]
+    ServiceUnavailable(String),
+
     // Storage and database errors
     #[error("Database error: {0}")]
     Database(#[from] sqlx::Error),
@@ -370,6 +374,13 @@ impl IntoResponse for ApiError {
                     }),
                 )
             }
+
+            ApiError::ServiceUnavailable(msg) => (
+                StatusCode::SERVICE_UNAVAILABLE,
+                "SERVICE_UNAVAILABLE",
+                msg.clone(),
+                json!({ "message": msg }),
+            ),
 
             // Storage and database errors (500)
             ApiError::Database(e) => {

@@ -311,6 +311,7 @@ pub fn create_router(state: AppState) -> Router<AppState> {
         .route("/api/v1/auth/verify-email/resend", post(handlers::verification::resend_verification))
         // Hosted mocks deployment routes
         .route("/api/v1/hosted-mocks/specs/upload", post(handlers::hosted_mocks::upload_spec))
+        .route("/api/v1/hosted-mocks/capabilities", get(handlers::hosted_mocks::get_capabilities))
         .route("/api/v1/hosted-mocks", post(handlers::hosted_mocks::create_deployment))
         .route("/api/v1/hosted-mocks", get(handlers::hosted_mocks::list_deployments))
         .route("/api/v1/hosted-mocks/{deployment_id}", get(handlers::hosted_mocks::get_deployment))

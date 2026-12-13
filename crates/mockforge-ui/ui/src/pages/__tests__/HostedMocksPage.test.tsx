@@ -3,11 +3,12 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/rea
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
 import { HostedMocksPage } from '../HostedMocksPage';
+import { I18nProvider } from '../../i18n/I18nProvider';
 
 vi.mock('../../services/tokenStorage', () => ({ getAuthToken: () => 'synthetic-test-token' }));
 
 async function openDeployDialog() {
-  render(<MemoryRouter><HostedMocksPage /></MemoryRouter>);
+  render(<MemoryRouter><I18nProvider><HostedMocksPage /></I18nProvider></MemoryRouter>);
   await userEvent.click(await screen.findByRole('button', { name: 'Deploy Mock' }));
   return screen.getByRole('dialog');
 }
@@ -15,11 +16,43 @@ async function openDeployDialog() {
 describe('Hosted mock deployment form', () => {
   beforeEach(() => {
     vi.stubGlobal('fetch', vi.fn());
-    vi.mocked(fetch).mockResolvedValue(new Response(JSON.stringify([]), { status: 200 }));
+    vi.mocked(fetch).mockImplementation(async (url) => new Response(JSON.stringify(
+      url === '/api/v1/hosted-mocks/capabilities'
+        ? { paid: false, plugins: true, protocols_beyond_http: false }
+        : url === '/api/v1/billing/subscription'
+          ? { plan: 'free' }
+          : []
+    ), { status: 200 }));
+  });
+
+  it('shows unavailable hosted mock capabilities and disables extra protocols', async () => {
+    const dialog = await openDeployDialog();
+    expect(screen.queryByText(/Paid hosted mocks are not available yet/)).not.toBeInTheDocument();
+    expect(within(dialog).getByRole('button', { name: /gRPC/ })).toHaveAttribute('disabled');
+  });
+
+  it('does not show a paid capability banner when only Fly protocols are unavailable', async () => {
+    vi.mocked(fetch).mockImplementation(async (url) => new Response(JSON.stringify(
+      url === '/api/v1/hosted-mocks/capabilities'
+        ? { paid: false, plugins: true, protocols_beyond_http: true }
+        : url === '/api/v1/billing/subscription'
+          ? { plan: 'pro' }
+          : []
+    ), { status: 200 }));
+    await openDeployDialog();
+    expect(screen.queryByText(/Paid hosted mocks are not available yet/)).not.toBeInTheDocument();
+  });
+
+  it('does not show the paid capability banner when capabilities fail to load', async () => {
+    vi.mocked(fetch).mockImplementation(async (url) => new Response(JSON.stringify(
+      url === '/api/v1/billing/subscription' ? { plan: 'pro' } : []
+    ), { status: url === '/api/v1/hosted-mocks/capabilities' ? 500 : 200 }));
+    await openDeployDialog();
+    expect(screen.queryByText(/Paid hosted mocks are not available yet/)).not.toBeInTheDocument();
   });
 
   it('exposes deployment column headers to assistive technology', async () => {
-    render(<MemoryRouter><HostedMocksPage /></MemoryRouter>);
+    render(<MemoryRouter><I18nProvider><HostedMocksPage /></I18nProvider></MemoryRouter>);
     for (const name of ['Name', 'Status', 'Health', 'URL', 'Created', 'Actions']) {
       expect(await screen.findByRole('columnheader', { name })).toHaveAttribute('scope', 'col');
     }

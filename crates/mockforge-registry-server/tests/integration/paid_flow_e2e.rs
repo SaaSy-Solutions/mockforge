@@ -9,9 +9,8 @@
 //!   2. Try to deploy a gRPC hosted mock → 400 (Free disallows gRPC)
 //!   3. POST a Stripe-signed `customer.subscription.created` (Pro) webhook
 //!      → 200; org plan flips to Pro
-//!   4. Re-attempt gRPC deploy → 200 (Pro allows gRPC; deployment row is
-//!      created in Pending status — the Fly orchestrator that would actually
-//!      ship the machine is a separate process and out of scope here)
+//!   4. Re-attempt gRPC deploy → 503 because this E2E environment has no usable
+//!      Fly backend, which is required for Fly-only protocols
 //!   5. POST a signed `customer.subscription.deleted` webhook → 200; plan
 //!      flips back to Free
 //!   6. Re-attempt gRPC deploy → 400 again
@@ -372,11 +371,11 @@ async fn test_paid_flow_e2e() {
     assert_eq!(plan, "pro", "plan should be Pro after subscription.created webhook");
 
     // ─────────────────────────────────────────────────────────────────
-    // Step 5: Pro org can deploy gRPC
+    // Step 5: Pro plan allows gRPC, but this harness has no Fly backend.
     // ─────────────────────────────────────────────────────────────────
-    println!("Step 5: Pro org gRPC deploy (must succeed)");
+    println!("Step 5: Pro org gRPC deploy (Fly backend unavailable)");
     let (status, body) = h.try_grpc_deploy(&format!("paidflow-pro-{}", ts)).await;
-    assert!(status.is_success(), "Pro gRPC deploy should succeed, got {}: {}", status, body);
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "gRPC requires usable Fly: {}", body);
 
     // ─────────────────────────────────────────────────────────────────
     // Step 5b: trial_will_end leaves the plan alone. A missing subscription
