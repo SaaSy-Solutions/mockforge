@@ -587,10 +587,8 @@ pub async fn redeploy_deployment(
                 })
         }) || deployment.enabled_protocols().iter().any(|protocol| protocol.is_fly_only());
     let plugin_deployment_id = deployment.id;
-    let plugins_attached = crate::store::with_org_context(
-        state.db.runtime_pool(),
-        org_ctx.org_id,
-        move |tx| {
+    let plugins_attached =
+        crate::store::with_org_context(state.db.runtime_pool(), org_ctx.org_id, move |tx| {
             Box::pin(async move {
                 Ok(crate::models::HostedMockPlugin::count_active_by_deployment(
                     &mut **tx,
@@ -598,10 +596,9 @@ pub async fn redeploy_deployment(
                 )
                 .await?)
             })
-        },
-    )
-    .await?
-        > 0;
+        })
+        .await?
+            > 0;
     check_hosted_mock_capabilities(
         plan,
         capabilities,
