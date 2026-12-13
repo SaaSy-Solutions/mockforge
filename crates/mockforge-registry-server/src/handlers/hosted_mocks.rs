@@ -195,6 +195,26 @@ pub async fn create_deployment(
         }
     }
 
+    let capabilities = crate::deployment::orchestrator::HostedMockCapabilities::from_env();
+    if effective_plan != crate::models::Plan::Free && !capabilities.paid {
+        return Err(ApiError::ServiceUnavailable("Paid hosted mocks are not available yet".into()));
+    }
+    if enabled_protocols.iter().any(|protocol| {
+        matches!(
+            protocol,
+            crate::models::Protocol::Grpc
+                | crate::models::Protocol::Smtp
+                | crate::models::Protocol::Mqtt
+                | crate::models::Protocol::Kafka
+                | crate::models::Protocol::Amqp
+                | crate::models::Protocol::Tcp
+        )
+    }) && !crate::deployment::orchestrator::fly_usable()
+    {
+        return Err(ApiError::ServiceUnavailable(
+            "This protocol is not available for hosted mocks yet".into(),
+        ));
+    }
     // Count and insert under one tenant-scoped organization lock. Pending
     // rows reserve capacity immediately, before the deployer starts work.
     let deployment =
@@ -551,7 +571,72 @@ pub async fn redeploy_deployment(
         .require_permission(user_id, org_ctx.org_id, Permission::HostedMockCreate)
         .await?;
 
-    // Get existing deployment
+    // Read the row before locking it so deployment capability failures do
+    // not acquire lifecycle state or mutate the row.
+    let deployment = state
+        .store
+        .find_hosted_mock_by_id(deployment_id)
+        .await?
+        .ok_or_else(|| ApiError::InvalidRequest("Deployment not found".to_string()))?;
+
+    // Verify ownership
+    if deployment.org_id != org_ctx.org_id {
+        return Err(ApiError::InvalidRequest("Deployment not found".to_string()));
+    }
+
+    let request = body.map(|b| b.0).unwrap_or_default();
+    let capabilities = crate::deployment::orchestrator::HostedMockCapabilities::from_env();
+    let plan = crate::handlers::entitlements::effective_plan(&state, &org_ctx.org).await?;
+    if plan != crate::models::Plan::Free && !capabilities.paid {
+        return Err(ApiError::ServiceUnavailable("Paid hosted mocks are not available yet".into()));
+    }
+    if request.config_json.as_ref().is_some_and(|config| {
+        config
+            .get("enabled_protocols")
+            .and_then(serde_json::Value::as_array)
+            .is_some_and(|protocols| {
+                protocols.iter().any(|protocol| {
+                    protocol.as_str().is_some_and(|name| {
+                        matches!(name, "grpc" | "smtp" | "mqtt" | "kafka" | "amqp" | "tcp")
+                    })
+                })
+            })
+    }) && !crate::deployment::orchestrator::fly_usable()
+    {
+        return Err(ApiError::ServiceUnavailable(
+            "This protocol is not available for hosted mocks yet".into(),
+        ));
+    }
+    if deployment.enabled_protocols().iter().any(|protocol| {
+        matches!(
+            protocol,
+            crate::models::Protocol::Grpc
+                | crate::models::Protocol::Smtp
+                | crate::models::Protocol::Mqtt
+                | crate::models::Protocol::Kafka
+                | crate::models::Protocol::Amqp
+                | crate::models::Protocol::Tcp
+        )
+    }) && !crate::deployment::orchestrator::fly_usable()
+    {
+        return Err(ApiError::ServiceUnavailable(
+            "This protocol is not available for hosted mocks yet".into(),
+        ));
+    }
+    if crate::models::HostedMockPlugin::count_active_by_deployment(
+        state.db.runtime_pool(),
+        deployment.id,
+    )
+    .await
+    .unwrap_or(0)
+        > 0
+        && !capabilities.plugins
+    {
+        return Err(ApiError::ServiceUnavailable(
+            "Plugin-enabled hosted mocks are not available yet".into(),
+        ));
+    }
+
     let mut lifecycle = super::hosted_capacity::LifecycleGuard::acquire(
         state.db.runtime_pool(),
         org_ctx.org_id,
@@ -564,9 +649,9 @@ pub async fn redeploy_deployment(
         .await?
         .ok_or_else(|| ApiError::InvalidRequest("Deployment not found".to_string()))?;
 
-    // Verify ownership
-    if deployment.org_id != org_ctx.org_id {
-        return Err(ApiError::InvalidRequest("Deployment not found".to_string()));
+    let locked_plan = crate::handlers::entitlements::effective_plan(&state, &org_ctx.org).await?;
+    if locked_plan != crate::models::Plan::Free && !capabilities.paid {
+        return Err(ApiError::ServiceUnavailable("Paid hosted mocks are not available yet".into()));
     }
 
     if !crate::deployment::local_runtime::is_local(&deployment) {
@@ -584,7 +669,6 @@ pub async fn redeploy_deployment(
     }
 
     // Update spec if provided
-    let request = body.map(|b| b.0).unwrap_or_default();
     if request.config_json.is_some() || request.openapi_spec_url.is_some() {
         let mut query = String::from("UPDATE hosted_mocks SET updated_at = NOW()");
         let mut param_count = 0;
@@ -734,6 +818,22 @@ pub async fn redeploy_deployment(
         "status": "deploying",
         "message": "Redeployment initiated"
     })))
+}
+
+#[derive(Serialize)]
+pub struct HostedMockCapabilitiesResponse {
+    paid: bool,
+    plugins: bool,
+    protocols_beyond_http: bool,
+}
+
+pub async fn get_capabilities() -> Json<HostedMockCapabilitiesResponse> {
+    let capabilities = crate::deployment::orchestrator::HostedMockCapabilities::from_env();
+    Json(HostedMockCapabilitiesResponse {
+        paid: capabilities.paid,
+        plugins: capabilities.plugins,
+        protocols_beyond_http: capabilities.protocols_beyond_http,
+    })
 }
 
 /// Append a `deployment_logs` row bound to `org_id`.

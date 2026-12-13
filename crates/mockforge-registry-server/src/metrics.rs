@@ -83,6 +83,7 @@ pub fn error_code_from_api_error(error: &crate::error::ApiError) -> &'static str
         ApiError::UsageLimitExceeded { .. } => "usage_limit_exceeded",
         ApiError::ResourceLimitExceeded(_) => "resource_limit_exceeded",
         ApiError::PaymentRequired(_) => "payment_required",
+        ApiError::ServiceUnavailable(_) => "service_unavailable",
         ApiError::Database(_) => "database_error",
         ApiError::Storage(_) => "storage_error",
         ApiError::Internal(_) => "internal_error",

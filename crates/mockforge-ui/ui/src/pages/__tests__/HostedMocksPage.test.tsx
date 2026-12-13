@@ -15,7 +15,18 @@ async function openDeployDialog() {
 describe('Hosted mock deployment form', () => {
   beforeEach(() => {
     vi.stubGlobal('fetch', vi.fn());
-    vi.mocked(fetch).mockResolvedValue(new Response(JSON.stringify([]), { status: 200 }));
+    vi.mocked(fetch).mockImplementation(async (url) => new Response(JSON.stringify(
+      url === '/api/v1/hosted-mocks/capabilities'
+        ? { paid: false, plugins: false, protocols_beyond_http: false }
+        : []
+    ), { status: 200 }));
+  });
+
+  it('shows unavailable hosted mock capabilities and disables extra protocols', async () => {
+    const dialog = await openDeployDialog();
+    expect(await screen.findByText(/Paid hosted mocks are not available yet/)).toBeVisible();
+    expect(within(dialog).getByText('Plugin-enabled hosted mocks are not available yet.')).toBeVisible();
+    expect(within(dialog).getByRole('button', { name: /gRPC/ })).toBeDisabled();
   });
 
   it('exposes deployment column headers to assistive technology', async () => {

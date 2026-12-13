@@ -20,17 +20,120 @@ use crate::models::{DeploymentLog, DeploymentStatus, HostedMock, HostedMockPlugi
 /// existing main mockforge image — preserves prior behavior.
 const DEFAULT_BASE_IMAGE: &str = "ghcr.io/saasy-solutions/mockforge:latest";
 
-/// Default OCI image for plugin-enabled hosted-mocks. Bundles
-/// main mockforge + mockforge-plugin-host + mockforge-plugin-egress
-/// per `Dockerfile.cloud-plugins`. Operators can override via
-/// `MOCKFORGE_CLOUD_PLUGINS_IMAGE` env var.
-const DEFAULT_CLOUD_PLUGINS_IMAGE: &str = "ghcr.io/saasy-solutions/mockforge-cloud-plugins:latest";
+/// Runtime capabilities exposed by the registry deployment configuration.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HostedMockCapabilities {
+    pub paid: bool,
+    pub plugins: bool,
+    pub protocols_beyond_http: bool,
+}
+
+impl HostedMockCapabilities {
+    pub fn from_env() -> Self {
+        let fly_usable = fly_usable();
+        let cloudflare_usable = CloudflareMocks::from_env().is_some();
+        let plugins = env_nonempty("MOCKFORGE_CLOUD_PLUGINS_IMAGE");
+        Self {
+            paid: fly_usable || cloudflare_usable,
+            plugins,
+            protocols_beyond_http: fly_usable,
+        }
+    }
+}
+
+#[cfg(test)]
+mod hosted_mock_capability_tests {
+    use super::*;
+    use std::sync::{Mutex, OnceLock};
+
+    static ENV_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+
+    struct EnvGuard(Vec<(&'static str, Option<String>)>);
+    impl EnvGuard {
+        fn new(names: &[&'static str]) -> Self {
+            Self(names.iter().map(|name| (*name, std::env::var(name).ok())).collect())
+        }
+    }
+    impl Drop for EnvGuard {
+        fn drop(&mut self) {
+            for (name, value) in &self.0 {
+                if let Some(value) = value {
+                    std::env::set_var(name, value);
+                } else {
+                    std::env::remove_var(name);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn capabilities_require_complete_nonempty_backend_configuration() {
+        let _lock = ENV_LOCK.get_or_init(|| Mutex::new(())).lock().unwrap();
+        let _guard = EnvGuard::new(&[
+            "FLYIO_API_TOKEN",
+            "FLYIO_ORG_SLUG",
+            "MOCKFORGE_CF_MOCKS_URL",
+            "MOCKFORGE_CF_MOCKS_EDGE_TOKEN",
+            "MOCKFORGE_CLOUD_PLUGINS_IMAGE",
+        ]);
+        for name in [
+            "FLYIO_API_TOKEN",
+            "FLYIO_ORG_SLUG",
+            "MOCKFORGE_CF_MOCKS_URL",
+            "MOCKFORGE_CF_MOCKS_EDGE_TOKEN",
+            "MOCKFORGE_CLOUD_PLUGINS_IMAGE",
+        ] {
+            std::env::remove_var(name);
+        }
+        assert_eq!(
+            HostedMockCapabilities::from_env(),
+            HostedMockCapabilities {
+                paid: false,
+                plugins: false,
+                protocols_beyond_http: false
+            }
+        );
+        std::env::set_var("FLYIO_API_TOKEN", "token");
+        assert!(!HostedMockCapabilities::from_env().paid);
+        std::env::set_var("FLYIO_ORG_SLUG", "org");
+        let capabilities = HostedMockCapabilities::from_env();
+        assert!(capabilities.paid && capabilities.protocols_beyond_http);
+        std::env::set_var("MOCKFORGE_CLOUD_PLUGINS_IMAGE", "   ");
+        assert!(!HostedMockCapabilities::from_env().plugins);
+        std::env::set_var("MOCKFORGE_CLOUD_PLUGINS_IMAGE", "image@sha256:abc");
+        assert!(HostedMockCapabilities::from_env().plugins);
+    }
+
+    #[test]
+    fn multitenant_url_base_defaults_and_trims_override() {
+        let _lock = ENV_LOCK.get_or_init(|| Mutex::new(())).lock().unwrap();
+        let _guard = EnvGuard::new(&["MOCKFORGE_MULTITENANT_BASE_URL"]);
+        std::env::remove_var("MOCKFORGE_MULTITENANT_BASE_URL");
+        assert_eq!(multitenant_base_url(), "https://api.mockforge.dev");
+        std::env::set_var("MOCKFORGE_MULTITENANT_BASE_URL", "https://registry.example///");
+        assert_eq!(multitenant_base_url(), "https://registry.example");
+    }
+}
+
+fn env_nonempty(name: &str) -> bool {
+    std::env::var(name).is_ok_and(|value| !value.trim().is_empty())
+}
+
+pub(crate) fn fly_usable() -> bool {
+    env_nonempty("FLYIO_API_TOKEN") && env_nonempty("FLYIO_ORG_SLUG")
+}
+
+fn multitenant_base_url() -> String {
+    std::env::var("MOCKFORGE_MULTITENANT_BASE_URL")
+        .unwrap_or_else(|_| "https://api.mockforge.dev".to_string())
+        .trim_end_matches('/')
+        .to_string()
+}
 
 /// Pick the right OCI image for a deployment based on whether
 /// any plugins are attached. Reads:
 ///
-/// - `MOCKFORGE_CLOUD_PLUGINS_IMAGE` — overrides the default
-///   plugin-enabled image
+/// - `MOCKFORGE_CLOUD_PLUGINS_IMAGE` — required plugin-enabled image
 /// - `MOCKFORGE_DOCKER_IMAGE` — overrides the default base image
 ///
 /// Pairs with [`crate::deployment::flyio::FlyioGuest::for_hosted_mock`]
@@ -57,7 +160,9 @@ async fn resolve_image_for_deployment(pool: &PgPool, deployment_id: Uuid) -> Str
 
     if plugins_attached {
         std::env::var("MOCKFORGE_CLOUD_PLUGINS_IMAGE")
-            .unwrap_or_else(|_| DEFAULT_CLOUD_PLUGINS_IMAGE.to_string())
+            .ok()
+            .filter(|image| !image.trim().is_empty())
+            .unwrap_or_default()
     } else {
         std::env::var("MOCKFORGE_DOCKER_IMAGE").unwrap_or_else(|_| DEFAULT_BASE_IMAGE.to_string())
     }
@@ -107,6 +212,11 @@ impl DeploymentOrchestrator {
     /// `FLYIO_API_TOKEN`/`FLYIO_ORG_SLUG`, Cloudflare Containers from
     /// `MOCKFORGE_CF_MOCKS_URL`/`MOCKFORGE_CF_MOCKS_EDGE_TOKEN`.
     pub fn from_env(db: Arc<PgPool>) -> Self {
+        if let Ok(image) = std::env::var("MOCKFORGE_CLOUD_PLUGINS_IMAGE") {
+            if !image.trim().is_empty() && !image.contains("@sha256:") {
+                warn!("MOCKFORGE_CLOUD_PLUGINS_IMAGE is not pinned by digest; deployments may not be reproducible");
+            }
+        }
         Self::new(db, std::env::var("FLYIO_API_TOKEN").ok(), std::env::var("FLYIO_ORG_SLUG").ok())
     }
 
@@ -851,9 +961,7 @@ impl DeploymentOrchestrator {
 
         // For multitenant router, we just need to set the deployment URL
         // The router will handle routing based on org/project/env
-        let base_url = std::env::var("MOCKFORGE_BASE_URL")
-            .unwrap_or_else(|_| "https://registry.mockforge.dev".to_string());
-        let base_url = base_url.trim_end_matches('/');
+        let base_url = multitenant_base_url();
 
         let deployment_url =
             format!("{}/mocks/{}/{}", base_url, deployment.org_id, deployment.slug);

@@ -180,6 +180,11 @@ pub async fn attach_plugin(
     headers: HeaderMap,
     Json(request): Json<AttachRequest>,
 ) -> ApiResult<Json<AttachmentResponse>> {
+    if !crate::deployment::orchestrator::HostedMockCapabilities::from_env().plugins {
+        return Err(ApiError::ServiceUnavailable(
+            "Plugin-enabled hosted mocks are not available yet".into(),
+        ));
+    }
     let org_ctx = authorize_deployment(
         &state,
         user_id,

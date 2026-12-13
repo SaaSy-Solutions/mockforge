@@ -1,5 +1,12 @@
 # Hosted mocks on Cloudflare Containers
 
+Set `MOCKFORGE_MULTITENANT_BASE_URL` to the public registry API origin used by
+Free-plan deployments. The default is `https://api.mockforge.dev`; trailing
+slashes are trimmed. Deployment creation and redeployment return HTTP 503 with
+a clear message when the required paid backend, protocol provider, or plugin
+runtime image is unavailable. Configure `MOCKFORGE_CLOUD_PLUGINS_IMAGE` to
+enable plugin deployments; pin this image with an `@sha256:` digest.
+
 This Worker serves MockForge hosted mocks that use HTTP, WebSocket or GraphQL at
 `https://mocks.mockforge.dev/<org_id>/<slug>/<path>`. Each mock runs in its own
 container, which starts on the first request and sleeps after 10 minutes without
