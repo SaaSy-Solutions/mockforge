@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import os
 from pathlib import Path
 import re
@@ -36,6 +37,20 @@ def output(command: list[str], *, cwd: Path = REPO) -> str:
     ).stdout.strip()
 
 
+def required_pnpm_version(package_json: Path = UI / "package.json") -> str:
+    try:
+        package = json.loads(package_json.read_text())
+    except (OSError, json.JSONDecodeError) as error:
+        raise RuntimeError(f"could not read UI package.json: {error}") from error
+    package_manager = package.get("packageManager")
+    if not isinstance(package_manager, str) or not package_manager.startswith("pnpm@"):
+        raise RuntimeError("UI package.json packageManager must be pnpm@X.Y.Z")
+    version = package_manager.removeprefix("pnpm@").split("+", 1)[0]
+    if not re.fullmatch(r"\d+\.\d+\.\d+", version):
+        raise RuntimeError("UI package.json packageManager must be pnpm@X.Y.Z")
+    return version
+
+
 def require_protected_main() -> str:
     origin = output(["git", "remote", "get-url", "origin"])
     if origin not in (
@@ -65,9 +80,10 @@ def require_protected_main() -> str:
 
 
 def build_ui() -> Path:
+    expected_version = required_pnpm_version()
     version = output(["corepack", "pnpm", "--version"], cwd=UI)
-    if version != "10.15.0":
-        raise RuntimeError(f"expected pnpm 10.15.0, got {version}")
+    if version != expected_version:
+        raise RuntimeError(f"expected pnpm {expected_version}, got {version}")
     subprocess.run(
         ["corepack", "pnpm", "install", "--frozen-lockfile"], cwd=UI, check=True
     )

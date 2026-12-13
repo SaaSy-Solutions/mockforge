@@ -41,6 +41,28 @@ class AshburnUiReleaseTest(unittest.TestCase):
         self.base = self.root / "host/mockforge-ui"
         self.owner_uid = os.geteuid()
 
+    def test_required_pnpm_version_reads_package_manager_exactly(self) -> None:
+        package_json = self.root / "package.json"
+        package_json.write_text(json.dumps({"packageManager": "pnpm@9.15.9+sha512.abc"}))
+        self.assertEqual(deploy.required_pnpm_version(package_json), "9.15.9")
+
+        for package in ({}, {"packageManager": "npm@9.15.9"}, {"packageManager": "pnpm@9.15"}):
+            package_json.write_text(json.dumps(package))
+            with self.subTest(package=package), self.assertRaisesRegex(
+                RuntimeError, "packageManager must be pnpm@X.Y.Z"
+            ):
+                deploy.required_pnpm_version(package_json)
+
+    def test_build_ui_requires_exact_package_manager_version_before_install(self) -> None:
+        package_json = self.root / "package.json"
+        package_json.write_text(json.dumps({"packageManager": "pnpm@9.15.9"}))
+        with mock.patch.object(deploy, "UI", self.root), mock.patch.object(
+            deploy, "output", return_value="9.15.10"
+        ), mock.patch.object(deploy.subprocess, "run") as run:
+            with self.assertRaisesRegex(RuntimeError, "expected pnpm 9.15.9, got 9.15.10"):
+                deploy.build_ui()
+        run.assert_not_called()
+
     def install(self, sha: str, digest: str, artifact: Path) -> str:
         return release.install_release(
             self.base, sha, digest, artifact, owner_uid=self.owner_uid
