@@ -586,9 +586,19 @@ pub async fn redeploy_deployment(
                     })
                 })
         }) || deployment.enabled_protocols().iter().any(|protocol| protocol.is_fly_only());
-    let plugins_attached = crate::models::HostedMockPlugin::count_active_by_deployment(
+    let plugin_deployment_id = deployment.id;
+    let plugins_attached = crate::store::with_org_context(
         state.db.runtime_pool(),
-        deployment.id,
+        org_ctx.org_id,
+        move |tx| {
+            Box::pin(async move {
+                Ok(crate::models::HostedMockPlugin::count_active_by_deployment(
+                    &mut **tx,
+                    plugin_deployment_id,
+                )
+                .await?)
+            })
+        },
     )
     .await?
         > 0;
