@@ -243,13 +243,19 @@ export const HostedMocksPage: React.FC = () => {
   const [projectsLoadError, setProjectsLoadError] = useState<string | null>(null);
   const [capabilities, setCapabilities] = useState({ paid: false, plugins: false, protocols_beyond_http: false });
   const [capabilitiesLoaded, setCapabilitiesLoaded] = useState(false);
+  const [capabilitiesFetchSucceeded, setCapabilitiesFetchSucceeded] = useState(false);
+  const [isPaidPlan, setIsPaidPlan] = useState(false);
 
   useEffect(() => {
     const token = getAuthToken();
     if (!token) return;
+    fetch('/api/v1/billing/subscription', { credentials: 'include', headers: { Authorization: `Bearer ${token}` } })
+      .then((response) => response.ok ? response.json() : null)
+      .then((data) => { if (data?.plan) setIsPaidPlan(data.plan !== 'free'); })
+      .catch(() => {});
     fetch('/api/v1/hosted-mocks/capabilities', { credentials: 'include', headers: { Authorization: `Bearer ${token}` } })
       .then((response) => response.ok ? response.json() : null)
-      .then((data) => { if (data) setCapabilities(data); })
+      .then((data) => { if (data) { setCapabilities(data); setCapabilitiesFetchSucceeded(true); } })
       .finally(() => setCapabilitiesLoaded(true))
       .catch(() => {});
   }, []);
@@ -1371,9 +1377,9 @@ export const HostedMocksPage: React.FC = () => {
             />
 
             <Box sx={{ mb: 2 }}>
-              {capabilitiesLoaded && (!capabilities.paid || !capabilities.plugins || !capabilities.protocols_beyond_http) && (
+              {capabilitiesLoaded && capabilitiesFetchSucceeded && (!capabilities.paid && isPaidPlan || !capabilities.plugins || !capabilities.protocols_beyond_http) && (
                 <Alert severity="info" sx={{ mb: 1 }}>
-                  {!capabilities.paid ? t('hostedMocks.capabilities.paidUnavailable') + ' ' : ''}
+                  {!capabilities.paid && isPaidPlan ? t('hostedMocks.capabilities.paidUnavailable') + ' ' : ''}
                   {!capabilities.plugins ? t('hostedMocks.capabilities.pluginsUnavailable') + ' ' : ''}
                   {!capabilities.protocols_beyond_http ? t('hostedMocks.capabilities.protocolsUnavailable') : ''}
                 </Alert>

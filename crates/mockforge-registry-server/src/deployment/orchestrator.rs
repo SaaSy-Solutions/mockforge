@@ -197,12 +197,18 @@ impl DeploymentOrchestrator {
         flyio_token: Option<String>,
         flyio_org_slug: Option<String>,
     ) -> Self {
-        let flyio_client = flyio_token.map(FlyioClient::new);
+        let fly_usable = flyio_token.as_deref().is_some_and(|value| !value.trim().is_empty())
+            && flyio_org_slug.as_deref().is_some_and(|value| !value.trim().is_empty());
+        let (flyio_client, flyio_org_slug) = if fly_usable {
+            (flyio_token.map(FlyioClient::new), flyio_org_slug)
+        } else {
+            (None, None)
+        };
 
         Self {
             db,
             flyio_client,
-            flyio_org_slug: flyio_org_slug.or_else(|| std::env::var("FLYIO_ORG_SLUG").ok()),
+            flyio_org_slug,
             storage: None,
             cloudflare: CloudflareMocks::from_env(),
         }
