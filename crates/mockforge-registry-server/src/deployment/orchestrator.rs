@@ -31,10 +31,10 @@ pub struct HostedMockCapabilities {
 impl HostedMockCapabilities {
     pub fn from_env() -> Self {
         let fly_usable = fly_usable();
-        let cloudflare_usable = CloudflareMocks::from_env().is_some();
         let plugins = env_nonempty("MOCKFORGE_CLOUD_PLUGINS_IMAGE");
         Self {
-            paid: fly_usable || cloudflare_usable,
+            // Paid HTTP mocks always have the multitenant router as a backend.
+            paid: true,
             plugins,
             protocols_beyond_http: fly_usable,
         }
@@ -88,13 +88,13 @@ mod hosted_mock_capability_tests {
         assert_eq!(
             HostedMockCapabilities::from_env(),
             HostedMockCapabilities {
-                paid: false,
+                paid: true,
                 plugins: false,
                 protocols_beyond_http: false
             }
         );
         std::env::set_var("FLYIO_API_TOKEN", "token");
-        assert!(!HostedMockCapabilities::from_env().paid);
+        assert!(HostedMockCapabilities::from_env().paid);
         std::env::set_var("FLYIO_ORG_SLUG", "org");
         let capabilities = HostedMockCapabilities::from_env();
         assert!(capabilities.paid && capabilities.protocols_beyond_http);

@@ -786,15 +786,12 @@ pub struct HostedMockCapabilitiesResponse {
 }
 
 fn check_hosted_mock_capabilities(
-    plan: crate::models::Plan,
+    _plan: crate::models::Plan,
     capabilities: crate::deployment::orchestrator::HostedMockCapabilities,
     plugins_attached: bool,
-    multitenant_redeploy: bool,
+    _multitenant_redeploy: bool,
     fly_protocol_requested: bool,
 ) -> ApiResult<()> {
-    if plan != crate::models::Plan::Free && !capabilities.paid && !multitenant_redeploy {
-        return Err(ApiError::ServiceUnavailable("Paid hosted mocks are not available yet".into()));
-    }
     if plugins_attached && !capabilities.plugins {
         return Err(ApiError::ServiceUnavailable(
             "Plugin-enabled hosted mocks are not available yet".into(),
@@ -846,8 +843,8 @@ mod hosted_mock_capability_decision_tests {
     }
 
     #[test]
-    fn paid_without_backend_is_unavailable() {
-        assert!(check(crate::models::Plan::Pro, false, false, false, false, false, false).is_err());
+    fn paid_http_uses_multitenant_without_external_backend() {
+        assert!(check(crate::models::Plan::Pro, false, false, false, false, false, false).is_ok());
     }
 
     #[test]

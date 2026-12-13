@@ -31,7 +31,7 @@ describe('Hosted mock deployment form', () => {
     expect(within(dialog).getByRole('button', { name: /gRPC/ })).toHaveAttribute('disabled');
   });
 
-  it('shows the paid capability banner only for paid plans', async () => {
+  it('does not show a paid capability banner when only Fly protocols are unavailable', async () => {
     vi.mocked(fetch).mockImplementation(async (url) => new Response(JSON.stringify(
       url === '/api/v1/hosted-mocks/capabilities'
         ? { paid: false, plugins: true, protocols_beyond_http: true }
@@ -40,7 +40,7 @@ describe('Hosted mock deployment form', () => {
           : []
     ), { status: 200 }));
     await openDeployDialog();
-    expect(await screen.findByText(/Paid hosted mocks are not available yet/)).toBeVisible();
+    expect(screen.queryByText(/Paid hosted mocks are not available yet/)).not.toBeInTheDocument();
   });
 
   it('does not show the paid capability banner when capabilities fail to load', async () => {
