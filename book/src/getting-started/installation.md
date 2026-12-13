@@ -49,7 +49,7 @@ No authentication is needed to pull:
 docker pull ghcr.io/saasy-solutions/mockforge:latest
 
 # A specific release
-docker pull ghcr.io/saasy-solutions/mockforge:0.3.254
+docker pull ghcr.io/saasy-solutions/mockforge:0.3.255
 ```
 
 ### Serve the demo specification
