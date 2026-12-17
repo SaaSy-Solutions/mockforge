@@ -180,10 +180,61 @@ class AuthApiService {
     return this.authedFetch<UserProfile>('/api/v1/users/me');
   }
 
+  /**
+   * Update the signed-in user's username. The email address is deliberately
+   * not part of this payload: the registry refuses to change it here, because
+   * a session alone must not be able to move the address that receives
+   * password resets. It changes through `requestEmailChange` instead.
+   */
   async updateProfile(patch: UpdateProfilePayload): Promise<UserProfile> {
     return this.authedFetch<UserProfile>('/api/v1/users/me', {
       method: 'PATCH',
       body: JSON.stringify(patch),
+    });
+  }
+
+  /**
+   * Ask to change the signed-in user's email address. Nothing on the account
+   * changes yet: a confirmation link is mailed to `newEmail`, and the address
+   * only moves when that link is opened. `success` is false when the mail
+   * could not be sent; the change is still pending, so `resendEmailChange`
+   * is the way forward.
+   */
+  async requestEmailChange(newEmail: string, currentPassword: string): Promise<EmailChangeResponse> {
+    return this.authedFetch<EmailChangeResponse>('/api/v1/auth/email/change', {
+      method: 'POST',
+      body: JSON.stringify({ new_email: newEmail, current_password: currentPassword }),
+    });
+  }
+
+  /** The signed-in user's pending email change, or null when there is none. */
+  async getEmailChange(): Promise<EmailChangeStatus> {
+    return this.authedFetch<EmailChangeStatus>('/api/v1/auth/email/change');
+  }
+
+  /** Mail a fresh confirmation link for the pending change. */
+  async resendEmailChange(): Promise<EmailChangeResponse> {
+    return this.authedFetch<EmailChangeResponse>('/api/v1/auth/email/change/resend', {
+      method: 'POST',
+    });
+  }
+
+  /** Withdraw the pending change. The link that was mailed stops working. */
+  async cancelEmailChange(): Promise<CancelEmailChangeResponse> {
+    return this.authedFetch<CancelEmailChangeResponse>('/api/v1/auth/email/change', {
+      method: 'DELETE',
+    });
+  }
+
+  /**
+   * Complete a change with the token from the confirmation link. Public: the
+   * link is the credential, and it is opened from the new inbox where there
+   * is no session.
+   */
+  async confirmEmailChange(token: string): Promise<ConfirmEmailChangeResponse> {
+    return this.authedFetch<ConfirmEmailChangeResponse>('/api/v1/auth/email/change/confirm', {
+      method: 'POST',
+      body: JSON.stringify({ token }),
     });
   }
 
@@ -317,9 +368,42 @@ export interface UserProfile {
   updated_at: string;
 }
 
+/** Only the username can be saved through the profile. See `updateProfile`. */
 export interface UpdateProfilePayload {
   username?: string;
-  email?: string;
+}
+
+/** A change that was asked for and not yet confirmed or withdrawn. */
+export interface PendingEmailChange {
+  new_email: string;
+  /** ISO timestamp. The link mailed for the change stops working after it. */
+  expires_at: string;
+}
+
+export interface EmailChangeResponse {
+  /** Whether the confirmation mail went out. */
+  success: boolean;
+  message: string;
+  pending: PendingEmailChange;
+}
+
+export interface EmailChangeStatus {
+  /** Null when nothing is pending, including when a change expired. */
+  pending: PendingEmailChange | null;
+}
+
+export interface ConfirmEmailChangeResponse {
+  success: boolean;
+  message: string;
+  /** The account's address now. */
+  email: string;
+}
+
+export interface CancelEmailChangeResponse {
+  success: boolean;
+  /** Whether there was a pending change to withdraw. */
+  cancelled: boolean;
+  message: string;
 }
 
 export interface UpdateNotificationsPayload {

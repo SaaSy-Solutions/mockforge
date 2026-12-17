@@ -819,6 +819,9 @@ const AUDIT_EVENT_TYPE_OPTIONS: Array<{ value: string; label: string }> = [
   { value: 'deployment_created', label: 'Deployment Created' },
   { value: 'deployment_deleted', label: 'Deployment Deleted' },
   { value: 'password_changed', label: 'Password Changed' },
+  { value: 'email_change_requested', label: 'Email Change Requested' },
+  { value: 'email_changed', label: 'Email Changed' },
+  { value: 'email_change_cancelled', label: 'Email Change Cancelled' },
   { value: 'two_factor_enabled', label: 'Two-Factor Enabled' },
   { value: 'two_factor_disabled', label: 'Two-Factor Disabled' },
 ];
