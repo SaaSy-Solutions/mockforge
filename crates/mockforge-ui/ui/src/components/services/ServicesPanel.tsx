@@ -4,6 +4,7 @@ import { Plus } from 'lucide-react';
 import { ServiceToggleCard } from './ServiceToggleCard';
 import { NewServiceDialog } from './NewServiceDialog';
 import { EditServiceDialog } from './EditServiceDialog';
+import { AddRouteDialog } from './AddRouteDialog';
 import { Button } from '../ui/button';
 import type { ServiceInfo } from '../../types';
 import { useServiceStore } from '../../stores/useServiceStore';
@@ -25,6 +26,7 @@ export function ServicesPanel({ services, onUpdateService, onToggleRoute }: Serv
   const pageSize = 20;
   const [createOpen, setCreateOpen] = useState(false);
   const [editTarget, setEditTarget] = useState<ServiceInfo | null>(null);
+  const [addRouteTarget, setAddRouteTarget] = useState<ServiceInfo | null>(null);
 
   // Get all unique tags from services
   const allTags = Array.from(
@@ -201,6 +203,7 @@ export function ServicesPanel({ services, onUpdateService, onToggleRoute }: Serv
               showManagementActions={isCloud}
               onEditService={() => setEditTarget(service)}
               onDeleteService={() => handleDeleteService(service)}
+              onAddRoute={isCloud ? () => setAddRouteTarget(service) : undefined}
             />
           ))
         )}
@@ -249,6 +252,13 @@ export function ServicesPanel({ services, onUpdateService, onToggleRoute }: Serv
               if (!next) setEditTarget(null);
             }}
             service={editTarget}
+          />
+          <AddRouteDialog
+            open={addRouteTarget !== null}
+            onOpenChange={(next) => {
+              if (!next) setAddRouteTarget(null);
+            }}
+            service={addRouteTarget}
           />
         </>
       )}

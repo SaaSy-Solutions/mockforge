@@ -3,7 +3,8 @@
  */
 
 import { describe, it, expect, beforeEach, vi } from 'vitest';
-import { render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { ServicesPage } from '../ServicesPage';
 import * as serviceStore from '../../stores/useServiceStore';
 
@@ -337,5 +338,60 @@ describe('ServicesPage deploy verification warning', () => {
 
     expect(gate.reads).toBe(0);
     expect(screen.queryByText('Verify your email before deploying')).not.toBeInTheDocument();
+  });
+});
+
+// Services > Routes: Add Route is reachable from a service card and saves
+// through the service store (#1901).
+describe('ServicesPage add route', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    gate.answer = { status: 'undetermined' };
+    useServiceStoreMock();
+  });
+
+  it('opens the Add Route form from the Routes section of a service', async () => {
+    render(<ServicesPage />);
+
+    // Routes, and so their Add Route control, are inside the expanded card.
+    expect(screen.queryByRole('button', { name: 'Add Route' })).not.toBeInTheDocument();
+    const card = screen.getByText('User API').closest('.rounded-lg') as HTMLElement;
+    await userEvent.click(within(card).getByRole('button', { name: '↓' }));
+
+    await userEvent.click(within(card).getByRole('button', { name: 'Add Route' }));
+
+    expect(await screen.findByText('Add Route to User API')).toBeVisible();
+  });
+
+  it('saves the route to the service whose card it was opened from', async () => {
+    const serviceStoreMock = useServiceStoreMock();
+    render(<ServicesPage />);
+    const card = screen.getByText('Post API').closest('.rounded-lg') as HTMLElement;
+    await userEvent.click(within(card).getByRole('button', { name: '↓' }));
+    await userEvent.click(within(card).getByRole('button', { name: 'Add Route' }));
+
+    const dialog = (await screen.findByText('Add Route to Post API')).closest('[role="dialog"]') as HTMLElement;
+    await userEvent.selectOptions(within(dialog).getByRole('combobox', { name: 'Method' }), 'DELETE');
+    // `{id}` reads as a key to userEvent.type, so the path is set directly.
+    fireEvent.change(within(dialog).getByLabelText(/^Path/), { target: { value: '/api/posts/{id}' } });
+    const status = within(dialog).getByLabelText('Status');
+    await userEvent.clear(status);
+    await userEvent.type(status, '204');
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Add Route' }));
+
+    await waitFor(() => expect(serviceStoreMock.addRoute).toHaveBeenCalledTimes(1));
+    expect(serviceStoreMock.addRoute).toHaveBeenCalledWith('service-2', {
+      method: 'DELETE', path: '/api/posts/{id}', statusCode: 204, responseBody: undefined,
+    });
+  });
+
+  it('offers no Add Route control in self-hosted mode, where routes come from the spec', async () => {
+    useServiceStoreMock({ isCloud: false });
+    render(<ServicesPage />);
+    const card = screen.getByText('User API').closest('.rounded-lg') as HTMLElement;
+    await userEvent.click(within(card).getByRole('button', { name: '↓' }));
+
+    expect(within(card).getByRole('heading', { name: 'Routes' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Add Route' })).not.toBeInTheDocument();
   });
 });
