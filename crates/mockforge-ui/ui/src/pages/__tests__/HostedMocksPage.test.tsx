@@ -619,3 +619,82 @@ describe('Hosted mock address in the deployments list', () => {
     expect(row.queryByRole('button', { name: /^Copy mock URL/ })).not.toBeInTheDocument();
   });
 });
+
+// #1907 reported a pop-up blocker on the deploy click. The Deploy control
+// opens no window: no window.open, no link, no form. So there is nothing a
+// blocker can stop and nothing the deploy depends on. What a deploy produces
+// is shown on the page instead: the mock's row, with its address once it is
+// running. These pin that with the blocker off and with it on.
+describe('Hosted mock deploy and pop-up blockers', () => {
+  const ADDRESS = 'https://mockforge-1a2b3c4d-petstore.mocks.example.test';
+  const CREATED = {
+    id: 'dep-1',
+    org_id: 'org-1',
+    name: 'Petstore',
+    slug: 'petstore',
+    status: 'active',
+    health_status: 'healthy',
+    deployment_url: ADDRESS,
+    region: 'iad',
+    instance_type: 'shared-cpu-1x',
+    enabled_protocols: ['http'],
+    created_at: '2026-12-17T12:00:00Z',
+    updated_at: '2026-12-17T12:00:00Z',
+  };
+
+  /**
+   * Deploy with the browser's `window.open` watched. `allowed` is whether it
+   * would hand back a window; a blocker makes it answer `null`.
+   */
+  async function deployWithPopups(allowed: boolean) {
+    const open = vi.spyOn(window, 'open').mockImplementation(() =>
+      allowed ? ({ closed: false, close: () => undefined } as unknown as WindowProxy) : null,
+    );
+    const anchorClick = vi.spyOn(HTMLAnchorElement.prototype, 'click');
+    const formSubmit = vi.spyOn(HTMLFormElement.prototype, 'submit');
+    respondWith((url, init) => ({ body: init?.method === 'POST' ? CREATED : url === '/api/v1/hosted-mocks' ? [CREATED] : [] }));
+
+    const dialog = await openDeployDialog();
+    await userEvent.type(within(dialog).getByLabelText(/^Name/), 'Petstore');
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Deploy' }));
+
+    return { open, anchorClick, formSubmit };
+  }
+
+  function deployRequests() {
+    return vi.mocked(fetch).mock.calls.filter(([url, init]) => url === '/api/v1/hosted-mocks' && init?.method === 'POST');
+  }
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  beforeEach(() => {
+    vi.stubGlobal('fetch', vi.fn());
+  });
+
+  it.each([
+    [true, 'allowed'],
+    [false, 'blocked'],
+  ])('deploys with pop-ups %s without opening one', async (allowed) => {
+    const { open, anchorClick, formSubmit } = await deployWithPopups(allowed);
+
+    // The deploy itself went through: one request, and the list was read again.
+    await waitFor(() => expect(screen.getByText(ADDRESS)).toBeVisible());
+    expect(deployRequests()).toHaveLength(1);
+    expect(JSON.parse(String(deployRequests()[0][1]!.body)).name).toBe('Petstore');
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+
+    expect(open).not.toHaveBeenCalled();
+    expect(anchorClick).not.toHaveBeenCalled();
+    expect(formSubmit).not.toHaveBeenCalled();
+  });
+
+  it('shows the new mock\'s address on its row, so there is nothing that needs a new window', async () => {
+    await deployWithPopups(false);
+
+    const row = screen.getByText('Petstore').closest('tr')!;
+    expect(within(row).getByText(ADDRESS)).toBeVisible();
+    expect(within(row).getByRole('button', { name: 'Copy mock URL for Petstore' })).toBeEnabled();
+  });
+});
