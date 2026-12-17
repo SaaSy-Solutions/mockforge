@@ -6,6 +6,7 @@ import {
   type DeployVerificationGateController,
   type ResendVerificationState,
 } from '@/hooks/useDeployVerificationGate';
+import { verifiedOwnerGateCopy } from '@/services/verifiedOwnerGate';
 
 interface DeployVerificationNoticeProps {
   /** Read the gate on mount. Off for surfaces that cannot deploy. */
@@ -18,9 +19,14 @@ interface DeployVerificationNoticeProps {
 }
 
 /**
- * Warning shown before a Free-plan user tries to deploy with an unverified
- * owner email (#1900), with the resend action the registry already offers.
- * Reads the gate itself on mount.
+ * Warning shown before the owner of a Free organization tries to deploy with
+ * an unverified email (#1900), with the resend action the registry already
+ * offers. Reads the gate itself on mount.
+ *
+ * It is shown only when the gate is known to block, which is only when the
+ * reader is that owner (see `fetchDeployVerificationGate`), so it may speak to
+ * them as the owner. The words come from `verifiedOwnerGate`, the one account
+ * of the rule that every screen shares.
  *
  * Renders nothing unless the gate is known to block. An unreadable state must
  * never turn into either a false warning or a blocked button: the server stays
@@ -93,11 +99,10 @@ function Notice({
     >
       <div className="flex items-start gap-2 text-sm font-semibold">
         <MailWarning className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
-        <span>Verify your email before deploying</span>
+        <span>{verifiedOwnerGateCopy.ownerTitle}</span>
       </div>
       <p className="mt-1 text-sm text-amber-800 dark:text-amber-300">
-        Hosted deploys on the Free plan are blocked until the organization owner's email is
-        verified.
+        {verifiedOwnerGateCopy.ownerNotice}
         {gate.email ? (
           <>
             {' '}

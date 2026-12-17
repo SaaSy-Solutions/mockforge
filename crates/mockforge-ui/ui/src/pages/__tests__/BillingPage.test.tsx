@@ -1,7 +1,9 @@
 import { render, screen, within } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi, beforeEach } from 'vitest';
 import { normalizeSubscription, type RawSubscription } from '@/utils/billingSubscription';
+import { verifiedOwnerGateCopy } from '@/services/verifiedOwnerGate';
 
 const responses = new Map<string, unknown>();
 
@@ -106,6 +108,29 @@ describe('BillingPage overview', () => {
     expect(screen.queryByText(/Renews on/)).not.toBeInTheDocument();
     expect(screen.queryByText(/Billed monthly/)).not.toBeInTheDocument();
     expect(screen.getByText('Not billed through a subscription')).toBeInTheDocument();
+  });
+
+  // Before #1900 this read "Verify your email to deploy a mock or use platform
+  // AI", which is wrong for a member: the gate is the owner's email, and an
+  // upgrade lifts it too. The words now come from the one account of the rule.
+  it('says whose email the Free plan gate is about, from the one account of the rule', async () => {
+    responses.set('/api/v1/billing/subscription', {
+      ...legacyProWithoutSubscription,
+      plan: 'free',
+      status: 'none',
+    });
+    renderBilling();
+    // The plan cards are on the Plans tab.
+    await userEvent.click(await screen.findByRole('button', { name: 'Plans' }));
+
+    const note = await screen.findByText(/Hosted capacity and monthly allowances/);
+
+    expect(note).toHaveTextContent(verifiedOwnerGateCopy.planNote);
+    expect(note).toHaveTextContent("until its owner's email is verified");
+    expect(note).toHaveTextContent('deploy a hosted mock');
+    expect(note).toHaveTextContent('platform AI');
+    // A member reading the plan card is not told to verify an email that is not theirs.
+    expect(note).toHaveTextContent('If you own the organization, verify your email. Otherwise its owner has to, or the organization can upgrade');
   });
 
   it('shows Stripe status and renewal for a real subscription', async () => {

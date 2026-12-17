@@ -4,6 +4,7 @@ import userEvent from '@testing-library/user-event';
 import { DeployVerificationNotice } from '../DeployVerificationNotice';
 import { fetchDeployVerificationGate } from '@/services/deployVerificationGate';
 import { authApi } from '@/services/authApi';
+import { verifiedOwnerGateCopy } from '@/services/verifiedOwnerGate';
 
 vi.mock('@/services/deployVerificationGate', () => ({ fetchDeployVerificationGate: vi.fn() }));
 vi.mock('@/services/authApi', () => ({ authApi: { resendVerificationEmail: vi.fn() } }));
@@ -37,16 +38,33 @@ describe('Deploy verification notice', () => {
     resend.mockResolvedValue({ success: true, message: 'Verification email sent. Please check your inbox.' });
   });
 
+  // The registry's rule is `require_verified_free_owner`; the words come from
+  // `verifiedOwnerGate`, the one account of it that every screen shares.
   it('warns before deploying when the owner email is unverified on the Free plan', async () => {
     check.mockResolvedValue(BLOCKED);
 
     await shown();
 
-    expect(screen.getByText(/Free plan/)).toHaveTextContent("until the organization owner's email is verified");
+    expect(title()).toHaveTextContent(verifiedOwnerGateCopy.ownerTitle);
+    const explanation = screen.getByText(/This organization is on the Free plan/);
+    expect(explanation).toHaveTextContent(verifiedOwnerGateCopy.ownerNotice);
     expect(screen.getByText('dana@example.com')).toBeVisible();
     expect(resendButton()).toBeEnabled();
     expect(recheckButton()).toBeEnabled();
     expect(check).toHaveBeenCalledTimes(1);
+  });
+
+  it('tells the owner both ways to lift the gate, verifying and upgrading', async () => {
+    check.mockResolvedValue(BLOCKED);
+
+    await shown();
+
+    const explanation = screen.getByText(/This organization is on the Free plan/);
+    expect(explanation).toHaveTextContent('deploy a hosted mock');
+    expect(explanation).toHaveTextContent('platform AI');
+    expect(explanation).toHaveTextContent('AI with your own provider keys is not affected');
+    expect(explanation).toHaveTextContent('Verifying your email lifts this');
+    expect(explanation).toHaveTextContent('upgrading the organization');
   });
 
   it('does not promise a link to an address it does not know', async () => {

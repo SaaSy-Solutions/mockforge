@@ -4,6 +4,7 @@ import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
 import { HostedMocksPage } from '../HostedMocksPage';
 import { I18nProvider } from '../../i18n/I18nProvider';
+import { verifiedOwnerGateCopy } from '@/services/verifiedOwnerGate';
 
 vi.mock('../../services/tokenStorage', () => ({ getAuthToken: () => 'synthetic-test-token' }));
 
@@ -116,9 +117,12 @@ const gate = vi.hoisted(() => ({ read: vi.fn() }));
 vi.mock('@/services/deployVerificationGate', () => ({ fetchDeployVerificationGate: gate.read }));
 
 /** What the registry answers when its verified-owner gate refuses a deploy. */
-const REFUSAL =
+const GATE_REFUSAL =
   "Validation failed: Verify the organization owner's email before using Free platform-funded resources";
-const REFUSED = { body: { error: REFUSAL, error_code: 'VALIDATION_FAILED', status: 400 }, status: 400 };
+const GATE_REFUSED = { body: { error: GATE_REFUSAL, error_code: 'VALIDATION_FAILED', status: 400 }, status: 400 };
+/** Any other refusal, which is shown as the registry worded it. */
+const SLUG_REFUSAL = "Invalid request: A deployment with slug 'petstore' already exists";
+const SLUG_REFUSED = { body: { error: SLUG_REFUSAL, error_code: 'INVALID_REQUEST', status: 400 }, status: 400 };
 const BLOCKED = { status: 'blocked', email: 'dana@example.com' };
 
 beforeEach(() => {
@@ -157,19 +161,43 @@ describe('Hosted mock deploy gate', () => {
   });
 
   it('shows a rejected deploy at the Deploy control and nowhere else', async () => {
-    respondWith((url, init) => (url === '/api/v1/hosted-mocks' && init?.method === 'POST' ? REFUSED : { body: [] }));
+    respondWith((url, init) => (url === '/api/v1/hosted-mocks' && init?.method === 'POST' ? SLUG_REFUSED : { body: [] }));
     const dialog = await openDeployDialog();
     await userEvent.type(within(dialog).getByLabelText(/^Name/), 'Petstore');
 
     await userEvent.click(within(dialog).getByRole('button', { name: 'Deploy' }));
 
     const controls = within(dialog).getByRole('group', { name: 'Deploy actions' });
-    expect(await within(controls).findByRole('alert')).toHaveTextContent(REFUSAL);
+    expect(await within(controls).findByRole('alert')).toHaveTextContent(SLUG_REFUSAL);
     // The explanation sits with the control that was pressed.
     expect(within(controls).getByRole('button', { name: 'Deploy' })).toBeEnabled();
     // It is not repeated above the form, and not put on the page behind the dialog.
-    expect(screen.getAllByRole('alert').filter((alert) => alert.textContent?.includes(REFUSAL))).toHaveLength(1);
+    expect(screen.getAllByRole('alert').filter((alert) => alert.textContent?.includes(SLUG_REFUSAL))).toHaveLength(1);
     // The dialog stays open with everything that was typed.
+    expect(within(dialog).getByLabelText(/^Name/)).toHaveValue('Petstore');
+  });
+
+  // A member of a Free organization gets no warning ahead of time (only the
+  // owner's own verification flag is exposed), so this refusal is the first
+  // they hear of the gate. The registry states it in one line for whoever is
+  // signed in; the page says it in full, from the one account of the rule.
+  it('explains the gate refusal in full without telling a member to verify an email that is not theirs', async () => {
+    respondWith((url, init) => (url === '/api/v1/hosted-mocks' && init?.method === 'POST' ? GATE_REFUSED : { body: [] }));
+    const dialog = await openDeployDialog();
+    await userEvent.type(within(dialog).getByLabelText(/^Name/), 'Petstore');
+
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Deploy' }));
+
+    const controls = within(dialog).getByRole('group', { name: 'Deploy actions' });
+    const alert = await within(controls).findByRole('alert');
+    expect(alert).toHaveTextContent(verifiedOwnerGateCopy.refusal);
+    expect(alert).not.toHaveTextContent(/\byour email\b/);
+    expect(alert).toHaveTextContent('deploy a hosted mock');
+    expect(alert).toHaveTextContent('platform AI');
+    expect(alert).toHaveTextContent(/upgrade/);
+    // The registry's line alone is not repeated next to the full account.
+    expect(alert).not.toHaveTextContent(GATE_REFUSAL);
+    expect(within(controls).getByRole('button', { name: 'Deploy' })).toBeEnabled();
     expect(within(dialog).getByLabelText(/^Name/)).toHaveValue('Petstore');
   });
 
@@ -204,7 +232,7 @@ describe('Hosted mock deploy gate', () => {
       },
     });
     try {
-      respondWith((url, init) => (url === '/api/v1/hosted-mocks' && init?.method === 'POST' ? REFUSED : { body: [] }));
+      respondWith((url, init) => (url === '/api/v1/hosted-mocks' && init?.method === 'POST' ? SLUG_REFUSED : { body: [] }));
       const dialog = await openDeployDialog();
       await userEvent.type(within(dialog).getByLabelText(/^Name/), 'Petstore');
       expect(scrolled).toHaveLength(0);
@@ -212,7 +240,7 @@ describe('Hosted mock deploy gate', () => {
       await userEvent.click(within(dialog).getByRole('button', { name: 'Deploy' }));
 
       const controls = within(dialog).getByRole('group', { name: 'Deploy actions' });
-      expect(await within(controls).findByRole('alert')).toHaveTextContent(REFUSAL);
+      expect(await within(controls).findByRole('alert')).toHaveTextContent(SLUG_REFUSAL);
       expect(scrolled).toHaveLength(1);
       // The element brought into view holds the explanation and both buttons.
       expect(scrolled[0]).toContainElement(within(controls).getByRole('alert'));
@@ -225,16 +253,16 @@ describe('Hosted mock deploy gate', () => {
   });
 
   it('does not carry a refused deploy into the next visit of the dialog', async () => {
-    respondWith((url, init) => (url === '/api/v1/hosted-mocks' && init?.method === 'POST' ? REFUSED : { body: [] }));
+    respondWith((url, init) => (url === '/api/v1/hosted-mocks' && init?.method === 'POST' ? SLUG_REFUSED : { body: [] }));
     const dialog = await openDeployDialog();
     await userEvent.type(within(dialog).getByLabelText(/^Name/), 'Petstore');
     await userEvent.click(within(dialog).getByRole('button', { name: 'Deploy' }));
-    expect(await within(dialog).findByText(REFUSAL)).toBeVisible();
+    expect(await within(dialog).findByText(SLUG_REFUSAL)).toBeVisible();
 
     await userEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
     await userEvent.click(await screen.findByRole('button', { name: 'Deploy Mock' }));
 
-    expect(screen.queryByText(REFUSAL)).not.toBeInTheDocument();
+    expect(screen.queryByText(SLUG_REFUSAL)).not.toBeInTheDocument();
   });
 
   it('warns on the page, before the deploy dialog is opened, that the owner email is unverified', async () => {

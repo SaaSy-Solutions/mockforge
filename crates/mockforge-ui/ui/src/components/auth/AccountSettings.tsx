@@ -13,6 +13,7 @@ import {
 import { useAuthStore } from '../../stores/useAuthStore';
 import { authApi, type TwoFactorSetup } from '../../services/authApi';
 import { getAuthToken } from '@/services/tokenStorage';
+import { verifiedOwnerGateCopy } from '@/services/verifiedOwnerGate';
 import { apiErrorMessage } from '@/utils/errorHandling';
 import { Shield, Bell, Lock, Mail, Copy, CheckCircle2, Download, Trash2, AlertCircle } from 'lucide-react';
 
@@ -399,10 +400,12 @@ export function AccountSettings({ open, onOpenChange }: AccountSettingsProps) {
                                 <AlertCircle className="h-4 w-4 mt-0.5" />
                                 <span>Confirm your email address</span>
                             </div>
+                            {/* What verification gates is the registry's rule, said
+                                from the one source every screen shares (#1900). */}
                             <p className="text-xs text-amber-800 dark:text-amber-300">
-                                Every feature works without it. We recommend confirming anyway so you
-                                know security alerts, billing notices, and password-reset links reach the
-                                right inbox.
+                                {verifiedOwnerGateCopy.accountNotice} Confirming also means security
+                                alerts, billing notices, and password-reset links reach the right
+                                inbox.
                                 {user.email ? ` We'll send the link to ${user.email}.` : ''}
                             </p>
                             {verifyBanner && <Banner banner={verifyBanner} />}

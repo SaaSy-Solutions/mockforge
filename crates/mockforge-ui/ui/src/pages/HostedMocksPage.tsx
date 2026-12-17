@@ -30,6 +30,7 @@ import { DeploymentWorkspaceEditor, DeploymentWorkspaceSelect } from '@/componen
 import { DeployVerificationNoticeView } from '@/components/hosted/DeployVerificationNotice';
 import { useDeployVerificationGate } from '@/hooks/useDeployVerificationGate';
 import { getAuthToken } from '@/services/tokenStorage';
+import { isVerifiedOwnerRefusal, verifiedOwnerGateCopy } from '@/services/verifiedOwnerGate';
 import { isCloudMode } from '@/utils/cloudMode';
 import { useI18n } from '@/i18n/I18nProvider';
 import {
@@ -723,7 +724,11 @@ export const HostedMocksPage: React.FC = () => {
       setEnabledOptionalProtocols([]);
       loadDeployments();
     } catch (err) {
-      setDeployError(err instanceof Error ? err.message : 'Failed to create deployment');
+      // The registry names its verified-owner gate in one line. Say it in
+      // full, from the source the notice above the form uses, for whoever
+      // pressed Deploy: a member cannot verify the owner's email (#1900).
+      const reason = err instanceof Error ? err.message : 'Failed to create deployment';
+      setDeployError(isVerifiedOwnerRefusal(reason) ? verifiedOwnerGateCopy.refusal : reason);
     } finally {
       setCreating(false);
     }
