@@ -24,6 +24,7 @@ import {
   type RawSubscription,
   type Subscription,
 } from '@/utils/billingSubscription';
+import { verifiedOwnerGateCopy } from '@/services/verifiedOwnerGate';
 
 // Types
 type BillingInterval = 'month' | 'year';
@@ -797,7 +798,7 @@ export function BillingPage() {
                 </ul>
                 <p className="text-xs text-muted-foreground">
                   Hosted capacity and monthly allowances are shared across your Free
-                  organizations. Verify your email to deploy a mock or use platform AI.
+                  organizations. {verifiedOwnerGateCopy.planNote}
                 </p>
                 {subscription.plan === 'free' ? (
                   <Button disabled className="w-full">Current Plan</Button>

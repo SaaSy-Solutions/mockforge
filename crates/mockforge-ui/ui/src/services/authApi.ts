@@ -269,6 +269,18 @@ class AuthApiService {
     );
   }
 
+  /**
+   * Send a fresh verification email to the signed-in user's address.
+   * Cloud-mode only. The registry replies 200 with `success: false` when the
+   * mail could not be sent, so read `success`, not just the HTTP status.
+   */
+  async resendVerificationEmail(): Promise<{ success: boolean; message: string }> {
+    return this.authedFetch<{ success: boolean; message: string }>(
+      '/api/v1/auth/verify-email/resend',
+      { method: 'POST', body: JSON.stringify({}) },
+    );
+  }
+
   async requestPasswordReset(email: string): Promise<{ success: boolean; message: string }> {
     return this.fetchJson('/api/v1/auth/password/reset-request', {
       method: 'POST', body: JSON.stringify({ email }),

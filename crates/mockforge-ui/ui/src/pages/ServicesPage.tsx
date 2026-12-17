@@ -1,6 +1,7 @@
 import { useEffect } from 'react';
 import { Search, AlertCircle, RefreshCw } from 'lucide-react';
 import { ServicesPanel } from '../components/services/ServicesPanel';
+import { DeployVerificationNotice } from '../components/hosted/DeployVerificationNotice';
 import { useServiceStore } from '../stores/useServiceStore';
 import { useWorkspaceStore } from '../stores/useWorkspaceStore';
 import { Card } from '../components/ui/Card';
@@ -90,13 +91,19 @@ export function ServicesPage() {
   const hasServices = services.length > 0;
 
   const header = (subtitle: string) => (
-    <ServicesHeader
-      subtitle={subtitle}
-      isCloud={isCloud}
-      workspaces={workspaces}
-      workspaceFilter={workspaceFilter}
-      onWorkspaceChange={handleWorkspaceChange}
-    />
+    <>
+      <ServicesHeader
+        subtitle={subtitle}
+        isCloud={isCloud}
+        workspaces={workspaces}
+        workspaceFilter={workspaceFilter}
+        onWorkspaceChange={handleWorkspaceChange}
+      />
+      {/* Services is where a new user starts. Say here, before they move on to
+          deploy, that the registry's verified-owner gate will refuse it
+          (#1900). Renders nothing unless the gate is known to block. */}
+      <DeployVerificationNotice enabled={isCloud} />
+    </>
   );
 
   if (isLoading) {

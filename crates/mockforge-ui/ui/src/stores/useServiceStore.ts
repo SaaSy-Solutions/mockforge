@@ -12,6 +12,15 @@ import type {
 
 const isCloud = !!import.meta.env.VITE_API_BASE_URL;
 
+/** A route as the Add Route form collects it (#1901). */
+export interface NewRoute {
+  method: string;
+  path: string;
+  statusCode: number;
+  /** Sent back verbatim as the response body. Empty means no body. */
+  responseBody?: string;
+}
+
 interface ServiceStore {
   services: ServiceInfo[];
   filteredRoutes: RouteInfo[];
@@ -27,6 +36,8 @@ interface ServiceStore {
     details: { name?: string; description?: string; base_url?: string; tags?: string[]; workspace_id?: string | null }
   ) => Promise<void>;
   toggleRoute: (serviceId: string, routeId: string, enabled: boolean) => Promise<void>;
+  /** Append a route to a service and save it. Resolves with the route as stored. */
+  addRoute: (serviceId: string, route: NewRoute) => Promise<RouteInfo>;
   addService: (service: ServiceInfo) => void;
   createService: (payload: CloudServiceCreatePayload) => Promise<ServiceInfo>;
   removeService: (serviceId: string) => Promise<void>;
@@ -211,6 +222,12 @@ const SHOULD_USE_MOCK_FALLBACK =
 const routeKey = (route: Pick<RouteInfo, 'method' | 'path'>): string =>
   route.method ? `${route.method}-${route.path}` : route.path;
 
+/** `response_body` is absent, not null, for a route that has none. */
+const withResponseBody = (
+  route: RouteInfo,
+  responseBody: unknown,
+): RouteInfo => (responseBody === undefined ? route : { ...route, responseBody });
+
 const coerceRoutes = (value: unknown): RouteInfo[] => {
   if (!Array.isArray(value)) return [];
   return value
@@ -220,7 +237,7 @@ const coerceRoutes = (value: unknown): RouteInfo[] => {
       const path = typeof r.path === 'string' ? r.path : '';
       if (!path) return null;
       const method = typeof r.method === 'string' ? r.method : 'ANY';
-      return {
+      return withResponseBody({
         id: typeof r.id === 'string' ? r.id : `${method}-${path}`,
         method,
         path,
@@ -232,10 +249,30 @@ const coerceRoutes = (value: unknown): RouteInfo[] => {
         latency_ms: typeof r.latency_ms === 'number' ? r.latency_ms : 0,
         enabled: r.enabled !== false,
         tags: Array.isArray(r.tags) ? (r.tags.filter((t) => typeof t === 'string') as string[]) : [],
-      } as RouteInfo;
+      } as RouteInfo, r.response_body);
     })
     .filter((r): r is RouteInfo => r !== null);
 };
+
+/**
+ * A route in the shape `CloudService.routes` is stored in. Routes are saved
+ * by sending the whole array back through the service update, so every field
+ * that is left out here would be deleted on the next save.
+ */
+const toStoredRoute = (route: RouteInfo) => ({
+  id: route.id,
+  method: route.method,
+  path: route.path,
+  enabled: route.enabled !== false,
+  status_code: route.statusCode,
+  priority: route.priority,
+  has_fixtures: route.has_fixtures,
+  tags: route.tags ?? [],
+  ...(route.responseBody === undefined ? {} : { response_body: route.responseBody }),
+});
+
+const newRouteId = (route: Pick<RouteInfo, 'method' | 'path'>): string =>
+  globalThis.crypto?.randomUUID?.() ?? routeKey(route);
 
 const coerceTags = (value: unknown): string[] => {
   if (!Array.isArray(value)) return [];
@@ -458,17 +495,9 @@ export const useServiceStore = create<ServiceStore>((set, get) => ({
 
     try {
       // Persist the full routes array — CloudService.routes is stored as JSON.
-      const routesPayload = target.routes.map((r) => ({
-        id: r.id,
-        method: r.method,
-        path: r.path,
-        enabled: r.enabled !== false,
-        status_code: r.statusCode,
-        priority: r.priority,
-        has_fixtures: r.has_fixtures,
-        tags: r.tags ?? [],
-      }));
-      const updated = await cloudServicesApi.update(serviceId, { routes: routesPayload });
+      const updated = await cloudServicesApi.update(serviceId, {
+        routes: target.routes.map(toStoredRoute),
+      });
       const mapped = mapCloudService(updated);
       set((state) => {
         const services = state.services.map((service) =>
@@ -480,6 +509,50 @@ export const useServiceStore = create<ServiceStore>((set, get) => ({
       const msg = error instanceof Error ? error.message : 'Failed to update route';
       logger.error('Failed to persist route toggle', error);
       set({ mutationError: msg, services: previous, filteredRoutes: filterRoutes(previous) });
+    }
+  },
+
+  addRoute: async (serviceId, route) => {
+    if (!isCloud) {
+      throw new Error('Adding routes requires cloud mode.');
+    }
+    const service = get().services.find((s) => s.id === serviceId);
+    if (!service) throw new Error('Service not found');
+
+    const key = { method: route.method, path: route.path };
+    const newRoute: RouteInfo = withResponseBody({
+      id: newRouteId(key),
+      method: route.method,
+      path: route.path,
+      statusCode: route.statusCode,
+      priority: 1,
+      has_fixtures: false,
+      request_count: 0,
+      error_count: 0,
+      latency_ms: 0,
+      enabled: true,
+      tags: [],
+      service_id: serviceId,
+    }, route.responseBody);
+
+    try {
+      // Routes live in one JSON column on the service, so the new one is
+      // saved by sending the whole array back with it on the end. Nothing is
+      // added on screen until the server has stored it.
+      const updated = await cloudServicesApi.update(serviceId, {
+        routes: [...service.routes.map(toStoredRoute), toStoredRoute(newRoute)],
+      });
+      const mapped = mapCloudService(updated);
+      set((state) => {
+        const services = state.services.map((s) => (s.id === serviceId ? mapped : s));
+        return { services, filteredRoutes: filterRoutes(services) };
+      });
+      return mapped.routes.find((r) => routeKey(r) === routeKey(key)) ?? newRoute;
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : 'Failed to add route';
+      logger.error('Failed to add route', error);
+      set({ mutationError: msg });
+      throw error;
     }
   },
 

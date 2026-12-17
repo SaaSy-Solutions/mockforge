@@ -3,6 +3,7 @@ import { useQuery } from '@tanstack/react-query';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/Card';
 import { Button } from '@/components/ui/button';
 import { CheckCircle2, XCircle, ArrowRight } from 'lucide-react';
+import { verifiedOwnerGateCopy } from '@/services/verifiedOwnerGate';
 
 // Public billing-config endpoint. Returns trial length so the pricing
 // CTA copy can stay in sync with the operator-set STRIPE_TRIAL_PERIOD_DAYS
@@ -157,9 +158,11 @@ export function PricingPage() {
                 <span className="text-muted-foreground">Community support</span>
               </li>
             </ul>
+            {/* The gate is the registry's rule, said from the one source every
+                screen shares (#1900). */}
             <p className="text-sm text-muted-foreground">
               Free hosted capacity and monthly allowances are shared across your
-              organizations. Email verification is required for hosting and platform AI.
+              organizations. {verifiedOwnerGateCopy.planNote}
             </p>
             <Button className="w-full" onClick={handleGetStarted}>
               Get Started Free

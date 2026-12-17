@@ -26,8 +26,14 @@ import {
 } from '@/hooks/useDeploymentTraces';
 import { useDeploymentStateMachines } from '@/hooks/useDeploymentStateMachines';
 import { ManagementTokenField } from '@/components/hosted/ManagementTokenField';
+import { CopyButton } from '@/components/ui/CopyButton';
 import { DeploymentWorkspaceEditor, DeploymentWorkspaceSelect } from '@/components/hosted/DeploymentWorkspaceField';
+import { DeployVerificationNoticeView } from '@/components/hosted/DeployVerificationNotice';
+import { useDeployVerificationGate } from '@/hooks/useDeployVerificationGate';
 import { getAuthToken } from '@/services/tokenStorage';
+import { isVerifiedOwnerRefusal, verifiedOwnerGateCopy } from '@/services/verifiedOwnerGate';
+import { useWorkspaceStore } from '@/stores/useWorkspaceStore';
+import { isCloudMode } from '@/utils/cloudMode';
 import { useI18n } from '@/i18n/I18nProvider';
 import {
   Box,
@@ -189,6 +195,9 @@ export const HostedMocksPage: React.FC = () => {
   const [deployments, setDeployments] = useState<Deployment[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // Why the Deploy control's last request was refused. Kept apart from `error`
+  // so it is shown at that control, and not in the page-wide alert (#1900).
+  const [deployError, setDeployError] = useState<string | null>(null);
   const [slugEdited, setSlugEdited] = useState(false);
   const [createModalOpen, setCreateModalOpen] = useState(false);
   const [selectedDeployment, setSelectedDeployment] = useState<Deployment | null>(null);
@@ -209,8 +218,26 @@ export const HostedMocksPage: React.FC = () => {
     upstream_url: '',
     region: 'iad',
     project_id: '',
-    workspace_id: '',
   });
+
+  // The workspace a new hosted mock is deployed into (#1905). The dialog used
+  // to open on "No workspace" whatever workspace was current in the app, so a
+  // first mock landed outside the workspace its owner had just made. It now
+  // starts in the current workspace: the one active across the app. Only a
+  // workspace the registry lists counts, because the active one is remembered
+  // by the browser and is not trusted until the server lists it.
+  const workspaces = useWorkspaceStore((s) => s.workspaces);
+  const activeWorkspaceId = useWorkspaceStore((s) => s.activeWorkspace?.id ?? '');
+  const loadWorkspaces = useWorkspaceStore((s) => s.loadWorkspaces);
+  const currentWorkspaceId = workspaces.some((w) => w.id === activeWorkspaceId) ? activeWorkspaceId : '';
+  // What the user chose in the picker. `null` until they choose, so that a
+  // current workspace which arrives late still applies. A choice is kept from
+  // then on, "No workspace" (the empty string) included.
+  const [pickedWorkspaceId, setPickedWorkspaceId] = useState<string | null>(null);
+  const deployWorkspaceId = pickedWorkspaceId ?? currentWorkspaceId;
+  useEffect(() => {
+    if (createModalOpen && isCloudMode() && workspaces.length === 0) void loadWorkspaces();
+  }, [createModalOpen, workspaces.length, loadWorkspaces]);
 
   // Optional protocols beyond HTTP. HTTP is implicit (always present);
   // WebSocket and GraphQL ride on the HTTP listener so toggling them is a
@@ -244,6 +271,19 @@ export const HostedMocksPage: React.FC = () => {
   const [capabilities, setCapabilities] = useState({ paid: true, plugins: false, protocols_beyond_http: false });
   const [capabilitiesLoaded, setCapabilitiesLoaded] = useState(false);
   const [capabilitiesFetchSucceeded, setCapabilitiesFetchSucceeded] = useState(false);
+
+  // One read of the registry's verified-owner gate (#1900) feeds both the
+  // notice on this page and the one in the deploy dialog, so the two cannot
+  // disagree once the email is verified.
+  const deployVerification = useDeployVerificationGate(isCloudMode());
+  const { refresh: refreshDeployVerification } = deployVerification;
+  useEffect(() => {
+    // The user may have verified their email in another tab since this page
+    // was loaded, so the gate is read again each time the dialog opens. A
+    // refresh, not a re-check: only "I've verified my email" is allowed to
+    // answer "still not verified".
+    if (createModalOpen) void refreshDeployVerification();
+  }, [createModalOpen, refreshDeployVerification]);
 
   useEffect(() => {
     const token = getAuthToken();
@@ -612,9 +652,22 @@ export const HostedMocksPage: React.FC = () => {
     }
   };
 
+  const closeCreateDialog = () => {
+    setCreateModalOpen(false);
+    setDeployError(null);
+  };
+
+  // A refusal makes the Deploy control's area taller. The user pressed Deploy
+  // at the bottom of a scrolling form, so that growth would push the buttons
+  // out of view: bring the whole area, explanation and buttons, back in reach.
+  const deployActionsRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (deployError) deployActionsRef.current?.scrollIntoView?.({ block: 'nearest' });
+  }, [deployError]);
+
   const handleCreateDeployment = async () => {
     setCreating(true);
-    setError(null);
+    setDeployError(null);
 
     try {
       // Validate form
@@ -649,7 +702,7 @@ export const HostedMocksPage: React.FC = () => {
         upstream_url: formData.upstream_url.trim() || undefined,
         region: formData.region || undefined,
         project_id: formData.project_id || undefined,
-        workspace_id: formData.workspace_id || undefined,
+        workspace_id: deployWorkspaceId || undefined,
         enabled_protocols: enabledProtocols,
       };
 
@@ -676,7 +729,7 @@ export const HostedMocksPage: React.FC = () => {
       }
 
       // Success
-      setCreateModalOpen(false);
+      closeCreateDialog();
       setFormData({
         name: '',
         slug: '',
@@ -686,12 +739,17 @@ export const HostedMocksPage: React.FC = () => {
         upstream_url: '',
         region: 'iad',
         project_id: '',
-        workspace_id: '',
       });
+      // The next deploy starts in the current workspace again.
+      setPickedWorkspaceId(null);
       setEnabledOptionalProtocols([]);
       loadDeployments();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to create deployment');
+      // The registry names its verified-owner gate in one line. Say it in
+      // full, from the source the notice above the form uses, for whoever
+      // pressed Deploy: a member cannot verify the owner's email (#1900).
+      const reason = err instanceof Error ? err.message : 'Failed to create deployment';
+      setDeployError(isVerifiedOwnerRefusal(reason) ? verifiedOwnerGateCopy.refusal : reason);
     } finally {
       setCreating(false);
     }
@@ -1061,6 +1119,10 @@ export const HostedMocksPage: React.FC = () => {
         </Alert>
       )}
 
+      {/* Said here, before the deploy form is filled in, when the registry's
+          verified-owner gate is going to refuse the deploy (#1900). */}
+      <DeployVerificationNoticeView verification={deployVerification} className="mb-3" />
+
       {loading && <LinearProgress sx={{ mb: 3 }} />}
 
       {/* Deployments Table */}
@@ -1126,7 +1188,30 @@ export const HostedMocksPage: React.FC = () => {
                       />
                     </TableCell>
                     <TableCell>
-                      {deployment.deployment_url ? (
+                      {deployment.status === 'active' && deployment.deployment_url ? (
+                        // The mock's address, to copy into a client (#1906). It is
+                        // shown for a running mock: until then the address can
+                        // still change.
+                        <div className="flex min-w-0 flex-col items-start gap-0.5">
+                          {/* The address wraps rather than being cut: its end is
+                              the part that tells one mock from another. It wraps
+                              at a slash or hyphen first, so the table stays as
+                              wide as it was. */}
+                          <div className="flex min-w-0 max-w-[32rem] items-start gap-1">
+                            <code className="min-w-0 break-words py-2 font-mono text-xs" title={deployment.deployment_url}>
+                              {deployment.deployment_url}
+                            </code>
+                            <CopyButton value={deployment.deployment_url} label={`Copy mock URL for ${deployment.name}`} />
+                          </div>
+                          <Button
+                            size="small"
+                            startIcon={<CodeIcon />}
+                            onClick={() => navigateToExplorer(deployment)}
+                          >
+                            Explore
+                          </Button>
+                        </div>
+                      ) : deployment.deployment_url ? (
                         <Button
                           size="small"
                           startIcon={<CodeIcon />}
@@ -1230,9 +1315,12 @@ export const HostedMocksPage: React.FC = () => {
       </Card>
 
       {/* Create Deployment Modal */}
-      <Dialog open={createModalOpen} onClose={() => setCreateModalOpen(false)} maxWidth="md" fullWidth>
+      <Dialog open={createModalOpen} onClose={closeCreateDialog} maxWidth="md" fullWidth>
         <DialogTitle>Deploy New Mock Service</DialogTitle>
         <DialogContent>
+          {/* The form is long, so the warning is repeated where the user starts
+              filling it in. Same state as the one on the page behind. */}
+          <DeployVerificationNoticeView verification={deployVerification} className="mb-2" />
           {error && (
             <Alert severity="error" sx={{ mb: 2 }}>
               {error}
@@ -1307,8 +1395,8 @@ export const HostedMocksPage: React.FC = () => {
               )}
             </FormControl>
 
-            <DeploymentWorkspaceSelect value={formData.workspace_id} disabled={creating}
-              onChange={workspace_id => setFormData(previous => ({ ...previous, workspace_id }))} />
+            <DeploymentWorkspaceSelect value={deployWorkspaceId} disabled={creating}
+              onChange={setPickedWorkspaceId} />
 
             <FormControl fullWidth>
               <InputLabel id="hosted-mock-region-label">Region</InputLabel>
@@ -1435,18 +1523,30 @@ export const HostedMocksPage: React.FC = () => {
             />
           </Box>
         </DialogContent>
-        <DialogActions>
-          <Button onClick={() => setCreateModalOpen(false)} disabled={creating}>
-            Cancel
-          </Button>
-          <Button
-            variant="contained"
-            onClick={handleCreateDeployment}
-            disabled={creating || !formData.name || !formData.config_json}
-            startIcon={<CloudUploadIcon />}
-          >
-            {creating ? 'Deploying...' : 'Deploy'}
-          </Button>
+        {/* A refused deploy is explained here, next to the button that was
+            pressed. The form above scrolls, so an alert at its top could be
+            out of view when the answer arrives (#1900). */}
+        <DialogActions role="group" aria-label="Deploy actions" sx={{ flexDirection: 'column', alignItems: 'stretch' }}>
+          <div ref={deployActionsRef} className="flex flex-col">
+            {deployError && (
+              <Alert severity="error" sx={{ mb: 1 }}>
+                {deployError}
+              </Alert>
+            )}
+            <Box sx={{ display: 'flex', gap: 1, justifyContent: 'flex-end' }}>
+              <Button onClick={closeCreateDialog} disabled={creating}>
+                Cancel
+              </Button>
+              <Button
+                variant="contained"
+                onClick={handleCreateDeployment}
+                disabled={creating || !formData.name || !formData.config_json}
+                startIcon={<CloudUploadIcon />}
+              >
+                {creating ? 'Deploying...' : 'Deploy'}
+              </Button>
+            </Box>
+          </div>
         </DialogActions>
       </Dialog>
 

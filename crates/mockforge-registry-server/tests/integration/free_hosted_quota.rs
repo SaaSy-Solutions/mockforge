@@ -143,3 +143,6 @@ mod slot_lifecycle;
 
 #[path = "free_hosted_quota/tenant_boundaries.rs"]
 mod tenant_boundaries;
+
+#[path = "free_hosted_quota/deployment_workspace.rs"]
+mod deployment_workspace;

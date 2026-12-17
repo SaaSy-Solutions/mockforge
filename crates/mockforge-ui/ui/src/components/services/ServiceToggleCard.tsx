@@ -1,6 +1,6 @@
 import { logger } from '@/utils/logger';
 import React, { useState } from 'react';
-import { Pencil, Trash2 } from 'lucide-react';
+import { Pencil, Plus, Trash2 } from 'lucide-react';
 import { Switch } from '../ui/switch';
 import { Button } from '../ui/button';
 import { ContextMenuWithItems, type ContextMenuItem } from '../ui/ContextMenu';
@@ -17,6 +17,8 @@ interface ServiceToggleCardProps {
   showManagementActions?: boolean;
   onEditService?: () => void;
   onDeleteService?: () => void;
+  /** Opens the Add Route form for this service. Only where routes can be saved. */
+  onAddRoute?: () => void;
 }
 
 export function ServiceToggleCard({
@@ -28,6 +30,7 @@ export function ServiceToggleCard({
   showManagementActions = false,
   onEditService,
   onDeleteService,
+  onAddRoute,
 }: ServiceToggleCardProps) {
   const enabledRoutes = service.routes.filter(route => route.enabled !== false).length;
   const totalRoutes = service.routes.length;
@@ -143,11 +146,22 @@ export function ServiceToggleCard({
 
       {expanded && (
         <div className="border-t p-4 space-y-2">
-          <h4 className="font-medium text-sm mb-3">Routes</h4>
+          <div className="flex items-center justify-between mb-3">
+            <h4 className="font-medium text-sm">Routes</h4>
+            {showManagementActions && onAddRoute && (
+              <Button variant="outline" size="sm" onClick={onAddRoute} className="gap-1">
+                <Plus className="h-4 w-4" />
+                Add Route
+              </Button>
+            )}
+          </div>
+          {service.routes.length === 0 && (
+            <p className="text-sm text-muted-foreground">No routes yet.</p>
+          )}
           {service.routes.map((route) => (
             <div
               key={`${route.method}-${route.path}`}
-              className="flex items-center justify-between py-2 px-3 rounded border bg-background cursor-context-menu"
+              className="flex flex-wrap items-center justify-between gap-y-1 py-2 px-3 rounded border bg-background cursor-context-menu"
               onContextMenu={(event) => handleRouteRightClick(event, route)}
             >
               <div className="flex items-center space-x-3">
@@ -173,18 +187,34 @@ export function ServiceToggleCard({
                     {route.method || 'gRPC'}
                   </span>
                   <span className="font-mono text-sm">{route.path}</span>
+                  {/* 0 is a route without an HTTP status, such as gRPC. */}
+                  {route.statusCode > 0 && (
+                    <span className="font-mono text-xs text-muted-foreground" title={`Status ${route.statusCode}`}>
+                      {route.statusCode}
+                    </span>
+                  )}
                 </div>
               </div>
 
               <div className="flex items-center space-x-4 text-xs text-muted-foreground">
                 <span>{route.request_count} requests</span>
-                {route.latency_ms && (
+                {/* A ternary, not `&&`: a latency of 0 would render as a bare "0". */}
+                {route.latency_ms ? (
                   <span>{route.latency_ms}ms avg</span>
-                )}
+                ) : null}
                 {(route.error_count || 0) > 0 && (
                   <span className="text-destructive">{route.error_count || 0} errors</span>
                 )}
               </div>
+              {/* Wraps onto its own line under the method and path. */}
+              {typeof route.responseBody === 'string' && route.responseBody.trim() !== '' && (
+                <code
+                  className="basis-full font-mono text-xs text-muted-foreground truncate"
+                  title={route.responseBody}
+                >
+                  {route.responseBody}
+                </code>
+              )}
             </div>
           ))}
         </div>

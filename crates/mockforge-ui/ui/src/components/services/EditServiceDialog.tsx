@@ -6,6 +6,7 @@ import { Label } from '../ui/label';
 import { Textarea } from '../ui/textarea';
 import { useServiceStore } from '../../stores/useServiceStore';
 import { useWorkspaceStore } from '../../stores/useWorkspaceStore';
+import { useDiscardConfirmation } from '@/hooks/useDiscardConfirmation';
 import type { ServiceInfo } from '../../types';
 
 interface EditServiceDialogProps {
@@ -50,7 +51,30 @@ export function EditServiceDialog({ open, onOpenChange, service }: EditServiceDi
     }
   }, [open, service]);
 
+  // Any difference from the service as it was loaded is an edit the user
+  // would lose by leaving (#1903). `service` is null only while closed.
+  const isDirty =
+    service !== null &&
+    (name !== service.name ||
+      description !== (service.description ?? '') ||
+      baseUrl !== (service.baseUrl ?? '') ||
+      tagsInput !== (service.tags ?? []).join(', ') ||
+      workspaceId !== (service.workspace_id ?? ''));
+
+  // Escape, the backdrop and Cancel all come through here.
+  const requestClose = useDiscardConfirmation({
+    isDirty,
+    message: `Discard your changes to "${service?.name}"?`,
+    discard: () => onOpenChange(false),
+    disabled: submitting,
+  });
+
   if (!service) return null;
+
+  const handleClose = (next: boolean) => {
+    if (next) onOpenChange(true);
+    else void requestClose();
+  };
 
   const canSubmit = name.trim().length > 0 && !submitting;
 
@@ -81,7 +105,7 @@ export function EditServiceDialog({ open, onOpenChange, service }: EditServiceDi
   };
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog open={open} onOpenChange={handleClose}>
       <DialogContent className="max-w-lg">
         <DialogHeader>
           <DialogTitle>Edit Service</DialogTitle>
@@ -150,7 +174,7 @@ export function EditServiceDialog({ open, onOpenChange, service }: EditServiceDi
             </p>
           )}
           <DialogFooter>
-            <Button type="button" variant="ghost" onClick={() => onOpenChange(false)} disabled={submitting}>
+            <Button type="button" variant="ghost" onClick={() => handleClose(false)} disabled={submitting}>
               Cancel
             </Button>
             <Button type="submit" disabled={!canSubmit}>

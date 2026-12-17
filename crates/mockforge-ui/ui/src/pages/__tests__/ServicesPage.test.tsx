@@ -3,9 +3,21 @@
  */
 
 import { describe, it, expect, beforeEach, vi } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { ServicesPage } from '../ServicesPage';
 import * as serviceStore from '../../stores/useServiceStore';
+
+// How the verified-owner verdict is read from the API is covered in
+// services/__tests__/deployVerificationGate.test.ts. Here it is an answer the
+// test sets, so these tests are about where the page shows the warning.
+const gate = vi.hoisted(() => ({ answer: { status: 'undetermined' } as unknown, reads: 0 }));
+vi.mock('@/services/deployVerificationGate', () => ({
+  fetchDeployVerificationGate: () => {
+    gate.reads += 1;
+    return Promise.resolve(gate.answer);
+  },
+}));
 
 const mockServices = [
   {
@@ -244,5 +256,142 @@ describe('ServicesPage', () => {
 
     // Total routes should be 3
     expect(screen.getByText(/No search active/)).toBeInTheDocument();
+  });
+});
+
+/**
+ * A cloud-mode service store for the page. The service dialogs read single
+ * fields through a selector, so the mock answers selectors too.
+ */
+function useServiceStoreMock(overrides: Record<string, unknown> = {}) {
+  const state = {
+    services: mockServices,
+    updateService: vi.fn(),
+    toggleRoute: vi.fn(),
+    addRoute: vi.fn(),
+    filteredRoutes: mockServices.flatMap((s) => s.routes),
+    isLoading: false,
+    error: null,
+    fetchServices: vi.fn(),
+    clearError: vi.fn(),
+    isCloud: true,
+    workspaceFilter: null,
+    setWorkspaceFilter: vi.fn(),
+    mutationError: null,
+    clearMutationError: vi.fn(),
+    ...overrides,
+  };
+  vi.mocked(serviceStore.useServiceStore).mockImplementation(
+    ((selector?: (s: typeof state) => unknown) => (selector ? selector(state) : state)) as never,
+  );
+  return state;
+}
+
+// The registry's verified-owner gate (handlers/entitlements.rs) refuses a
+// Free-plan hosted deploy until the organization owner's email is verified
+// (#1900). Services is where a new user starts, so the warning is shown there
+// before they move on to deploy.
+describe('ServicesPage deploy verification warning', () => {
+  beforeEach(() => {
+    gate.answer = { status: 'undetermined' };
+    gate.reads = 0;
+    useServiceStoreMock();
+  });
+
+  it('warns that the owner email is unverified before the user moves on to deploy', async () => {
+    gate.answer = { status: 'blocked', email: 'dana@example.com' };
+
+    render(<ServicesPage />);
+
+    expect(await screen.findByText('Verify your email before deploying')).toBeVisible();
+    expect(screen.getByRole('button', { name: 'Resend verification email' })).toBeEnabled();
+    expect(screen.getByText('dana@example.com')).toBeVisible();
+    // The page itself still works.
+    expect(screen.getByRole('heading', { name: 'All services', level: 2 })).toBeInTheDocument();
+  });
+
+  it('stays hidden when the gate is passing', async () => {
+    gate.answer = { status: 'passing' };
+
+    render(<ServicesPage />);
+
+    await waitFor(() =>
+      expect(screen.getByRole('status', { name: 'Deploy verification' })).not.toHaveAttribute('aria-busy'),
+    );
+    expect(screen.queryByText('Verify your email before deploying')).not.toBeInTheDocument();
+  });
+
+  it('stays hidden while the gate cannot be read', async () => {
+    render(<ServicesPage />);
+
+    await waitFor(() =>
+      expect(screen.getByRole('status', { name: 'Deploy verification' })).not.toHaveAttribute('aria-busy'),
+    );
+    expect(screen.queryByText('Verify your email before deploying')).not.toBeInTheDocument();
+  });
+
+  it('is not shown, and nothing is read, in self-hosted mode', () => {
+    gate.answer = { status: 'blocked', email: 'dana@example.com' };
+    useServiceStoreMock({ isCloud: false });
+
+    render(<ServicesPage />);
+
+    expect(gate.reads).toBe(0);
+    expect(screen.queryByText('Verify your email before deploying')).not.toBeInTheDocument();
+  });
+});
+
+// Services > Routes: Add Route is reachable from a service card and saves
+// through the service store (#1901).
+describe('ServicesPage add route', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    gate.answer = { status: 'undetermined' };
+    useServiceStoreMock();
+  });
+
+  it('opens the Add Route form from the Routes section of a service', async () => {
+    render(<ServicesPage />);
+
+    // Routes, and so their Add Route control, are inside the expanded card.
+    expect(screen.queryByRole('button', { name: 'Add Route' })).not.toBeInTheDocument();
+    const card = screen.getByText('User API').closest('.rounded-lg') as HTMLElement;
+    await userEvent.click(within(card).getByRole('button', { name: '↓' }));
+
+    await userEvent.click(within(card).getByRole('button', { name: 'Add Route' }));
+
+    expect(await screen.findByText('Add Route to User API')).toBeVisible();
+  });
+
+  it('saves the route to the service whose card it was opened from', async () => {
+    const serviceStoreMock = useServiceStoreMock();
+    render(<ServicesPage />);
+    const card = screen.getByText('Post API').closest('.rounded-lg') as HTMLElement;
+    await userEvent.click(within(card).getByRole('button', { name: '↓' }));
+    await userEvent.click(within(card).getByRole('button', { name: 'Add Route' }));
+
+    const dialog = (await screen.findByText('Add Route to Post API')).closest('[role="dialog"]') as HTMLElement;
+    await userEvent.selectOptions(within(dialog).getByRole('combobox', { name: 'Method' }), 'DELETE');
+    // `{id}` reads as a key to userEvent.type, so the path is set directly.
+    fireEvent.change(within(dialog).getByLabelText(/^Path/), { target: { value: '/api/posts/{id}' } });
+    const status = within(dialog).getByLabelText('Status');
+    await userEvent.clear(status);
+    await userEvent.type(status, '204');
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Add Route' }));
+
+    await waitFor(() => expect(serviceStoreMock.addRoute).toHaveBeenCalledTimes(1));
+    expect(serviceStoreMock.addRoute).toHaveBeenCalledWith('service-2', {
+      method: 'DELETE', path: '/api/posts/{id}', statusCode: 204, responseBody: undefined,
+    });
+  });
+
+  it('offers no Add Route control in self-hosted mode, where routes come from the spec', async () => {
+    useServiceStoreMock({ isCloud: false });
+    render(<ServicesPage />);
+    const card = screen.getByText('User API').closest('.rounded-lg') as HTMLElement;
+    await userEvent.click(within(card).getByRole('button', { name: '↓' }));
+
+    expect(within(card).getByRole('heading', { name: 'Routes' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Add Route' })).not.toBeInTheDocument();
   });
 });

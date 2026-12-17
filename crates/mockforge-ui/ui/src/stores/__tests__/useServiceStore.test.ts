@@ -22,6 +22,7 @@ vi.mock('../../services/api/cloudServices', () => {
 
 import { useServiceStore } from '../useServiceStore';
 import { cloudServicesApi } from '../../services/api/cloudServices';
+import type { ServiceInfo } from '../../types';
 
 const listMock = vi.mocked(cloudServicesApi.list);
 const createMock = vi.mocked(cloudServicesApi.create);
@@ -212,6 +213,141 @@ describe('useServiceStore (cloud)', () => {
       expect(result.current.mutationError).toBe('network');
     });
     expect(result.current.services[0].routes[0].enabled).toBe(false);
+  });
+
+  it('toggleRoute saves back the response body of every route it sends', async () => {
+    // Regression: the payload used to be rebuilt from a fixed list of fields,
+    // so switching one route off stripped the body off all of them (#1901).
+    listMock.mockResolvedValue([
+      cloudService({
+        id: 'svc-a',
+        routes: [
+          { id: 'r1', method: 'GET', path: '/api/users', enabled: true, status_code: 200, response_body: '[]', tags: [] },
+          { id: 'r2', method: 'POST', path: '/api/users', enabled: true, status_code: 201, response_body: '{"created":true}', tags: [] },
+        ],
+      }),
+    ]);
+    const { result } = renderHook(() => useServiceStore());
+    await act(async () => {
+      await result.current.fetchServices();
+    });
+    expect(result.current.services[0].routes.map((r) => r.responseBody)).toEqual(['[]', '{"created":true}']);
+
+    updateMock.mockResolvedValueOnce(cloudService({ id: 'svc-a' }));
+    await act(async () => {
+      await result.current.toggleRoute('svc-a', 'GET-/api/users', false);
+    });
+
+    const [, patch] = updateMock.mock.calls[0];
+    expect(patch).toStrictEqual({
+      routes: [
+        { id: 'r1', method: 'GET', path: '/api/users', enabled: false, status_code: 200, priority: 1, has_fixtures: false, tags: [], response_body: '[]' },
+        { id: 'r2', method: 'POST', path: '/api/users', enabled: true, status_code: 201, priority: 1, has_fixtures: false, tags: [], response_body: '{"created":true}' },
+      ],
+    });
+  });
+
+  it('addRoute saves the new route next to the existing ones', async () => {
+    listMock.mockResolvedValue([
+      cloudService({
+        id: 'svc-a',
+        routes: [
+          { id: 'r1', method: 'GET', path: '/api/users', enabled: true, status_code: 200, response_body: '[]', tags: [] },
+        ],
+      }),
+    ]);
+    const { result } = renderHook(() => useServiceStore());
+    await act(async () => {
+      await result.current.fetchServices();
+    });
+    const stored = { id: 'r2', method: 'POST', path: '/api/users', enabled: true, status_code: 201, priority: 1, has_fixtures: false, response_body: '{"created":true}', tags: [] };
+    updateMock.mockResolvedValueOnce(cloudService({ id: 'svc-a', routes: [
+      { id: 'r1', method: 'GET', path: '/api/users', enabled: true, status_code: 200, response_body: '[]', tags: [] },
+      stored,
+    ] }));
+
+    let saved!: ServiceInfo['routes'][number];
+    await act(async () => {
+      saved = await result.current.addRoute('svc-a', {
+        method: 'POST', path: '/api/users', statusCode: 201, responseBody: '{"created":true}',
+      });
+    });
+
+    // One write, through the service update the routes are stored under, and
+    // the route that was already there is sent back untouched.
+    expect(updateMock).toHaveBeenCalledTimes(1);
+    const [id, patch] = updateMock.mock.calls[0];
+    expect(id).toBe('svc-a');
+    expect(patch).toStrictEqual({
+      routes: [
+        { id: 'r1', method: 'GET', path: '/api/users', enabled: true, status_code: 200, priority: 1, has_fixtures: false, tags: [], response_body: '[]' },
+        expect.objectContaining({ method: 'POST', path: '/api/users', enabled: true, status_code: 201, response_body: '{"created":true}' }),
+      ],
+    });
+    // The list shows what the server stored, not what was typed.
+    expect(result.current.services[0].routes.map((r) => [r.id, r.statusCode, r.responseBody])).toEqual([
+      ['r1', 200, '[]'],
+      ['r2', 201, '{"created":true}'],
+    ]);
+    expect(saved).toMatchObject({ id: 'r2', method: 'POST', statusCode: 201, responseBody: '{"created":true}' });
+    expect(result.current.filteredRoutes).toHaveLength(2);
+  });
+
+  it('addRoute saves a route without a body as one without a body', async () => {
+    listMock.mockResolvedValue([cloudService({ id: 'svc-a', routes: [] })]);
+    const { result } = renderHook(() => useServiceStore());
+    await act(async () => {
+      await result.current.fetchServices();
+    });
+    updateMock.mockResolvedValueOnce(cloudService({ id: 'svc-a', routes: [{ id: 'r1', method: 'GET', path: '/health', status_code: 204 }] }));
+
+    await act(async () => {
+      await result.current.addRoute('svc-a', { method: 'GET', path: '/health', statusCode: 204 });
+    });
+
+    const [, patch] = updateMock.mock.calls[0];
+    const [route] = (patch as { routes: unknown[] }).routes;
+    expect(route).toStrictEqual({
+      method: 'GET', path: '/health', enabled: true, status_code: 204, priority: 1, has_fixtures: false, tags: [],
+      id: expect.any(String),
+    });
+  });
+
+  it('addRoute leaves the routes as they were and reports why when the save fails', async () => {
+    listMock.mockResolvedValue([
+      cloudService({ id: 'svc-a', routes: [{ id: 'r1', method: 'GET', path: '/api/users', enabled: true, tags: [] }] }),
+    ]);
+    const { result } = renderHook(() => useServiceStore());
+    await act(async () => {
+      await result.current.fetchServices();
+    });
+    updateMock.mockRejectedValueOnce(new Error('network'));
+
+    await act(async () => {
+      await expect(
+        result.current.addRoute('svc-a', { method: 'POST', path: '/api/users', statusCode: 201, responseBody: '{}' }),
+      ).rejects.toThrow('network');
+    });
+
+    expect(result.current.services[0].routes.map((r) => r.path)).toEqual(['/api/users']);
+    expect(result.current.filteredRoutes).toHaveLength(1);
+    expect(result.current.mutationError).toBe('network');
+  });
+
+  it('addRoute writes nothing for a service that is not on screen', async () => {
+    listMock.mockResolvedValue([cloudService({ id: 'svc-a', routes: [] })]);
+    const { result } = renderHook(() => useServiceStore());
+    await act(async () => {
+      await result.current.fetchServices();
+    });
+
+    await act(async () => {
+      await expect(
+        result.current.addRoute('svc-other', { method: 'GET', path: '/health', statusCode: 200 }),
+      ).rejects.toThrow('Service not found');
+    });
+
+    expect(updateMock).not.toHaveBeenCalled();
   });
 
   it('updateServiceDetails forwards explicit null to unassign workspace', async () => {
