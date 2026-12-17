@@ -5,6 +5,8 @@ import { MemoryRouter } from 'react-router-dom';
 import { HostedMocksPage } from '../HostedMocksPage';
 import { I18nProvider } from '../../i18n/I18nProvider';
 import { verifiedOwnerGateCopy } from '@/services/verifiedOwnerGate';
+import { WorkspaceListResponseSchema } from '@/schemas/api';
+import { useWorkspaceStore } from '../../stores/useWorkspaceStore';
 
 vi.mock('../../services/tokenStorage', () => ({ getAuthToken: () => 'synthetic-test-token' }));
 
@@ -116,6 +118,21 @@ describe('Hosted mock deployment form', () => {
 const gate = vi.hoisted(() => ({ read: vi.fn() }));
 vi.mock('@/services/deployVerificationGate', () => ({ fetchDeployVerificationGate: gate.read }));
 
+// The deploy dialog's workspace picker reads the workspace list through the
+// API client, which holds the original `fetch`, so it is answered here rather
+// than through the global stub.
+const api = vi.hoisted(() => ({ request: vi.fn() }));
+vi.mock('@/services/api/client', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/services/api/client')>()),
+  fetchJsonWithErrorBody: api.request,
+}));
+
+/** What GET /api/v1/workspaces lists for the organization. */
+const WORKSPACES = WorkspaceListResponseSchema.parse([
+  { id: 'workspace-payments', name: 'Payments', is_active: true },
+  { id: 'workspace-orders', name: 'Orders' },
+]);
+
 /** What the registry answers when its verified-owner gate refuses a deploy. */
 const GATE_REFUSAL =
   "Validation failed: Verify the organization owner's email before using Free platform-funded resources";
@@ -129,6 +146,16 @@ beforeEach(() => {
   gate.read.mockReset();
   // Nothing is known about the gate unless a test says otherwise.
   gate.read.mockResolvedValue({ status: 'undetermined' });
+  // No workspace is known either.
+  api.request.mockReset();
+  api.request.mockResolvedValue([]);
+  useWorkspaceStore.setState({
+    workspaces: [],
+    activeWorkspace: null,
+    loading: false,
+    error: null,
+    loadWorkspaces: vi.fn().mockResolvedValue(undefined),
+  });
 });
 
 /** Answer the page's own requests. A `status` of 400 or more is a refusal. */
@@ -351,5 +378,150 @@ describe('Hosted mock deploy gate', () => {
 
     await verificationSettled();
     expect(screen.queryByText('Verify your email before deploying')).not.toBeInTheDocument();
+  });
+});
+
+// The workspace picker in the deploy dialog (#1905). What the picker sent was
+// never dropped on its way to the registry: the registry stored it. What the
+// dialog ignored is the workspace the user already had. It opened on
+// "No workspace" while another workspace was current across the app, so a
+// mock deployed without touching the picker landed outside that workspace.
+describe('Hosted mock deploy workspace', () => {
+  const [PAYMENTS, ORDERS] = WORKSPACES;
+
+  /** Make a workspace current across the app: these are listed, and one is active. */
+  function currentWorkspace(listed: typeof WORKSPACES = WORKSPACES, active: typeof PAYMENTS = PAYMENTS) {
+    useWorkspaceStore.setState({ workspaces: listed, activeWorkspace: active, loading: false, error: null });
+  }
+
+  /** Open the deploy dialog with a workspace list, and wait for its picker to load. */
+  async function openDeployDialogIn(listed: typeof WORKSPACES = WORKSPACES, active: typeof PAYMENTS = PAYMENTS) {
+    api.request.mockResolvedValue(listed);
+    currentWorkspace(listed, active);
+    const dialog = await openDeployDialog();
+    const picker = within(dialog).getByRole('combobox', { name: /Workspace/ });
+    await waitFor(() => expect(picker).toBeEnabled());
+    return { dialog, picker };
+  }
+
+  /** The body of every deploy request the page has sent so far. */
+  function deployRequests(): Array<Record<string, unknown>> {
+    return vi.mocked(fetch).mock.calls
+      .filter(([url, init]) => url === '/api/v1/hosted-mocks' && init?.method === 'POST')
+      .map(([, init]) => JSON.parse(String(init!.body)) as Record<string, unknown>);
+  }
+
+  /** Press Deploy and return the body of the request it sent. */
+  async function deploy(dialog: HTMLElement) {
+    const before = deployRequests().length;
+    await userEvent.type(within(dialog).getByLabelText(/^Name/), 'Petstore');
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Deploy' }));
+    await waitFor(() => expect(deployRequests()).toHaveLength(before + 1));
+    return deployRequests().at(-1)!;
+  }
+
+  beforeEach(() => {
+    vi.stubGlobal('fetch', vi.fn());
+    respondWith(() => ({ body: [] }));
+  });
+
+  it('starts in the workspace that is current across the app, and deploys into it', async () => {
+    const { dialog, picker } = await openDeployDialogIn();
+
+    expect(picker).toHaveValue(PAYMENTS.id);
+    expect(screen.getByRole('option', { name: 'Payments' })).toBeInTheDocument();
+    expect((await deploy(dialog)).workspace_id).toBe(PAYMENTS.id);
+  });
+
+  it('sends the workspace chosen in the picker, not the current one', async () => {
+    const { dialog, picker } = await openDeployDialogIn();
+
+    await userEvent.selectOptions(picker, ORDERS.id);
+
+    expect((await deploy(dialog)).workspace_id).toBe(ORDERS.id);
+  });
+
+  it('keeps "No workspace" when that is what was chosen', async () => {
+    const { dialog, picker } = await openDeployDialogIn();
+
+    await userEvent.selectOptions(picker, '');
+
+    expect(await deploy(dialog)).not.toHaveProperty('workspace_id');
+  });
+
+  it('carries the chosen workspace through the rest of the form to the request', async () => {
+    const { dialog, picker } = await openDeployDialogIn();
+
+    await userEvent.selectOptions(picker, ORDERS.id);
+    fireEvent.change(within(dialog).getByLabelText(/^Description/), { target: { value: 'Pet store API' } });
+    await userEvent.selectOptions(within(dialog).getByRole('combobox', { name: 'Region' }), 'lhr');
+    fireEvent.change(within(dialog).getByLabelText(/Configuration \(JSON\)/), { target: { value: '{"services":[]}' } });
+
+    expect(picker).toHaveValue(ORDERS.id);
+    const body = await deploy(dialog);
+    expect(body.workspace_id).toBe(ORDERS.id);
+    expect(body.region).toBe('lhr');
+    expect(body.description).toBe('Pet store API');
+  });
+
+  it('applies the current workspace when it arrives after the dialog is open', async () => {
+    // The dialog opens before the workspace list has been read.
+    api.request.mockResolvedValue(WORKSPACES);
+    const dialog = await openDeployDialog();
+    const picker = within(dialog).getByRole('combobox', { name: /Workspace/ });
+    await waitFor(() => expect(picker).toBeEnabled());
+    expect(picker).toHaveValue('');
+
+    // The list arrives: Payments is the active workspace.
+    currentWorkspace();
+
+    await waitFor(() => expect(picker).toHaveValue(PAYMENTS.id));
+    expect((await deploy(dialog)).workspace_id).toBe(PAYMENTS.id);
+  });
+
+  it('does not let a current workspace that arrives late replace a choice already made', async () => {
+    api.request.mockResolvedValue(WORKSPACES);
+    const dialog = await openDeployDialog();
+    const picker = within(dialog).getByRole('combobox', { name: /Workspace/ });
+    await waitFor(() => expect(picker).toBeEnabled());
+
+    await userEvent.selectOptions(picker, ORDERS.id);
+    currentWorkspace();
+
+    expect(picker).toHaveValue(ORDERS.id);
+    expect((await deploy(dialog)).workspace_id).toBe(ORDERS.id);
+  });
+
+  it('does not start in a workspace the registry no longer lists', async () => {
+    // The browser remembers an active workspace that has since been deleted.
+    const gone = { ...PAYMENTS, id: 'workspace-gone', name: 'Gone' };
+
+    const { picker } = await openDeployDialogIn([ORDERS], gone);
+
+    expect(picker).toHaveValue('');
+  });
+
+  it('reads the workspace list when the dialog opens without one', async () => {
+    const loadWorkspaces = vi.fn().mockResolvedValue(undefined);
+    useWorkspaceStore.setState({ workspaces: [], activeWorkspace: null, loadWorkspaces });
+
+    await openDeployDialog();
+
+    expect(loadWorkspaces).toHaveBeenCalledTimes(1);
+  });
+
+  it('starts the next deploy in the current workspace again', async () => {
+    const { dialog, picker } = await openDeployDialogIn();
+    await userEvent.selectOptions(picker, ORDERS.id);
+    expect((await deploy(dialog)).workspace_id).toBe(ORDERS.id);
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+
+    await userEvent.click(await screen.findByRole('button', { name: 'Deploy Mock' }));
+
+    const reopened = screen.getByRole('dialog');
+    const pickerAgain = within(reopened).getByRole('combobox', { name: /Workspace/ });
+    await waitFor(() => expect(pickerAgain).toBeEnabled());
+    expect(pickerAgain).toHaveValue(PAYMENTS.id);
+    expect((await deploy(reopened)).workspace_id).toBe(PAYMENTS.id);
   });
 });

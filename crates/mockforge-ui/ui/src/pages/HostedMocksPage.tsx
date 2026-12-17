@@ -31,6 +31,7 @@ import { DeployVerificationNoticeView } from '@/components/hosted/DeployVerifica
 import { useDeployVerificationGate } from '@/hooks/useDeployVerificationGate';
 import { getAuthToken } from '@/services/tokenStorage';
 import { isVerifiedOwnerRefusal, verifiedOwnerGateCopy } from '@/services/verifiedOwnerGate';
+import { useWorkspaceStore } from '@/stores/useWorkspaceStore';
 import { isCloudMode } from '@/utils/cloudMode';
 import { useI18n } from '@/i18n/I18nProvider';
 import {
@@ -216,8 +217,26 @@ export const HostedMocksPage: React.FC = () => {
     upstream_url: '',
     region: 'iad',
     project_id: '',
-    workspace_id: '',
   });
+
+  // The workspace a new hosted mock is deployed into (#1905). The dialog used
+  // to open on "No workspace" whatever workspace was current in the app, so a
+  // first mock landed outside the workspace its owner had just made. It now
+  // starts in the current workspace: the one active across the app. Only a
+  // workspace the registry lists counts, because the active one is remembered
+  // by the browser and is not trusted until the server lists it.
+  const workspaces = useWorkspaceStore((s) => s.workspaces);
+  const activeWorkspaceId = useWorkspaceStore((s) => s.activeWorkspace?.id ?? '');
+  const loadWorkspaces = useWorkspaceStore((s) => s.loadWorkspaces);
+  const currentWorkspaceId = workspaces.some((w) => w.id === activeWorkspaceId) ? activeWorkspaceId : '';
+  // What the user chose in the picker. `null` until they choose, so that a
+  // current workspace which arrives late still applies. A choice is kept from
+  // then on, "No workspace" (the empty string) included.
+  const [pickedWorkspaceId, setPickedWorkspaceId] = useState<string | null>(null);
+  const deployWorkspaceId = pickedWorkspaceId ?? currentWorkspaceId;
+  useEffect(() => {
+    if (createModalOpen && isCloudMode() && workspaces.length === 0) void loadWorkspaces();
+  }, [createModalOpen, workspaces.length, loadWorkspaces]);
 
   // Optional protocols beyond HTTP. HTTP is implicit (always present);
   // WebSocket and GraphQL ride on the HTTP listener so toggling them is a
@@ -682,7 +701,7 @@ export const HostedMocksPage: React.FC = () => {
         upstream_url: formData.upstream_url.trim() || undefined,
         region: formData.region || undefined,
         project_id: formData.project_id || undefined,
-        workspace_id: formData.workspace_id || undefined,
+        workspace_id: deployWorkspaceId || undefined,
         enabled_protocols: enabledProtocols,
       };
 
@@ -719,8 +738,9 @@ export const HostedMocksPage: React.FC = () => {
         upstream_url: '',
         region: 'iad',
         project_id: '',
-        workspace_id: '',
       });
+      // The next deploy starts in the current workspace again.
+      setPickedWorkspaceId(null);
       setEnabledOptionalProtocols([]);
       loadDeployments();
     } catch (err) {
@@ -1351,8 +1371,8 @@ export const HostedMocksPage: React.FC = () => {
               )}
             </FormControl>
 
-            <DeploymentWorkspaceSelect value={formData.workspace_id} disabled={creating}
-              onChange={workspace_id => setFormData(previous => ({ ...previous, workspace_id }))} />
+            <DeploymentWorkspaceSelect value={deployWorkspaceId} disabled={creating}
+              onChange={setPickedWorkspaceId} />
 
             <FormControl fullWidth>
               <InputLabel id="hosted-mock-region-label">Region</InputLabel>

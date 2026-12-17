@@ -6,7 +6,11 @@ import { fetchJsonWithErrorBody } from '@/services/api/client';
 
 interface WorkspaceOption { id: string; name: string }
 
-/** Explicit selection only: never infer a workspace from the user's defaults. */
+/**
+ * Shows the value it is given and reports a change. It never picks a workspace
+ * on its own: the deploy dialog passes the workspace that is current across
+ * the app (#1905), and the deployment's own editor passes its stored one.
+ */
 export function DeploymentWorkspaceSelect({ value, onChange, disabled = false, orgId }: {
   value: string;
   onChange: (value: string) => void;
