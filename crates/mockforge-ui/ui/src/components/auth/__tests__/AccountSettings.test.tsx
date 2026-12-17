@@ -12,7 +12,8 @@ vi.mock('../../../stores/useAuthStore', () => ({
   useAuthStore: Object.assign(() => session, { getState: () => session }),
 }));
 vi.mock('@/services/authApi', () => ({
-  authApi: { getMe: vi.fn(), updateNotifications: vi.fn() },
+  // isCloud off keeps the email change section (#1904) out of these banner tests.
+  authApi: { getMe: vi.fn(), updateNotifications: vi.fn(), isCloud: () => false },
 }));
 vi.mock('@/services/tokenStorage', () => ({ getAuthToken: () => 'synthetic-test-token' }));
 
