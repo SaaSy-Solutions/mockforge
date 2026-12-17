@@ -106,3 +106,222 @@ describe('Hosted mock deployment form', () => {
     expect(within(region).getAllByRole('option')).toHaveLength(12);
   });
 });
+
+// The registry's verified-owner gate (handlers/entitlements.rs) rejects a
+// Free-plan deploy until the organization owner's email is verified (#1900).
+// How that verdict is read from the API is covered by
+// services/__tests__/deployVerificationGate.test.ts; here it is a stub, so
+// these tests are about where the page puts the warning and the refusal.
+const gate = vi.hoisted(() => ({ read: vi.fn() }));
+vi.mock('@/services/deployVerificationGate', () => ({ fetchDeployVerificationGate: gate.read }));
+
+/** What the registry answers when its verified-owner gate refuses a deploy. */
+const REFUSAL =
+  "Validation failed: Verify the organization owner's email before using Free platform-funded resources";
+const REFUSED = { body: { error: REFUSAL, error_code: 'VALIDATION_FAILED', status: 400 }, status: 400 };
+const BLOCKED = { status: 'blocked', email: 'dana@example.com' };
+
+beforeEach(() => {
+  gate.read.mockReset();
+  // Nothing is known about the gate unless a test says otherwise.
+  gate.read.mockResolvedValue({ status: 'undetermined' });
+});
+
+/** Answer the page's own requests. A `status` of 400 or more is a refusal. */
+function respondWith(reply: (url: string, init?: RequestInit) => { body: unknown; status?: number }) {
+  vi.mocked(fetch).mockImplementation(async (url, init) => {
+    const { body, status = 200 } = reply(String(url), init);
+    return new Response(JSON.stringify(body), { status });
+  });
+}
+
+/** Wait until every verification notice on the page has finished reading the gate. */
+async function verificationSettled() {
+  await waitFor(() => {
+    for (const region of screen.getAllByRole('status', { name: 'Deploy verification' })) {
+      expect(region).not.toHaveAttribute('aria-busy');
+    }
+  });
+}
+
+describe('Hosted mock deploy gate', () => {
+  beforeEach(() => {
+    vi.stubGlobal('fetch', vi.fn());
+    vi.mocked(fetch).mockImplementation(async (url) => new Response(JSON.stringify(
+      url === '/api/v1/hosted-mocks/capabilities'
+        ? { paid: false, plugins: true, protocols_beyond_http: false }
+        : url === '/api/v1/billing/subscription'
+          ? { plan: 'free' }
+          : []
+    ), { status: 200 }));
+  });
+
+  it('shows a rejected deploy at the Deploy control and nowhere else', async () => {
+    respondWith((url, init) => (url === '/api/v1/hosted-mocks' && init?.method === 'POST' ? REFUSED : { body: [] }));
+    const dialog = await openDeployDialog();
+    await userEvent.type(within(dialog).getByLabelText(/^Name/), 'Petstore');
+
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Deploy' }));
+
+    const controls = within(dialog).getByRole('group', { name: 'Deploy actions' });
+    expect(await within(controls).findByRole('alert')).toHaveTextContent(REFUSAL);
+    // The explanation sits with the control that was pressed.
+    expect(within(controls).getByRole('button', { name: 'Deploy' })).toBeEnabled();
+    // It is not repeated above the form, and not put on the page behind the dialog.
+    expect(screen.getAllByRole('alert').filter((alert) => alert.textContent?.includes(REFUSAL))).toHaveLength(1);
+    // The dialog stays open with everything that was typed.
+    expect(within(dialog).getByLabelText(/^Name/)).toHaveValue('Petstore');
+  });
+
+  it('shows every refused deploy at the control, including one the form itself rejects', async () => {
+    // Invalid JSON is caught before any request is made.
+    respondWith(() => ({ body: [] }));
+    const dialog = await openDeployDialog();
+    const config = within(dialog).getByLabelText(/Configuration \(JSON\)/);
+    fireEvent.change(config, { target: { value: '{not json' } });
+    await userEvent.type(within(dialog).getByLabelText(/^Name/), 'Petstore');
+
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Deploy' }));
+
+    const controls = within(dialog).getByRole('group', { name: 'Deploy actions' });
+    expect(await within(controls).findByRole('alert')).toHaveTextContent('Invalid JSON in config field');
+    expect(
+      screen.getAllByRole('alert').filter((alert) => alert.textContent?.includes('Invalid JSON')),
+    ).toHaveLength(1);
+    expect(fetch).not.toHaveBeenCalledWith('/api/v1/hosted-mocks', expect.objectContaining({ method: 'POST' }));
+  });
+
+  it('keeps the Deploy and Cancel buttons in reach when a refusal makes the action area taller', async () => {
+    // jsdom has no scrollIntoView, and which element is asked to scroll is the
+    // whole point, so record the element it is called on.
+    const scrolled: Element[] = [];
+    const original = Object.getOwnPropertyDescriptor(Element.prototype, 'scrollIntoView');
+    Object.defineProperty(Element.prototype, 'scrollIntoView', {
+      configurable: true,
+      value(this: Element, options?: unknown) {
+        scrolled.push(this);
+        void options;
+      },
+    });
+    try {
+      respondWith((url, init) => (url === '/api/v1/hosted-mocks' && init?.method === 'POST' ? REFUSED : { body: [] }));
+      const dialog = await openDeployDialog();
+      await userEvent.type(within(dialog).getByLabelText(/^Name/), 'Petstore');
+      expect(scrolled).toHaveLength(0);
+
+      await userEvent.click(within(dialog).getByRole('button', { name: 'Deploy' }));
+
+      const controls = within(dialog).getByRole('group', { name: 'Deploy actions' });
+      expect(await within(controls).findByRole('alert')).toHaveTextContent(REFUSAL);
+      expect(scrolled).toHaveLength(1);
+      // The element brought into view holds the explanation and both buttons.
+      expect(scrolled[0]).toContainElement(within(controls).getByRole('alert'));
+      expect(scrolled[0]).toContainElement(within(controls).getByRole('button', { name: 'Deploy' }));
+      expect(scrolled[0]).toContainElement(within(controls).getByRole('button', { name: 'Cancel' }));
+    } finally {
+      if (original) Object.defineProperty(Element.prototype, 'scrollIntoView', original);
+      else delete (Element.prototype as { scrollIntoView?: unknown }).scrollIntoView;
+    }
+  });
+
+  it('does not carry a refused deploy into the next visit of the dialog', async () => {
+    respondWith((url, init) => (url === '/api/v1/hosted-mocks' && init?.method === 'POST' ? REFUSED : { body: [] }));
+    const dialog = await openDeployDialog();
+    await userEvent.type(within(dialog).getByLabelText(/^Name/), 'Petstore');
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Deploy' }));
+    expect(await within(dialog).findByText(REFUSAL)).toBeVisible();
+
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+    await userEvent.click(await screen.findByRole('button', { name: 'Deploy Mock' }));
+
+    expect(screen.queryByText(REFUSAL)).not.toBeInTheDocument();
+  });
+
+  it('warns on the page, before the deploy dialog is opened, that the owner email is unverified', async () => {
+    gate.read.mockResolvedValue(BLOCKED);
+    render(<MemoryRouter><I18nProvider><HostedMocksPage /></I18nProvider></MemoryRouter>);
+
+    expect(await screen.findByText('Verify your email before deploying')).toBeVisible();
+    expect(screen.getByText('dana@example.com')).toBeVisible();
+    expect(screen.getByRole('button', { name: 'Resend verification email' })).toBeEnabled();
+  });
+
+  it('repeats the warning inside the deploy dialog and resends the verification email', async () => {
+    gate.read.mockResolvedValue(BLOCKED);
+    respondWith((url, init) => {
+      if (url === '/api/v1/auth/verify-email/resend' && init?.method === 'POST') {
+        return { body: { success: true, message: 'Verification email sent. Please check your inbox.' } };
+      }
+      if (url === '/api/v1/hosted-mocks/capabilities') {
+        return { body: { paid: false, plugins: true, protocols_beyond_http: false } };
+      }
+      return { body: [] };
+    });
+    const dialog = await openDeployDialog();
+    expect(await within(dialog).findByText('Verify your email before deploying')).toBeVisible();
+
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Resend verification email' }));
+
+    expect(await within(dialog).findByText(/Verification email sent/)).toBeVisible();
+    expect(fetch).toHaveBeenCalledWith('/api/v1/auth/verify-email/resend', expect.objectContaining({
+      method: 'POST', credentials: 'include',
+      headers: expect.objectContaining({ Authorization: 'Bearer synthetic-test-token' }),
+    }));
+  });
+
+  it('reads the gate again when the deploy dialog opens', async () => {
+    gate.read.mockResolvedValue(BLOCKED);
+    await openDeployDialog();
+    await screen.findAllByText('Verify your email before deploying');
+
+    // Once for the page, once more because the dialog opened: the user may have
+    // verified their email in another tab since the page was loaded.
+    expect(gate.read).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not say the email is still unverified just because the dialog was opened', async () => {
+    // Found in a real browser: re-reading the gate on open went through the
+    // "I've verified my email" path, so the notice accused the user of a
+    // re-check they never asked for.
+    gate.read.mockResolvedValue(BLOCKED);
+
+    const dialog = await openDeployDialog();
+    await within(dialog).findByText('Verify your email before deploying');
+    await verificationSettled();
+
+    expect(screen.queryByText(/Still not verified/)).not.toBeInTheDocument();
+  });
+
+  it('clears the warning on the page and in the dialog together once the email is verified', async () => {
+    gate.read.mockResolvedValue(BLOCKED);
+    const dialog = await openDeployDialog();
+    const notices = await screen.findAllByText('Verify your email before deploying');
+    expect(notices).toHaveLength(2);
+
+    // Verified in another tab; the user says so from inside the dialog.
+    gate.read.mockResolvedValue({ status: 'passing' });
+    await userEvent.click(within(dialog).getByRole('button', { name: "I've verified my email" }));
+
+    await waitFor(() =>
+      expect(screen.queryByText('Verify your email before deploying')).not.toBeInTheDocument(),
+    );
+    expect(screen.queryByRole('button', { name: 'Resend verification email' })).not.toBeInTheDocument();
+  });
+
+  it('shows no warning when the gate is passing', async () => {
+    gate.read.mockResolvedValue({ status: 'passing' });
+    await openDeployDialog();
+
+    await verificationSettled();
+    expect(screen.queryByText('Verify your email before deploying')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Resend verification email' })).not.toBeInTheDocument();
+  });
+
+  it('shows no warning while the gate cannot be determined, leaving the verdict to the server', async () => {
+    gate.read.mockRejectedValue(new Error('Access denied'));
+    await openDeployDialog();
+
+    await verificationSettled();
+    expect(screen.queryByText('Verify your email before deploying')).not.toBeInTheDocument();
+  });
+});

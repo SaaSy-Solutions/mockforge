@@ -30,6 +30,29 @@ describe('cloud auth API', () => {
     }));
   });
 
+  it('resends the verification email to the signed-in user', async () => {
+    vi.mocked(fetch).mockResolvedValueOnce(new Response(JSON.stringify({
+      success: true, message: 'Verification email sent. Please check your inbox.',
+    })));
+
+    await expect(authApi.resendVerificationEmail()).resolves.toEqual({
+      success: true, message: 'Verification email sent. Please check your inbox.',
+    });
+    expect(fetch).toHaveBeenCalledWith('/api/v1/auth/verify-email/resend', expect.objectContaining({
+      credentials: 'include', method: 'POST', body: JSON.stringify({}),
+    }));
+  });
+
+  it('reports an unsendable verification email instead of hiding it behind a 200', async () => {
+    vi.mocked(fetch).mockResolvedValueOnce(new Response(JSON.stringify({
+      success: false, message: "We couldn't send the verification email right now.",
+    })));
+
+    await expect(authApi.resendVerificationEmail()).resolves.toEqual({
+      success: false, message: "We couldn't send the verification email right now.",
+    });
+  });
+
   it('explicitly logs out the cloud cookie session', async () => {
     vi.mocked(fetch).mockResolvedValueOnce(new Response('{}'));
     await authApi.logout();

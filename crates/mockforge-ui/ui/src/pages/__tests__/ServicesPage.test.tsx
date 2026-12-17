@@ -3,9 +3,20 @@
  */
 
 import { describe, it, expect, beforeEach, vi } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { render, screen, waitFor } from '@testing-library/react';
 import { ServicesPage } from '../ServicesPage';
 import * as serviceStore from '../../stores/useServiceStore';
+
+// How the verified-owner verdict is read from the API is covered in
+// services/__tests__/deployVerificationGate.test.ts. Here it is an answer the
+// test sets, so these tests are about where the page shows the warning.
+const gate = vi.hoisted(() => ({ answer: { status: 'undetermined' } as unknown, reads: 0 }));
+vi.mock('@/services/deployVerificationGate', () => ({
+  fetchDeployVerificationGate: () => {
+    gate.reads += 1;
+    return Promise.resolve(gate.answer);
+  },
+}));
 
 const mockServices = [
   {
@@ -244,5 +255,87 @@ describe('ServicesPage', () => {
 
     // Total routes should be 3
     expect(screen.getByText(/No search active/)).toBeInTheDocument();
+  });
+});
+
+/**
+ * A cloud-mode service store for the page. The service dialogs read single
+ * fields through a selector, so the mock answers selectors too.
+ */
+function useServiceStoreMock(overrides: Record<string, unknown> = {}) {
+  const state = {
+    services: mockServices,
+    updateService: vi.fn(),
+    toggleRoute: vi.fn(),
+    addRoute: vi.fn(),
+    filteredRoutes: mockServices.flatMap((s) => s.routes),
+    isLoading: false,
+    error: null,
+    fetchServices: vi.fn(),
+    clearError: vi.fn(),
+    isCloud: true,
+    workspaceFilter: null,
+    setWorkspaceFilter: vi.fn(),
+    mutationError: null,
+    clearMutationError: vi.fn(),
+    ...overrides,
+  };
+  vi.mocked(serviceStore.useServiceStore).mockImplementation(
+    ((selector?: (s: typeof state) => unknown) => (selector ? selector(state) : state)) as never,
+  );
+  return state;
+}
+
+// The registry's verified-owner gate (handlers/entitlements.rs) refuses a
+// Free-plan hosted deploy until the organization owner's email is verified
+// (#1900). Services is where a new user starts, so the warning is shown there
+// before they move on to deploy.
+describe('ServicesPage deploy verification warning', () => {
+  beforeEach(() => {
+    gate.answer = { status: 'undetermined' };
+    gate.reads = 0;
+    useServiceStoreMock();
+  });
+
+  it('warns that the owner email is unverified before the user moves on to deploy', async () => {
+    gate.answer = { status: 'blocked', email: 'dana@example.com' };
+
+    render(<ServicesPage />);
+
+    expect(await screen.findByText('Verify your email before deploying')).toBeVisible();
+    expect(screen.getByRole('button', { name: 'Resend verification email' })).toBeEnabled();
+    expect(screen.getByText('dana@example.com')).toBeVisible();
+    // The page itself still works.
+    expect(screen.getByRole('heading', { name: 'All services', level: 2 })).toBeInTheDocument();
+  });
+
+  it('stays hidden when the gate is passing', async () => {
+    gate.answer = { status: 'passing' };
+
+    render(<ServicesPage />);
+
+    await waitFor(() =>
+      expect(screen.getByRole('status', { name: 'Deploy verification' })).not.toHaveAttribute('aria-busy'),
+    );
+    expect(screen.queryByText('Verify your email before deploying')).not.toBeInTheDocument();
+  });
+
+  it('stays hidden while the gate cannot be read', async () => {
+    render(<ServicesPage />);
+
+    await waitFor(() =>
+      expect(screen.getByRole('status', { name: 'Deploy verification' })).not.toHaveAttribute('aria-busy'),
+    );
+    expect(screen.queryByText('Verify your email before deploying')).not.toBeInTheDocument();
+  });
+
+  it('is not shown, and nothing is read, in self-hosted mode', () => {
+    gate.answer = { status: 'blocked', email: 'dana@example.com' };
+    useServiceStoreMock({ isCloud: false });
+
+    render(<ServicesPage />);
+
+    expect(gate.reads).toBe(0);
+    expect(screen.queryByText('Verify your email before deploying')).not.toBeInTheDocument();
   });
 });

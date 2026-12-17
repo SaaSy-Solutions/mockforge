@@ -27,7 +27,10 @@ import {
 import { useDeploymentStateMachines } from '@/hooks/useDeploymentStateMachines';
 import { ManagementTokenField } from '@/components/hosted/ManagementTokenField';
 import { DeploymentWorkspaceEditor, DeploymentWorkspaceSelect } from '@/components/hosted/DeploymentWorkspaceField';
+import { DeployVerificationNoticeView } from '@/components/hosted/DeployVerificationNotice';
+import { useDeployVerificationGate } from '@/hooks/useDeployVerificationGate';
 import { getAuthToken } from '@/services/tokenStorage';
+import { isCloudMode } from '@/utils/cloudMode';
 import { useI18n } from '@/i18n/I18nProvider';
 import {
   Box,
@@ -189,6 +192,9 @@ export const HostedMocksPage: React.FC = () => {
   const [deployments, setDeployments] = useState<Deployment[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // Why the Deploy control's last request was refused. Kept apart from `error`
+  // so it is shown at that control, and not in the page-wide alert (#1900).
+  const [deployError, setDeployError] = useState<string | null>(null);
   const [slugEdited, setSlugEdited] = useState(false);
   const [createModalOpen, setCreateModalOpen] = useState(false);
   const [selectedDeployment, setSelectedDeployment] = useState<Deployment | null>(null);
@@ -244,6 +250,19 @@ export const HostedMocksPage: React.FC = () => {
   const [capabilities, setCapabilities] = useState({ paid: true, plugins: false, protocols_beyond_http: false });
   const [capabilitiesLoaded, setCapabilitiesLoaded] = useState(false);
   const [capabilitiesFetchSucceeded, setCapabilitiesFetchSucceeded] = useState(false);
+
+  // One read of the registry's verified-owner gate (#1900) feeds both the
+  // notice on this page and the one in the deploy dialog, so the two cannot
+  // disagree once the email is verified.
+  const deployVerification = useDeployVerificationGate(isCloudMode());
+  const { refresh: refreshDeployVerification } = deployVerification;
+  useEffect(() => {
+    // The user may have verified their email in another tab since this page
+    // was loaded, so the gate is read again each time the dialog opens. A
+    // refresh, not a re-check: only "I've verified my email" is allowed to
+    // answer "still not verified".
+    if (createModalOpen) void refreshDeployVerification();
+  }, [createModalOpen, refreshDeployVerification]);
 
   useEffect(() => {
     const token = getAuthToken();
@@ -612,9 +631,22 @@ export const HostedMocksPage: React.FC = () => {
     }
   };
 
+  const closeCreateDialog = () => {
+    setCreateModalOpen(false);
+    setDeployError(null);
+  };
+
+  // A refusal makes the Deploy control's area taller. The user pressed Deploy
+  // at the bottom of a scrolling form, so that growth would push the buttons
+  // out of view: bring the whole area, explanation and buttons, back in reach.
+  const deployActionsRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (deployError) deployActionsRef.current?.scrollIntoView?.({ block: 'nearest' });
+  }, [deployError]);
+
   const handleCreateDeployment = async () => {
     setCreating(true);
-    setError(null);
+    setDeployError(null);
 
     try {
       // Validate form
@@ -676,7 +708,7 @@ export const HostedMocksPage: React.FC = () => {
       }
 
       // Success
-      setCreateModalOpen(false);
+      closeCreateDialog();
       setFormData({
         name: '',
         slug: '',
@@ -691,7 +723,7 @@ export const HostedMocksPage: React.FC = () => {
       setEnabledOptionalProtocols([]);
       loadDeployments();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to create deployment');
+      setDeployError(err instanceof Error ? err.message : 'Failed to create deployment');
     } finally {
       setCreating(false);
     }
@@ -1061,6 +1093,10 @@ export const HostedMocksPage: React.FC = () => {
         </Alert>
       )}
 
+      {/* Said here, before the deploy form is filled in, when the registry's
+          verified-owner gate is going to refuse the deploy (#1900). */}
+      <DeployVerificationNoticeView verification={deployVerification} className="mb-3" />
+
       {loading && <LinearProgress sx={{ mb: 3 }} />}
 
       {/* Deployments Table */}
@@ -1230,9 +1266,12 @@ export const HostedMocksPage: React.FC = () => {
       </Card>
 
       {/* Create Deployment Modal */}
-      <Dialog open={createModalOpen} onClose={() => setCreateModalOpen(false)} maxWidth="md" fullWidth>
+      <Dialog open={createModalOpen} onClose={closeCreateDialog} maxWidth="md" fullWidth>
         <DialogTitle>Deploy New Mock Service</DialogTitle>
         <DialogContent>
+          {/* The form is long, so the warning is repeated where the user starts
+              filling it in. Same state as the one on the page behind. */}
+          <DeployVerificationNoticeView verification={deployVerification} className="mb-2" />
           {error && (
             <Alert severity="error" sx={{ mb: 2 }}>
               {error}
@@ -1435,18 +1474,30 @@ export const HostedMocksPage: React.FC = () => {
             />
           </Box>
         </DialogContent>
-        <DialogActions>
-          <Button onClick={() => setCreateModalOpen(false)} disabled={creating}>
-            Cancel
-          </Button>
-          <Button
-            variant="contained"
-            onClick={handleCreateDeployment}
-            disabled={creating || !formData.name || !formData.config_json}
-            startIcon={<CloudUploadIcon />}
-          >
-            {creating ? 'Deploying...' : 'Deploy'}
-          </Button>
+        {/* A refused deploy is explained here, next to the button that was
+            pressed. The form above scrolls, so an alert at its top could be
+            out of view when the answer arrives (#1900). */}
+        <DialogActions role="group" aria-label="Deploy actions" sx={{ flexDirection: 'column', alignItems: 'stretch' }}>
+          <div ref={deployActionsRef} className="flex flex-col">
+            {deployError && (
+              <Alert severity="error" sx={{ mb: 1 }}>
+                {deployError}
+              </Alert>
+            )}
+            <Box sx={{ display: 'flex', gap: 1, justifyContent: 'flex-end' }}>
+              <Button onClick={closeCreateDialog} disabled={creating}>
+                Cancel
+              </Button>
+              <Button
+                variant="contained"
+                onClick={handleCreateDeployment}
+                disabled={creating || !formData.name || !formData.config_json}
+                startIcon={<CloudUploadIcon />}
+              >
+                {creating ? 'Deploying...' : 'Deploy'}
+              </Button>
+            </Box>
+          </div>
         </DialogActions>
       </Dialog>
 
