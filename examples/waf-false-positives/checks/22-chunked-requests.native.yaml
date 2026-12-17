@@ -4,7 +4,10 @@
 # with a Content-Length. A WAF has to put the pieces back together before it can
 # judge the content. So every keyword body is here twice: whole-* sends it in one
 # piece with a Content-Length, and the chunked-* cases send the same bytes in chunks
-# of different sizes, paced, with a chunk extension and with trailer fields.
+# of different sizes, paced, with a chunk extension and with trailer fields. Six >32 KB
+# clean/keyword pairs use 8 KB chunks. The YAML and GraphQL documents are carried inside
+# the supported JSON media-type envelope so stock CRS can inspect content rather than
+# deny the unsupported Content-Type by 920420.
 #
 # What to expect:
 #   - the two controls pass;
@@ -343,3 +346,135 @@ custom_checks:
     body_file: '../bodies/mp-all-six.txt'
     chunked:
       size: 512
+  # >32 KB FORM clean body; the keyword case should trigger 942270 while clean prose passes
+  - name: 'custom:chunked-over-32k-form-clean'
+    method: POST
+    path: '/waf-fp/chunked/over-32k/form/clean'
+    expected_status: 200
+    headers:
+      X-Waf-Fp-Case: 'chunked-over-32k-form-clean'
+      Content-Type: 'application/x-www-form-urlencoded'
+    body_file: '../bodies/chunked-over-32k-form-clean.body'
+    chunked:
+      size: 8192
+  # >32 KB FORM keyword body; the keyword case should trigger 942270 while clean prose passes
+  - name: 'custom:chunked-over-32k-form-keyword'
+    method: POST
+    path: '/waf-fp/chunked/over-32k/form/keyword'
+    expected_status: 200
+    headers:
+      X-Waf-Fp-Case: 'chunked-over-32k-form-keyword'
+      Content-Type: 'application/x-www-form-urlencoded'
+    body_file: '../bodies/chunked-over-32k-form-keyword.body'
+    chunked:
+      size: 8192
+  # >32 KB JSON clean body; the keyword case should trigger 942270 while clean prose passes
+  - name: 'custom:chunked-over-32k-json-clean'
+    method: POST
+    path: '/waf-fp/chunked/over-32k/json/clean'
+    expected_status: 200
+    headers:
+      X-Waf-Fp-Case: 'chunked-over-32k-json-clean'
+      Content-Type: 'application/json'
+    body_file: '../bodies/chunked-over-32k-json-clean.body'
+    chunked:
+      size: 8192
+  # >32 KB JSON keyword body; the keyword case should trigger 942270 while clean prose passes
+  - name: 'custom:chunked-over-32k-json-keyword'
+    method: POST
+    path: '/waf-fp/chunked/over-32k/json/keyword'
+    expected_status: 200
+    headers:
+      X-Waf-Fp-Case: 'chunked-over-32k-json-keyword'
+      Content-Type: 'application/json'
+    body_file: '../bodies/chunked-over-32k-json-keyword.body'
+    chunked:
+      size: 8192
+  # >32 KB XML clean body; the keyword case should trigger 942270 while clean prose passes
+  - name: 'custom:chunked-over-32k-xml-clean'
+    method: POST
+    path: '/waf-fp/chunked/over-32k/xml/clean'
+    expected_status: 200
+    headers:
+      X-Waf-Fp-Case: 'chunked-over-32k-xml-clean'
+      Content-Type: 'application/xml'
+    body_file: '../bodies/chunked-over-32k-xml-clean.body'
+    chunked:
+      size: 8192
+  # >32 KB XML keyword body; the keyword case should trigger 942270 while clean prose passes
+  - name: 'custom:chunked-over-32k-xml-keyword'
+    method: POST
+    path: '/waf-fp/chunked/over-32k/xml/keyword'
+    expected_status: 200
+    headers:
+      X-Waf-Fp-Case: 'chunked-over-32k-xml-keyword'
+      Content-Type: 'application/xml'
+    body_file: '../bodies/chunked-over-32k-xml-keyword.body'
+    chunked:
+      size: 8192
+  # >32 KB MULTIPART clean body; the keyword case should trigger 942270 while clean prose passes
+  - name: 'custom:chunked-over-32k-multipart-clean'
+    method: POST
+    path: '/waf-fp/chunked/over-32k/multipart/clean'
+    expected_status: 200
+    headers:
+      X-Waf-Fp-Case: 'chunked-over-32k-multipart-clean'
+      Content-Type: 'multipart/form-data; boundary=fp-large-79'
+    body_file: '../bodies/chunked-over-32k-multipart-clean.body'
+    chunked:
+      size: 8192
+  # >32 KB MULTIPART keyword body; the keyword case should trigger 942270 while clean prose passes
+  - name: 'custom:chunked-over-32k-multipart-keyword'
+    method: POST
+    path: '/waf-fp/chunked/over-32k/multipart/keyword'
+    expected_status: 200
+    headers:
+      X-Waf-Fp-Case: 'chunked-over-32k-multipart-keyword'
+      Content-Type: 'multipart/form-data; boundary=fp-large-79'
+    body_file: '../bodies/chunked-over-32k-multipart-keyword.body'
+    chunked:
+      size: 8192
+  # >32 KB YAML clean body; the keyword case should trigger 942270 while clean prose passes
+  - name: 'custom:chunked-over-32k-yaml-clean'
+    method: POST
+    path: '/waf-fp/chunked/over-32k/yaml/clean'
+    expected_status: 200
+    headers:
+      X-Waf-Fp-Case: 'chunked-over-32k-yaml-clean'
+      Content-Type: 'application/json'
+    body_file: '../bodies/chunked-over-32k-yaml-clean.body'
+    chunked:
+      size: 8192
+  # >32 KB YAML keyword body; the keyword case should trigger 942270 while clean prose passes
+  - name: 'custom:chunked-over-32k-yaml-keyword'
+    method: POST
+    path: '/waf-fp/chunked/over-32k/yaml/keyword'
+    expected_status: 200
+    headers:
+      X-Waf-Fp-Case: 'chunked-over-32k-yaml-keyword'
+      Content-Type: 'application/json'
+    body_file: '../bodies/chunked-over-32k-yaml-keyword.body'
+    chunked:
+      size: 8192
+  # >32 KB GRAPHQL clean body; the keyword case should trigger 942270 while clean prose passes
+  - name: 'custom:chunked-over-32k-graphql-clean'
+    method: POST
+    path: '/waf-fp/chunked/over-32k/graphql/clean'
+    expected_status: 200
+    headers:
+      X-Waf-Fp-Case: 'chunked-over-32k-graphql-clean'
+      Content-Type: 'application/json'
+    body_file: '../bodies/chunked-over-32k-graphql-clean.body'
+    chunked:
+      size: 8192
+  # >32 KB GRAPHQL keyword body; the keyword case should trigger 942270 while clean prose passes
+  - name: 'custom:chunked-over-32k-graphql-keyword'
+    method: POST
+    path: '/waf-fp/chunked/over-32k/graphql/keyword'
+    expected_status: 200
+    headers:
+      X-Waf-Fp-Case: 'chunked-over-32k-graphql-keyword'
+      Content-Type: 'application/json'
+    body_file: '../bodies/chunked-over-32k-graphql-keyword.body'
+    chunked:
+      size: 8192

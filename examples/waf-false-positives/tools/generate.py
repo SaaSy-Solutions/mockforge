@@ -1123,12 +1123,43 @@ def main():
         chunked("multipart-fields", None, field_mp_ct, {"size": 512},
                 "the six-kind multipart body (form-field parts) in 512-byte chunks", body_file="mp-all-six.txt"),
     ]
+    # The cases above exercise framing with small bodies. These >32 KB pairs also
+    # cover content inspection when a deployment's body-processing limit is 32 KB.
+    long_clean = ("ordinary product status and customer note. " * 1000)[:40000]
+    long_keyword = ("Union Station: select a seat from the map. " * 1000)[:40000]
+    for kind in ("form", "json", "xml", "multipart", "yaml", "graphql"):
+        for state, text in (("clean", long_clean), ("keyword", long_keyword)):
+            name = f"chunked-over-32k-{kind}-{state}"
+            if kind == "form":
+                body, ct = "note=" + text.replace(" ", "+"), form_ct
+            elif kind == "json":
+                body, ct = j({"note": text}), "application/json"
+            elif kind == "xml":
+                body, ct = f"<?xml version=\"1.0\"?><note>{text}</note>", "application/xml"
+            elif kind == "multipart":
+                boundary = "fp-large-79"
+                body = (f"--{boundary}\r\nContent-Disposition: form-data; name=\"note\"\r\n"
+                        f"Content-Type: text/plain\r\n\r\n{text}\r\n--{boundary}--\r\n")
+                ct = f"multipart/form-data; boundary={boundary}"
+            elif kind == "yaml":
+                body, ct = j({"yaml": 'note: "' + text + '"\n'}), "application/json"
+            else:
+                graphql = 'query { search(note: "' + text + '") { id } }'
+                body, ct = j({"query": graphql}), "application/json"
+            fname = f"{name}.body"
+            write_part(fname, body)
+            checks.append(check(name, "POST", f"/waf-fp/chunked/over-32k/{kind}/{state}",
+                                ctype=ct, body_file=fname, chunked={"size": 8192},
+                                comment=f">32 KB {kind.upper()} {state} body; the keyword case should trigger 942270 while clean prose passes"))
     write(f, "Request bodies sent with Transfer-Encoding: chunked (#79).\n\n"
              "Streaming and mobile clients, and some proxies, send a body in chunks instead of\n"
              "with a Content-Length. A WAF has to put the pieces back together before it can\n"
              "judge the content. So every keyword body is here twice: whole-* sends it in one\n"
              "piece with a Content-Length, and the chunked-* cases send the same bytes in chunks\n"
-             "of different sizes, paced, with a chunk extension and with trailer fields.\n\n"
+             "of different sizes, paced, with a chunk extension and with trailer fields. Six >32 KB\n"
+             "clean/keyword pairs use 8 KB chunks. The YAML and GraphQL documents are carried inside\n"
+             "the supported JSON media-type envelope so stock CRS can inspect content rather than\n"
+             "deny the unsupported Content-Type by 920420.\n\n"
              "What to expect:\n"
              "  - the two controls pass;\n"
              "  - a chunked-* case is flagged exactly like its whole-* twin. Stock CRS does that:\n"
@@ -1200,6 +1231,14 @@ def main():
         over_put("regex-json-escaped-quotes", json_ct, "json"),
         stress("regex-json-unicode-escapes", '{"text":"' + "\\u0041" * 6000 + '"}', json_ct, "json",
                "a JSON string of 6000 \\u escapes"),
+        stress("regex-json-unicode-escapes-under-32k", '{"text":"' + "\\u0041" * 5000 + '"}', json_ct, "json",
+               "a JSON string of 5000 \\u escapes, valid below a 32 KB body-processing limit"),
+        stress("regex-json-escaped-quotes-under-32k", '{"text":"' + '\\"\\\\' * 7500 + '"}', json_ct, "json",
+               "a JSON string of 15,000 escaped quote and backslash characters, below 32 KB"),
+        over_put("regex-json-escaped-quotes-under-32k", json_ct, "json"),
+        stress("regex-xml-220-items-under-32k", xml_rows(220), "application/xml", "xml",
+               "an XML order with 220 items, attributes and entity references, below 32 KB"),
+        over_put("regex-xml-220-items-under-32k", "application/xml", "xml"),
         stress("regex-json-nested-arrays", "[" * 500 + "1" + "]" * 500, json_ct, "json",
                "JSON nested 500 deep (600 is refused: see limit-json-nesting-depth-600)"),
         stress("regex-form-quotes", "&".join(f"f{i}=%22%27" * 300 for i in range(40)), form_ct, "form",
@@ -1258,6 +1297,8 @@ def main():
              "request body\") and 200007 (\"Failed to fully parse request body due to large\n"
              "argument count\"): limits of ModSecurity itself, not CRS signatures. The long\n"
              "request line gets 414 from nginx before the WAF sees it.\n\n"
+             "The original large XML and JSON escape cases remain unchanged. The *under-32k\n"
+             "cases provide valid regex-load examples for WAFs that stop body inspection at 32 KB.\n\n"
              "Regular-expression load: none of these bodies made stock CRS 3.3.5 or 4.31.0 run a\n"
              "regular expression out of its PCRE match limit (SecPcreMatchLimit, 100000 as shipped),\n"
              "not even with the limit lowered to 2000 (tools/crs_verify.py --pcre-limit). For what\n"
@@ -1508,6 +1549,48 @@ def main():
              "which it cannot decompress (200002).\n\n"
              "The same JSON sent as plain text in a parameter is flagged on CRS: get-base64-json-param\n"
              "in 14-get-embedded-json.native.yaml.\n\n" + note(K6_NOTE, f), checks)
+
+    # ----------------------------------------------------- 29 entropy plus rules
+    f = "29-uri-entropy-with-rules.k6.yaml"
+    token = "J7kQ9tV2mL6xR3pW8cN4hY5dA1fG0sB"
+    checks = [
+        check("entropy-fp-920-v33-percent-u-legacy-search", "POST",
+              f"/waf-fp/legacy/Search.aspx?term=%u00e9cole&fp_token={token}",
+              "dept=%u00e9tude", form_ct,
+              comment="Expected rule: 920220, 920240 on CRS 3.3.10; the token keeps this URI high entropy."),
+        check("entropy-fp-921-whole-multipart", "POST",
+              f"/waf-fp/chunked/whole-multipart?fp_token={token}", ctype=field_mp_ct,
+              body_file="mp-all-six.txt",
+              comment="Expected rule: 921120 on CRS 3.3.10 and 4.31.0; the token keeps this URI high entropy."),
+        check("entropy-fp-930-v4-ai-assistant-config-path", "GET",
+              f"/waf-fp/repos/acme/shop/contents/.claude/settings.json?fp_token={token}",
+              comment="Expected rule: 930130, 930140 on CRS 4.31.0; the token keeps this URI high entropy."),
+        check("entropy-fp-931-get-base64-json-param", "GET",
+              f"/waf-fp/?state=eyJ0eXBlIjoiYWxlcnQiLCJzZWxlY3QiOiJhbGwifQ%3D%3D&redirect_uri="
+              f"https%3A%2F%2Fapp.example.com%2Fcallback%3F&fp_token={token}",
+              comment="Expected rule: 931120 on CRS 3.3.10 and 4.31.0; the token keeps this URI high entropy."),
+        check("entropy-fp-932-v4-approx-delta-in-report", "POST",
+              f"/waf-fp/reports?fp_token={token}", "change=~-12%25", form_ct,
+              comment="Expected rule: 932270 on CRS 4.31.0; the token keeps this URI high entropy."),
+        check("entropy-fp-933-v33-markdown-link-in-comment", "POST",
+              f"/waf-fp/comments?fp_token={token}",
+              "text=See+%5Bthe+MockForge+docs%5D%28https%3A%2F%2Fmockforge.dev%2Fdocs%29+for+details.", form_ct,
+              comment="Expected rule: 933210 on CRS 3.3.10; the token keeps this URI high entropy."),
+        check("entropy-fp-934-v4-ejs-include-in-template", "POST",
+              f"/waf-fp/templates/preview?fp_token={token}",
+              '{"body": "<%= user.name.toUpperCase() %>"}', json_ct,
+              comment="Expected rule: 934200 on CRS 4.31.0; the token keeps this URI high entropy."),
+        check("entropy-fp-941-v4-alert-in-prose", "POST",
+              f"/waf-fp/alerts/config?fp_token={token}",
+              "rule=Send+an+alert+%28email%29+when+the+queue+is+full", form_ct,
+              comment="Expected rule: 941390 on CRS 4.31.0; the token keeps this URI high entropy."),
+        check("entropy-fp-942-v33-json-list-with-union-in-tag", "GET",
+              f"/waf-fp/tags?types=%5B%22union%22%2C%22local%22%5D&fp_token={token}",
+              comment="Expected rule: 942190 on CRS 3.3.10; the token keeps this URI high entropy."),
+    ]
+    write(f, "High-entropy request targets with benign content that stock CRS signatures match.\n"
+             "The 20-uri-entropy file remains the pass-through control.\n"
+             "Groups 943 and 944 have no benign paranoia-level-1 trigger in this pack's reference set.\n\n" + note(K6_NOTE, f), checks)
 
     # The pack is what this script writes: a renamed case must not leave its old file behind.
     for directory in (CHECKS, PARTS):
