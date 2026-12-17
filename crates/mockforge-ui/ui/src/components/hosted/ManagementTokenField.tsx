@@ -1,6 +1,7 @@
 import { useState } from 'react';
-import { Copy, KeyRound } from 'lucide-react';
+import { KeyRound } from 'lucide-react';
 import { Button } from '../ui/button';
+import { CopyButton } from '../ui/CopyButton';
 import { fetchManagementToken, type ManagementToken } from '@/hooks/useManagementToken';
 
 /**
@@ -12,7 +13,6 @@ import { fetchManagementToken, type ManagementToken } from '@/hooks/useManagemen
 export function ManagementTokenField({ deploymentId }: { deploymentId: string }) {
   const [value, setValue] = useState<ManagementToken | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [copied, setCopied] = useState(false);
 
   const reveal = async () => {
     setError(null);
@@ -23,28 +23,14 @@ export function ManagementTokenField({ deploymentId }: { deploymentId: string })
     }
   };
 
-  const copy = async () => {
-    if (!value) return;
-    try {
-      await navigator.clipboard.writeText(value.token);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1500);
-    } catch {
-      setError('Copy failed; select the token and copy it manually.');
-    }
-  };
-
   return (
     <div className="space-y-1">
       <p className="text-xs text-muted-foreground">Management token</p>
       {value ? (
         <div className="flex min-w-0 items-start gap-2">
           <code className="min-w-0 break-all text-sm">{value.token}</code>
-          <Button type="button" variant="ghost" size="icon" className="h-8 w-8 shrink-0"
-            title={copied ? 'Copied' : 'Copy'} aria-label="Copy management token" onClick={copy}>
-            <Copy className="h-4 w-4" aria-hidden="true" />
-          </Button>
-          <span role="status" className="sr-only">{copied ? 'Management token copied' : ''}</span>
+          <CopyButton value={value.token} label="Copy management token"
+            onCopyFailed={() => setError('Copy failed; select the token and copy it manually.')} />
         </div>
       ) : (
         <Button type="button" variant="ghost" size="sm" className="gap-2" onClick={reveal}>

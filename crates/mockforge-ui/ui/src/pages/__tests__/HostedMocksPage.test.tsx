@@ -525,3 +525,97 @@ describe('Hosted mock deploy workspace', () => {
     expect((await deploy(reopened)).workspace_id).toBe(PAYMENTS.id);
   });
 });
+
+// The deployments list shows a running mock's address, with a copy button
+// (#1906). The URL column used to hold an "Explore" button and never the
+// address itself, so there was nowhere to read or copy it from.
+describe('Hosted mock address in the deployments list', () => {
+  const ADDRESS = 'https://mockforge-1a2b3c4d-petstore.mocks.example.test';
+
+  function mock(overrides: Record<string, unknown> = {}) {
+    return {
+      id: 'dep-1',
+      org_id: 'org-1',
+      name: 'Petstore',
+      slug: 'petstore',
+      status: 'active',
+      health_status: 'healthy',
+      deployment_url: ADDRESS,
+      region: 'iad',
+      instance_type: 'shared-cpu-1x',
+      enabled_protocols: ['http'],
+      created_at: '2026-12-17T12:00:00Z',
+      updated_at: '2026-12-17T12:00:00Z',
+      ...overrides,
+    };
+  }
+
+  /** List these deployments, starting signed in with no workspaces. */
+  async function listDeploymentsWith(...deployments: ReturnType<typeof mock>[]) {
+    respondWith((url, init) => ({ body: init?.method === 'POST' ? [] : url === '/api/v1/hosted-mocks' ? deployments : [] }));
+    render(<MemoryRouter><I18nProvider><HostedMocksPage /></I18nProvider></MemoryRouter>);
+    const row = (await screen.findByText('Petstore')).closest('tr');
+    if (!row) throw new Error('the deployment has no row');
+    return { row, within: within(row) };
+  }
+
+  function clipboard() {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.assign(navigator, { clipboard: { writeText } });
+    return writeText;
+  }
+
+  beforeEach(() => {
+    vi.stubGlobal('fetch', vi.fn());
+  });
+
+  it('shows the address of a running mock, in full, with a copy button', async () => {
+    const { within: row } = await listDeploymentsWith(mock());
+
+    const address = row.getByText(ADDRESS);
+    expect(address).toBeVisible();
+    expect(address).toHaveAttribute('title', ADDRESS);
+    expect(row.getByRole('button', { name: 'Copy mock URL for Petstore' })).toBeEnabled();
+    // The way in to the mock's API explorer is still there.
+    expect(row.getByRole('button', { name: 'Explore' })).toBeEnabled();
+  });
+
+  it('puts that address on the clipboard and says so', async () => {
+    const writeText = clipboard();
+    const { within: row } = await listDeploymentsWith(mock());
+    const copy = row.getByRole('button', { name: 'Copy mock URL for Petstore' });
+
+    await userEvent.click(copy);
+
+    expect(writeText).toHaveBeenCalledWith(ADDRESS);
+    expect(copy).toHaveAttribute('title', 'Copied');
+    expect(await row.findByText('Mock URL for Petstore copied')).toBeInTheDocument();
+  });
+
+  it('names the copy button for its own row', async () => {
+    const { row } = await listDeploymentsWith(
+      mock({ id: 'dep-2', name: 'Orders', slug: 'orders', deployment_url: 'https://mockforge-1a2b3c4d-orders.mocks.example.test' }),
+      mock(),
+    );
+    const rows = screen.getByText('Orders').closest('tr')!;
+    expect(within(rows).getByRole('button', { name: 'Copy mock URL for Orders' })).toBeInTheDocument();
+    expect(within(row).getByRole('button', { name: 'Copy mock URL for Petstore' })).toBeInTheDocument();
+  });
+
+  it.each(['pending', 'deploying', 'stopped', 'failed', 'deleting'])(
+    'does not offer the address of a mock that is %s',
+    async (status) => {
+      const { within: row } = await listDeploymentsWith(mock({ status }));
+
+      expect(row.queryByText(ADDRESS)).not.toBeInTheDocument();
+      expect(row.queryByRole('button', { name: /^Copy mock URL/ })).not.toBeInTheDocument();
+    },
+  );
+
+  it('still says so when a running mock has no address yet', async () => {
+    const { within: row } = await listDeploymentsWith(mock({ deployment_url: undefined }));
+
+    expect(row.getByText('Not available')).toBeVisible();
+    expect(row.queryByRole('button', { name: /^Copy mock URL/ })).not.toBeInTheDocument();
+  });
+});

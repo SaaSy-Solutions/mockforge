@@ -26,6 +26,7 @@ import {
 } from '@/hooks/useDeploymentTraces';
 import { useDeploymentStateMachines } from '@/hooks/useDeploymentStateMachines';
 import { ManagementTokenField } from '@/components/hosted/ManagementTokenField';
+import { CopyButton } from '@/components/ui/CopyButton';
 import { DeploymentWorkspaceEditor, DeploymentWorkspaceSelect } from '@/components/hosted/DeploymentWorkspaceField';
 import { DeployVerificationNoticeView } from '@/components/hosted/DeployVerificationNotice';
 import { useDeployVerificationGate } from '@/hooks/useDeployVerificationGate';
@@ -1187,7 +1188,30 @@ export const HostedMocksPage: React.FC = () => {
                       />
                     </TableCell>
                     <TableCell>
-                      {deployment.deployment_url ? (
+                      {deployment.status === 'active' && deployment.deployment_url ? (
+                        // The mock's address, to copy into a client (#1906). It is
+                        // shown for a running mock: until then the address can
+                        // still change.
+                        <div className="flex min-w-0 flex-col items-start gap-0.5">
+                          {/* The address wraps rather than being cut: its end is
+                              the part that tells one mock from another. It wraps
+                              at a slash or hyphen first, so the table stays as
+                              wide as it was. */}
+                          <div className="flex min-w-0 max-w-[32rem] items-start gap-1">
+                            <code className="min-w-0 break-words py-2 font-mono text-xs" title={deployment.deployment_url}>
+                              {deployment.deployment_url}
+                            </code>
+                            <CopyButton value={deployment.deployment_url} label={`Copy mock URL for ${deployment.name}`} />
+                          </div>
+                          <Button
+                            size="small"
+                            startIcon={<CodeIcon />}
+                            onClick={() => navigateToExplorer(deployment)}
+                          >
+                            Explore
+                          </Button>
+                        </div>
+                      ) : deployment.deployment_url ? (
                         <Button
                           size="small"
                           startIcon={<CodeIcon />}
