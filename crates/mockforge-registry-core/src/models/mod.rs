@@ -10,6 +10,7 @@ pub mod cloud_plugin_beta_interest;
 pub mod cloud_service;
 pub mod cloud_workspace;
 pub mod contract_verification;
+pub mod email_change;
 pub mod feature_usage;
 pub mod federation;
 pub mod federation_scenario_activation;
@@ -74,6 +75,7 @@ pub use cloud_workspace::Workspace as CloudWorkspace;
 pub use contract_verification::{
     ContractDiffFinding, ContractDiffRun, FitnessFunction, MonitoredService, VerificationSuite,
 };
+pub use email_change::{EmailChangeOutcome, EmailChangeRequest, EMAIL_CHANGE_TOKEN_TTL_HOURS};
 pub use federation::Federation;
 pub use federation_scenario_activation::{
     FederationScenarioActivation, FederationScenarioActivationStatus, PerServiceActivationState,

@@ -1,5 +1,9 @@
 //! `/api/v1/users/me` — profile, preferences, and notification toggles
 //! for the currently-authenticated user.
+//!
+//! The profile endpoint updates the username only. The email address is an
+//! account-recovery identifier, so it has a flow of its own that proves the
+//! password and the new inbox: `handlers::email_change` (#1904).
 
 use axum::{extract::State, Json};
 use serde::{Deserialize, Serialize};
@@ -79,60 +83,95 @@ pub async fn get_me(
 #[derive(Debug, Deserialize)]
 pub struct UpdateProfileRequest {
     pub username: Option<String>,
+    /// Still accepted, so that a client which saves the whole profile keeps
+    /// working, but it can no longer change anything.
+    ///
+    /// `PATCH` used to write this straight to the account, on the strength of
+    /// a session alone. The address is where password-reset links go, so a
+    /// stolen session could move it and then take the account over (#1904).
+    /// An `email` equal to the current one is a no-op; one that differs is
+    /// refused and nothing in the request is applied.
     pub email: Option<String>,
 }
 
-/// `PATCH /api/v1/users/me` — update username and/or email.
-pub async fn update_me(
-    State(state): State<AppState>,
-    AuthUser(user_id): AuthUser,
-    Json(request): Json<UpdateProfileRequest>,
-) -> ApiResult<Json<UserResponse>> {
-    if request.username.is_none() && request.email.is_none() {
+/// What a `PATCH /api/v1/users/me` that tries to change the email is told.
+pub const EMAIL_CHANGE_MOVED_MESSAGE: &str = "The email address can't be changed through PATCH /api/v1/users/me. \
+Use POST /api/v1/auth/email/change with {\"new_email\",\"current_password\"}, then open the link mailed to the new address.";
+
+/// What `PATCH /api/v1/users/me` does, on any store backend.
+///
+/// Updates the username. An `email` in the body is ignored when it is the
+/// current address (or blank) and refused when it is not, before anything is
+/// written: the address changes only through the confirmed email-change flow
+/// (`handlers::email_change`).
+pub async fn update_profile(
+    store: &dyn mockforge_registry_core::store::RegistryStore,
+    user_id: uuid::Uuid,
+    request: UpdateProfileRequest,
+) -> ApiResult<mockforge_registry_core::models::User> {
+    let username = request
+        .username
+        .as_deref()
+        .map(str::trim)
+        .filter(|username| !username.is_empty())
+        .map(str::to_string);
+    if username.is_none() && request.email.is_none() {
         return Err(ApiError::InvalidRequest(
             "At least one of `username` or `email` is required".to_string(),
         ));
     }
 
-    let username = request
-        .username
-        .as_ref()
-        .map(|u| u.trim().to_string())
-        .filter(|u| !u.is_empty());
-    if let Some(ref u) = username {
-        if u.len() < 3 {
-            return Err(ApiError::InvalidRequest(
-                "Username must be at least 3 characters".to_string(),
-            ));
-        }
-        if let Some(existing) = state.store.find_user_by_username(u).await? {
-            if existing.id != user_id {
-                return Err(ApiError::InvalidRequest("Username is already taken".to_string()));
-            }
+    let current = store
+        .find_user_by_id(user_id)
+        .await?
+        .ok_or_else(|| ApiError::InvalidRequest("User not found".to_string()))?;
+    if let Some(asked_for) = request.email.as_deref().map(str::trim) {
+        if !asked_for.is_empty() && asked_for.to_lowercase() != current.email.trim().to_lowercase()
+        {
+            return Err(ApiError::InvalidRequest(EMAIL_CHANGE_MOVED_MESSAGE.to_string()));
         }
     }
 
-    let email = request
-        .email
-        .as_ref()
-        .map(|e| e.trim().to_lowercase())
-        .filter(|e| !e.is_empty());
-    if let Some(ref e) = email {
-        use validator::ValidateEmail;
-        if e.len() > 255 || !e.validate_email() {
-            return Err(ApiError::InvalidRequest("Email address is not valid".to_string()));
-        }
-        if let Some(existing) = state.store.find_user_by_email(e).await? {
-            if existing.id != user_id {
-                return Err(ApiError::InvalidRequest("Email is already in use".to_string()));
-            }
+    let Some(username) = username else {
+        // Only an unchanged `email` was sent: nothing to write.
+        return Ok(current);
+    };
+    if username.len() < 3 {
+        return Err(ApiError::InvalidRequest("Username must be at least 3 characters".to_string()));
+    }
+    if let Some(existing) = store.find_user_by_username(&username).await? {
+        if existing.id != user_id {
+            return Err(ApiError::InvalidRequest("Username is already taken".to_string()));
         }
     }
 
-    let updated = state
-        .store
-        .update_user_profile(user_id, username.as_deref(), email.as_deref())
-        .await?;
+    store.update_user_username(user_id, &username).await.map_err(|error| {
+        // Two users can ask for the same name between the check above and
+        // the write; the unique index is the last word.
+        let taken = matches!(
+            &error,
+            crate::error::StoreError::Database(sqlx::Error::Database(database))
+                if database.is_unique_violation()
+        );
+        if taken {
+            ApiError::InvalidRequest("Username is already taken".to_string())
+        } else {
+            error.into()
+        }
+    })
+}
+
+/// `PATCH /api/v1/users/me`: update the username.
+///
+/// The email address is not changed here. It changes through
+/// `POST /api/v1/auth/email/change`, which needs the current password and a
+/// link mailed to the new address (#1904).
+pub async fn update_me(
+    State(state): State<AppState>,
+    AuthUser(user_id): AuthUser,
+    Json(request): Json<UpdateProfileRequest>,
+) -> ApiResult<Json<UserResponse>> {
+    let updated = update_profile(state.store.as_ref(), user_id, request).await?;
     let default_org_id = find_default_org_id(&state, user_id).await;
 
     Ok(Json(serialize_user(updated, default_org_id)))
@@ -238,4 +277,198 @@ pub async fn update_preferences(
     Ok(Json(PreferencesResponse {
         preferences: current,
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::store::{RegistryStore, SqliteRegistryStore};
+
+    const CURRENT: &str = "owner@example.com";
+    const NEW: &str = "new-address@example.com";
+
+    async fn fixture() -> (SqliteRegistryStore, mockforge_registry_core::models::User) {
+        let store = SqliteRegistryStore::connect("sqlite::memory:").await.expect("in-memory store");
+        let user = store
+            .create_user("original_name", CURRENT, "fixture-hash")
+            .await
+            .expect("create account");
+        (store, user)
+    }
+
+    fn patch(username: Option<&str>, email: Option<&str>) -> UpdateProfileRequest {
+        UpdateProfileRequest {
+            username: username.map(str::to_string),
+            email: email.map(str::to_string),
+        }
+    }
+
+    async fn stored(
+        store: &SqliteRegistryStore,
+        user: &mockforge_registry_core::models::User,
+    ) -> mockforge_registry_core::models::User {
+        store.find_user_by_id(user.id).await.unwrap().unwrap()
+    }
+
+    /// The body the UI used to send when only the name was edited.
+    fn json(value: serde_json::Value) -> UpdateProfileRequest {
+        serde_json::from_value(value).expect("the body still parses")
+    }
+
+    #[tokio::test]
+    async fn a_username_only_patch_updates_the_username_and_nothing_else() {
+        let (store, user) = fixture().await;
+
+        let updated = update_profile(&store, user.id, patch(Some("  new_name  "), None))
+            .await
+            .expect("the username is accepted");
+
+        assert_eq!(updated.username, "new_name");
+        assert_eq!(updated.email, CURRENT);
+        let stored = stored(&store, &user).await;
+        assert_eq!(stored.username, "new_name");
+        assert_eq!(stored.email, CURRENT);
+        assert!(!stored.is_verified);
+    }
+
+    #[tokio::test]
+    async fn the_whole_profile_body_a_client_already_sends_still_saves_the_username() {
+        let (store, user) = fixture().await;
+
+        // The shape ProfileSettings sent: every field, the email untouched.
+        let updated = update_profile(
+            &store,
+            user.id,
+            json(serde_json::json!({ "username": "new_name", "email": CURRENT })),
+        )
+        .await
+        .expect("an unchanged email is not a change");
+
+        assert_eq!(updated.username, "new_name");
+        assert_eq!(updated.email, CURRENT);
+    }
+
+    #[tokio::test]
+    async fn an_email_in_the_patch_body_cannot_change_the_address() {
+        let (store, user) = fixture().await;
+
+        // Alone, in any casing or padding, uppercase or blank-adjacent.
+        for asked_for in [NEW, "  New-Address@Example.COM "] {
+            let result = update_profile(&store, user.id, patch(None, Some(asked_for))).await;
+            assert!(
+                matches!(result, Err(ApiError::InvalidRequest(ref message)) if message == EMAIL_CHANGE_MOVED_MESSAGE),
+                "{asked_for:?}: {result:?}"
+            );
+        }
+
+        // Together with a username: the name is not applied either.
+        let result = update_profile(&store, user.id, patch(Some("new_name"), Some(NEW))).await;
+        assert!(
+            matches!(result, Err(ApiError::InvalidRequest(ref message)) if message == EMAIL_CHANGE_MOVED_MESSAGE)
+        );
+
+        let stored = stored(&store, &user).await;
+        assert_eq!(stored.email, CURRENT);
+        assert_eq!(stored.username, "original_name");
+        assert!(store.find_user_by_email(NEW).await.unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn the_refusal_points_at_the_flow_that_does_change_the_address() {
+        let (store, user) = fixture().await;
+
+        let result = update_profile(&store, user.id, patch(None, Some(NEW))).await;
+
+        let message = match result {
+            Err(ApiError::InvalidRequest(message)) => message,
+            other => panic!("expected a refusal, got {other:?}"),
+        };
+        assert_eq!(message, EMAIL_CHANGE_MOVED_MESSAGE);
+        assert!(message.contains("POST /api/v1/auth/email/change"));
+        assert!(message.contains("current_password"));
+        // A refusal is not a silent detour: nothing was started either.
+        assert!(store.find_email_change_request(user.id).await.unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn an_unchanged_or_blank_email_in_the_body_changes_nothing() {
+        let (store, user) = fixture().await;
+
+        for same in [CURRENT, "  OWNER@Example.COM ", "", "   "] {
+            let updated = update_profile(&store, user.id, patch(None, Some(same)))
+                .await
+                .expect("nothing is asked for");
+            assert_eq!(updated.email, CURRENT);
+            assert_eq!(updated.username, "original_name");
+        }
+        let stored = stored(&store, &user).await;
+        assert_eq!(stored.email, CURRENT);
+    }
+
+    #[tokio::test]
+    async fn an_empty_patch_is_refused() {
+        let (store, user) = fixture().await;
+
+        let result = update_profile(&store, user.id, patch(None, None)).await;
+
+        match result {
+            Err(ApiError::InvalidRequest(message)) => {
+                assert!(message.contains("At least one of"), "{message}")
+            }
+            other => panic!("expected a refusal, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_username_another_account_has_is_refused() {
+        let (store, user) = fixture().await;
+        let other = store
+            .create_user("taken_name", "other@example.com", "fixture-hash")
+            .await
+            .unwrap();
+
+        let result = update_profile(&store, user.id, patch(Some("taken_name"), None)).await;
+
+        match result {
+            Err(ApiError::InvalidRequest(message)) => {
+                assert_eq!(message, "Username is already taken")
+            }
+            other => panic!("expected a refusal, got {other:?}"),
+        }
+        assert_eq!(stored(&store, &user).await.username, "original_name");
+        assert_eq!(stored(&store, &other).await.username, "taken_name");
+
+        // Keeping one's own name is not a conflict.
+        update_profile(&store, other.id, patch(Some("taken_name"), None))
+            .await
+            .expect("the same name is fine");
+    }
+
+    #[tokio::test]
+    async fn a_username_under_three_characters_is_refused() {
+        let (store, user) = fixture().await;
+
+        let result = update_profile(&store, user.id, patch(Some("ab"), None)).await;
+
+        match result {
+            Err(ApiError::InvalidRequest(message)) => {
+                assert_eq!(message, "Username must be at least 3 characters")
+            }
+            other => panic!("expected a refusal, got {other:?}"),
+        }
+        assert_eq!(stored(&store, &user).await.username, "original_name");
+    }
+
+    #[tokio::test]
+    async fn an_unknown_user_is_refused() {
+        let (store, _user) = fixture().await;
+
+        let result =
+            update_profile(&store, uuid::Uuid::new_v4(), patch(Some("new_name"), None)).await;
+
+        match result {
+            Err(ApiError::InvalidRequest(message)) => assert_eq!(message, "User not found"),
+            other => panic!("expected a refusal, got {other:?}"),
+        }
+    }
 }

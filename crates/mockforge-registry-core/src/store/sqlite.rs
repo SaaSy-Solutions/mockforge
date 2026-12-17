@@ -35,6 +35,7 @@ use crate::models::audit_log::{AuditEventType, AuditLog};
 use crate::models::cloud_fixture::CloudFixture;
 use crate::models::cloud_service::CloudService;
 use crate::models::cloud_workspace::Workspace as CloudWorkspace;
+use crate::models::email_change::{EmailChangeOutcome, EmailChangeRequest};
 use crate::models::feature_usage::FeatureType;
 #[allow(unused_imports)]
 use crate::models::feature_usage::FeatureUsage;
@@ -275,6 +276,21 @@ fn row_to_verification_token(row: &sqlx::sqlite::SqliteRow) -> StoreResult<Verif
         token: row.try_get("token")?,
         expires_at: parse_dt(&expires_at_str)?,
         used_at: used_at_str.as_deref().map(parse_dt).transpose()?,
+        created_at: parse_dt(&created_at_str)?,
+    })
+}
+
+fn row_to_email_change_request(row: &sqlx::sqlite::SqliteRow) -> StoreResult<EmailChangeRequest> {
+    use sqlx::Row;
+    let user_id_str: String = row.try_get("user_id")?;
+    let expires_at_str: String = row.try_get("expires_at")?;
+    let created_at_str: String = row.try_get("created_at")?;
+
+    Ok(EmailChangeRequest {
+        user_id: parse_uuid(&user_id_str)?,
+        new_email: row.try_get("new_email")?,
+        token_hash: row.try_get("token_hash")?,
+        expires_at: parse_dt(&expires_at_str)?,
         created_at: parse_dt(&created_at_str)?,
     })
 }
@@ -1223,26 +1239,13 @@ impl RegistryStore for SqliteRegistryStore {
         Ok(())
     }
 
-    async fn update_user_profile(
-        &self,
-        user_id: Uuid,
-        username: Option<&str>,
-        email: Option<&str>,
-    ) -> StoreResult<User> {
-        let now = Utc::now().to_rfc3339();
-        sqlx::query(
-            "UPDATE users
-             SET username = COALESCE(?, username),
-                 email    = COALESCE(?, email),
-                 updated_at = ?
-             WHERE id = ?",
-        )
-        .bind(username)
-        .bind(email)
-        .bind(&now)
-        .bind(user_id.to_string())
-        .execute(&self.pool)
-        .await?;
+    async fn update_user_username(&self, user_id: Uuid, username: &str) -> StoreResult<User> {
+        sqlx::query("UPDATE users SET username = ?, updated_at = ? WHERE id = ?")
+            .bind(username)
+            .bind(Utc::now().to_rfc3339())
+            .bind(user_id.to_string())
+            .execute(&self.pool)
+            .await?;
         self.find_user_by_id(user_id).await?.ok_or(StoreError::NotFound)
     }
 
@@ -1343,6 +1346,142 @@ impl RegistryStore for SqliteRegistryStore {
             .execute(&self.pool)
             .await?;
         Ok(())
+    }
+
+    async fn revoke_user_verification_tokens(&self, user_id: Uuid) -> StoreResult<u64> {
+        let result = sqlx::query(
+            "UPDATE verification_tokens SET used_at = ? WHERE user_id = ? AND used_at IS NULL",
+        )
+        .bind(Utc::now().to_rfc3339())
+        .bind(user_id.to_string())
+        .execute(&self.pool)
+        .await?;
+        Ok(result.rows_affected())
+    }
+
+    async fn find_user_auth_provider(&self, _user_id: Uuid) -> StoreResult<Option<String>> {
+        // The OSS admin server has no social sign-in and keeps no provider.
+        Ok(None)
+    }
+
+    // Pending email change (#1904). SQLite has no row-level security, so
+    // unlike the Postgres backend these are plain statements.
+
+    async fn set_email_change_request(&self, request: &EmailChangeRequest) -> StoreResult<()> {
+        sqlx::query(
+            "
+            INSERT INTO email_change_requests (user_id, new_email, token_hash, expires_at, created_at)
+            VALUES (?, ?, ?, ?, ?)
+            ON CONFLICT(user_id) DO UPDATE SET
+                new_email  = excluded.new_email,
+                token_hash = excluded.token_hash,
+                expires_at = excluded.expires_at,
+                created_at = excluded.created_at
+            ",
+        )
+        .bind(request.user_id.to_string())
+        .bind(&request.new_email)
+        .bind(&request.token_hash)
+        .bind(request.expires_at.to_rfc3339())
+        .bind(request.created_at.to_rfc3339())
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    async fn find_email_change_request(
+        &self,
+        user_id: Uuid,
+    ) -> StoreResult<Option<EmailChangeRequest>> {
+        let row = sqlx::query("SELECT * FROM email_change_requests WHERE user_id = ?")
+            .bind(user_id.to_string())
+            .fetch_optional(&self.pool)
+            .await?;
+        row.as_ref().map(row_to_email_change_request).transpose()
+    }
+
+    async fn find_email_change_request_by_token(
+        &self,
+        token_hash: &str,
+    ) -> StoreResult<Option<EmailChangeRequest>> {
+        let row = sqlx::query("SELECT * FROM email_change_requests WHERE token_hash = ?")
+            .bind(token_hash)
+            .fetch_optional(&self.pool)
+            .await?;
+        row.as_ref().map(row_to_email_change_request).transpose()
+    }
+
+    async fn confirm_email_change(
+        &self,
+        user_id: Uuid,
+        token_hash: &str,
+        new_email: &str,
+    ) -> StoreResult<EmailChangeOutcome> {
+        let mut tx = self.pool.begin().await?;
+
+        let row =
+            sqlx::query("SELECT * FROM email_change_requests WHERE user_id = ? AND token_hash = ?")
+                .bind(user_id.to_string())
+                .bind(token_hash)
+                .fetch_optional(&mut *tx)
+                .await?;
+        let Some(row) = row else {
+            tx.rollback().await?;
+            return Ok(EmailChangeOutcome::Stale);
+        };
+        let request = row_to_email_change_request(&row)?;
+        if request.new_email != new_email {
+            tx.rollback().await?;
+            return Ok(EmailChangeOutcome::Stale);
+        }
+
+        let now = Utc::now();
+        let outcome = if request.is_live_at(now) {
+            match sqlx::query(
+                "UPDATE users SET email = ?, is_verified = 1, updated_at = ? WHERE id = ?",
+            )
+            .bind(new_email)
+            .bind(now.to_rfc3339())
+            .bind(user_id.to_string())
+            .execute(&mut *tx)
+            .await
+            {
+                Ok(_) => None,
+                // A constraint failure only undoes its own statement here, so
+                // the transaction stays usable and the dead request goes too.
+                Err(error) => match super::email_change_refusal(&error) {
+                    Some(refused) => Some(refused),
+                    None => return Err(error.into()),
+                },
+            }
+        } else {
+            Some(EmailChangeOutcome::Stale)
+        };
+
+        if outcome.is_none() {
+            sqlx::query(
+                "UPDATE verification_tokens SET used_at = ? WHERE user_id = ? AND used_at IS NULL",
+            )
+            .bind(now.to_rfc3339())
+            .bind(user_id.to_string())
+            .execute(&mut *tx)
+            .await?;
+        }
+        sqlx::query("DELETE FROM email_change_requests WHERE user_id = ? AND token_hash = ?")
+            .bind(user_id.to_string())
+            .bind(token_hash)
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
+        Ok(outcome.unwrap_or(EmailChangeOutcome::Confirmed))
+    }
+
+    async fn cancel_email_change(&self, user_id: Uuid) -> StoreResult<bool> {
+        let result = sqlx::query("DELETE FROM email_change_requests WHERE user_id = ?")
+            .bind(user_id.to_string())
+            .execute(&self.pool)
+            .await?;
+        Ok(result.rows_affected() > 0)
     }
 
     #[allow(unused_variables)]
@@ -4293,6 +4432,7 @@ mod tests {
             "audit_logs",
             "token_revocations",
             "verification_tokens",
+            "email_change_requests",
             "login_attempts",
             "plugins",
             "plugin_versions",

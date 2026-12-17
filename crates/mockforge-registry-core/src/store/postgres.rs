@@ -9,7 +9,7 @@ use chrono::{DateTime, Utc};
 use sqlx::PgPool;
 use uuid::Uuid;
 
-use super::parse_modified_str;
+use super::{email_change_refusal, parse_modified_str};
 
 use super::{
     AdminAnalyticsSnapshot, ConversionFunnelSnapshot, OrgSettingRow, ProjectRow, RegistryStore,
@@ -22,6 +22,7 @@ use crate::models::audit_log::{record_audit_event, AuditEventType, AuditLog};
 use crate::models::cloud_fixture::CloudFixture;
 use crate::models::cloud_service::CloudService;
 use crate::models::cloud_workspace::Workspace as CloudWorkspace;
+use crate::models::email_change::{EmailChangeOutcome, EmailChangeRequest};
 use crate::models::feature_usage::{FeatureType, FeatureUsage};
 use crate::models::federation::Federation;
 use crate::models::federation_scenario_activation::FederationScenarioActivation;
@@ -140,6 +141,100 @@ impl PgRegistryStore {
         })
         .await
     }
+}
+
+/// Second half of [`RegistryStore::confirm_email_change`], on the transaction
+/// that function opened, with `request` locked.
+async fn commit_email_change(
+    conn: &mut sqlx::PgConnection,
+    request: EmailChangeRequest,
+) -> StoreResult<EmailChangeOutcome> {
+    let user_id = request.user_id;
+    if !request.is_live_at(Utc::now()) {
+        retire_email_change(conn, user_id, &request.token_hash).await?;
+        return Ok(EmailChangeOutcome::Stale);
+    }
+
+    // The writes to `users` can be refused by a constraint: another account
+    // took the address after the request was made, or the verified-identity
+    // trigger rejects the address for this account. A savepoint keeps the
+    // outer transaction usable, so the dead request is still removed in the
+    // same unit of work.
+    const SAVEPOINT: &str = "email_change_swap";
+    sqlx::query(&format!("SAVEPOINT {SAVEPOINT}")).execute(&mut *conn).await?;
+    let outcome = match move_user_to_new_email(conn, user_id, &request.new_email).await {
+        Ok(()) => {
+            sqlx::query(&format!("RELEASE SAVEPOINT {SAVEPOINT}"))
+                .execute(&mut *conn)
+                .await?;
+            None
+        }
+        Err(error) => match email_change_refusal(&error) {
+            Some(refused) => {
+                sqlx::query(&format!("ROLLBACK TO SAVEPOINT {SAVEPOINT}"))
+                    .execute(&mut *conn)
+                    .await?;
+                Some(refused)
+            }
+            None => return Err(error.into()),
+        },
+    };
+
+    if outcome.is_none() {
+        // Links mailed to the previous address must not outlive it.
+        let retired = sqlx::query(
+            "UPDATE verification_tokens SET used_at = NOW() WHERE user_id = $1 AND used_at IS NULL",
+        )
+        .bind(user_id)
+        .execute(&mut *conn)
+        .await?
+        .rows_affected();
+        tracing::info!(
+            "Email change confirmed: user_id={}, retired verification tokens={}",
+            user_id,
+            retired
+        );
+    }
+    retire_email_change(conn, user_id, &request.token_hash).await?;
+    Ok(outcome.unwrap_or(EmailChangeOutcome::Confirmed))
+}
+
+/// The address swap, inside the savepoint of [`commit_email_change`].
+///
+/// Two statements on purpose. The canonical-email trigger lower-cases the
+/// new address and, because the address changed, clears `is_verified`; the
+/// second statement sets it again, which is what makes the new address a
+/// verified sign-in.
+async fn move_user_to_new_email(
+    conn: &mut sqlx::PgConnection,
+    user_id: Uuid,
+    new_email: &str,
+) -> sqlx::Result<()> {
+    sqlx::query("UPDATE users SET email = $2, updated_at = NOW() WHERE id = $1")
+        .bind(user_id)
+        .bind(new_email)
+        .execute(&mut *conn)
+        .await?;
+    sqlx::query("UPDATE users SET is_verified = TRUE, updated_at = NOW() WHERE id = $1")
+        .bind(user_id)
+        .execute(&mut *conn)
+        .await?;
+    Ok(())
+}
+
+/// Delete the request `token_hash` belongs to, and nothing else: a newer
+/// request for the same user has a different token hash and must survive.
+async fn retire_email_change(
+    conn: &mut sqlx::PgConnection,
+    user_id: Uuid,
+    token_hash: &str,
+) -> StoreResult<()> {
+    sqlx::query("DELETE FROM email_change_requests WHERE user_id = $1 AND token_hash = $2")
+        .bind(user_id)
+        .bind(token_hash)
+        .execute(&mut *conn)
+        .await?;
+    Ok(())
 }
 
 #[async_trait]
@@ -723,18 +818,12 @@ impl RegistryStore for PgRegistryStore {
             .map_err(Into::into)
     }
 
-    async fn update_user_profile(
-        &self,
-        user_id: Uuid,
-        username: Option<&str>,
-        email: Option<&str>,
-    ) -> StoreResult<User> {
+    async fn update_user_username(&self, user_id: Uuid, username: &str) -> StoreResult<User> {
         sqlx::query_as::<_, User>(
             r#"
             UPDATE users
             SET
-                username = COALESCE($2, username),
-                email    = COALESCE($3, email),
+                username = $2,
                 updated_at = NOW()
             WHERE id = $1
             RETURNING *
@@ -742,7 +831,6 @@ impl RegistryStore for PgRegistryStore {
         )
         .bind(user_id)
         .bind(username)
-        .bind(email)
         .fetch_one(&self.pool)
         .await
         .map_err(Into::into)
@@ -816,6 +904,157 @@ impl RegistryStore for PgRegistryStore {
 
     async fn mark_verification_token_used(&self, token_id: Uuid) -> StoreResult<()> {
         VerificationToken::mark_as_used(&self.pool, token_id).await.map_err(Into::into)
+    }
+
+    async fn revoke_user_verification_tokens(&self, user_id: Uuid) -> StoreResult<u64> {
+        let result = sqlx::query(
+            "UPDATE verification_tokens SET used_at = NOW() WHERE user_id = $1 AND used_at IS NULL",
+        )
+        .bind(user_id)
+        .execute(&self.pool)
+        .await?;
+        Ok(result.rows_affected())
+    }
+
+    async fn find_user_auth_provider(&self, user_id: Uuid) -> StoreResult<Option<String>> {
+        // `None` row means no such user; a row with a NULL column means a
+        // password or enterprise-SSO account. Callers only act on the value.
+        let provider: Option<Option<String>> =
+            sqlx::query_scalar("SELECT auth_provider FROM users WHERE id = $1")
+                .bind(user_id)
+                .fetch_optional(&self.pool)
+                .await?;
+        Ok(provider.flatten())
+    }
+
+    // Pending email change (#1904). `email_change_requests` is policed by
+    // `app.current_user_id`, so every statement below is bound to one user.
+
+    async fn set_email_change_request(&self, request: &EmailChangeRequest) -> StoreResult<()> {
+        let EmailChangeRequest {
+            user_id,
+            new_email,
+            token_hash,
+            expires_at,
+            created_at,
+        } = request.clone();
+        crate::store::with_current_user(&self.pool, move |tx| {
+            Box::pin(async move {
+                sqlx::query(
+                    r#"
+                    INSERT INTO email_change_requests (user_id, new_email, token_hash, expires_at, created_at)
+                    VALUES ($1, $2, $3, $4, $5)
+                    ON CONFLICT (user_id) DO UPDATE SET
+                        new_email  = EXCLUDED.new_email,
+                        token_hash = EXCLUDED.token_hash,
+                        expires_at = EXCLUDED.expires_at,
+                        created_at = EXCLUDED.created_at
+                    "#,
+                )
+                .bind(user_id)
+                .bind(new_email)
+                .bind(token_hash)
+                .bind(expires_at)
+                .bind(created_at)
+                .execute(&mut **tx)
+                .await?;
+                Ok(())
+            })
+        })
+        .await
+    }
+
+    async fn find_email_change_request(
+        &self,
+        user_id: Uuid,
+    ) -> StoreResult<Option<EmailChangeRequest>> {
+        crate::store::with_current_user(&self.pool, move |tx| {
+            Box::pin(async move {
+                sqlx::query_as::<_, EmailChangeRequest>(
+                    "
+                    SELECT user_id, new_email, token_hash, expires_at, created_at
+                    FROM email_change_requests
+                    WHERE user_id = $1
+                    ",
+                )
+                .bind(user_id)
+                .fetch_optional(&mut **tx)
+                .await
+                .map_err(Into::into)
+            })
+        })
+        .await
+    }
+
+    async fn find_email_change_request_by_token(
+        &self,
+        token_hash: &str,
+    ) -> StoreResult<Option<EmailChangeRequest>> {
+        // Owner pool on purpose: the confirmation link is opened without a
+        // session, so there is no signed-in user to bind and the token itself
+        // names the user. Every later step of the confirm runs bound to the
+        // user this lookup returns.
+        sqlx::query_as::<_, EmailChangeRequest>(
+            "
+            SELECT user_id, new_email, token_hash, expires_at, created_at
+            FROM email_change_requests
+            WHERE token_hash = $1
+            ",
+        )
+        .bind(token_hash)
+        .fetch_optional(&self.owner_pool)
+        .await
+        .map_err(Into::into)
+    }
+
+    async fn confirm_email_change(
+        &self,
+        user_id: Uuid,
+        token_hash: &str,
+        new_email: &str,
+    ) -> StoreResult<EmailChangeOutcome> {
+        let token_hash = token_hash.to_string();
+        let new_email = new_email.to_string();
+        // The request's own user (read from the row the token named) is what
+        // gets bound: the confirm link is opened without a session.
+        crate::store::with_user_context(&self.pool, user_id, move |tx| {
+            Box::pin(async move {
+                let request = sqlx::query_as::<_, EmailChangeRequest>(
+                    "
+                    SELECT user_id, new_email, token_hash, expires_at, created_at
+                    FROM email_change_requests
+                    WHERE user_id = $1 AND token_hash = $2
+                    FOR UPDATE
+                    ",
+                )
+                .bind(user_id)
+                .bind(&token_hash)
+                .fetch_optional(&mut **tx)
+                .await?;
+                match request {
+                    // The row is locked for the rest of this transaction, so
+                    // the request checked here is the one completed below.
+                    Some(request) if request.new_email == new_email => {
+                        commit_email_change(tx, request).await
+                    }
+                    _ => Ok(EmailChangeOutcome::Stale),
+                }
+            })
+        })
+        .await
+    }
+
+    async fn cancel_email_change(&self, user_id: Uuid) -> StoreResult<bool> {
+        crate::store::with_current_user(&self.pool, move |tx| {
+            Box::pin(async move {
+                let result = sqlx::query("DELETE FROM email_change_requests WHERE user_id = $1")
+                    .bind(user_id)
+                    .execute(&mut **tx)
+                    .await?;
+                Ok(result.rows_affected() > 0)
+            })
+        })
+        .await
     }
 
     async fn create_federation(

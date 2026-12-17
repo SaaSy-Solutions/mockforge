@@ -1467,6 +1467,142 @@ Privacy: https://mockforge.dev/privacy
         }
     }
 
+    /// Confirmation mail for a pending email change (#1904), sent to the NEW
+    /// address. It is the only one of the three that carries the token: the
+    /// account moves when the link is opened, so it belongs to the inbox that
+    /// is about to receive password resets.
+    pub fn generate_email_change_confirmation_email(
+        username: &str,
+        new_email: &str,
+        token: &str,
+    ) -> EmailMessage {
+        let confirmation_url = format!(
+            "{}/confirm-email-change?token={}",
+            std::env::var("APP_BASE_URL")
+                .unwrap_or_else(|_| "https://app.mockforge.dev".to_string()),
+            token
+        );
+        let html = format!(
+            r#"<p>Hi {},</p>
+        <p>Someone asked to make <strong>{}</strong> the sign-in email of this MockForge Cloud account. Open the link to finish the change.</p>
+        <p style="text-align: center;">
+            <a href="{}" class="button">Confirm Email Change</a>
+        </p>
+        <p>Or copy and paste this link into your browser:</p>
+        <div class="code">{}</div>
+        <p>This link expires in {} and works once.</p>
+        <p>If you didn't ask for this, you can safely ignore this email. Nothing changes until the link is opened.</p>"#,
+            html_escape(username),
+            html_escape(new_email),
+            html_escape(&confirmation_url),
+            html_escape(&confirmation_url),
+            email_change_link_lifetime()
+        );
+        let text = format!(
+            r#"Hi {},
+
+Someone asked to make {} the sign-in email of this MockForge Cloud account. Open the link to finish the change:
+
+{}
+
+This link expires in {} and works once.
+
+If you didn't ask for this, you can safely ignore this email. Nothing changes until the link is opened."#,
+            username,
+            new_email,
+            confirmation_url,
+            email_change_link_lifetime()
+        );
+        email_change_mail(
+            new_email,
+            "Confirm Your New Email Address - MockForge Cloud",
+            "Confirm Your Email Change",
+            &html,
+            &text,
+        )
+    }
+
+    /// Notice to the CURRENT address that a change away from it was requested
+    /// (#1904). Carries no token: it informs whoever reads this inbox that
+    /// someone who knows the account's password is moving the account.
+    pub fn generate_email_change_requested_email(
+        username: &str,
+        current_email: &str,
+        new_email: &str,
+    ) -> EmailMessage {
+        let html = format!(
+            r#"<p>Hi {},</p>
+        <div class="warning">
+            <strong>Security Notice:</strong> A change of your MockForge Cloud account's email address to <strong>{}</strong> was requested.
+        </div>
+        <p>Your sign-in email is still this address. The change only goes through when the link sent to {} is confirmed.</p>
+        <p>If you asked for this, you can ignore this email.</p>
+        <p>If you did not, cancel the change under Email address in Account Settings and change your password: whoever asked for it knows your password.</p>"#,
+            html_escape(username),
+            html_escape(new_email),
+            html_escape(new_email)
+        );
+        let text = format!(
+            r#"Hi {},
+
+Security Notice: A change of your MockForge Cloud account's email address to {} was requested.
+
+Your sign-in email is still this address. The change only goes through when the link sent to {} is confirmed.
+
+If you asked for this, you can ignore this email.
+
+If you did not, cancel the change under Email address in Account Settings and change your password: whoever asked for it knows your password."#,
+            username, new_email, new_email
+        );
+        email_change_mail(
+            current_email,
+            "[MockForge] Email change requested",
+            "Email Change Requested",
+            &html,
+            &text,
+        )
+    }
+
+    /// Notice to the address the account just left, that the change completed
+    /// (#1904). Carries no token. This inbox no longer receives password resets
+    /// for the account, so the mail says where they go now.
+    pub fn generate_email_change_completed_email(
+        username: &str,
+        previous_email: &str,
+        new_email: &str,
+    ) -> EmailMessage {
+        let html = format!(
+            r#"<p>Hi {},</p>
+        <div class="warning">
+            <strong>Security Notice:</strong> The email address of your MockForge Cloud account was changed to <strong>{}</strong>.
+        </div>
+        <p>Sign-in, password resets and security notices now go to that address instead of this one.</p>
+        <p>If you made this change, you can ignore this email.</p>
+        <p>If you did not, someone with access to your account moved it: contact our support team.</p>"#,
+            html_escape(username),
+            html_escape(new_email)
+        );
+        let text = format!(
+            r#"Hi {},
+
+Security Notice: The email address of your MockForge Cloud account was changed to {}.
+
+Sign-in, password resets and security notices now go to that address instead of this one.
+
+If you made this change, you can ignore this email.
+
+If you did not, someone with access to your account moved it: contact our support team."#,
+            username, new_email
+        );
+        email_change_mail(
+            previous_email,
+            "[MockForge] Your email address was changed",
+            "Email Address Changed",
+            &html,
+            &text,
+        )
+    }
+
     /// Generate deployment status notification email
     pub fn generate_deployment_status_email(
         username: &str,
@@ -1608,6 +1744,68 @@ pub(crate) fn html_escape(text: &str) -> String {
         }
     }
     out
+}
+
+/// How the email-change mails word the lifetime of their link. Read from the
+/// constant the server enforces, so the two cannot drift apart.
+fn email_change_link_lifetime() -> String {
+    use mockforge_registry_core::models::EMAIL_CHANGE_TOKEN_TTL_HOURS;
+    match EMAIL_CHANGE_TOKEN_TTL_HOURS {
+        1 => "1 hour".to_string(),
+        hours => format!("{hours} hours"),
+    }
+}
+
+/// Put the body of an email-change mail into the layout the other account
+/// mails use. `heading` is one of this module's own literals, and `html` has
+/// already been escaped by the caller.
+fn email_change_mail(
+    to: &str,
+    subject: &str,
+    heading: &str,
+    html: &str,
+    text: &str,
+) -> EmailMessage {
+    let year = chrono::Utc::now().year();
+    let html_body = format!(
+        r#"<!DOCTYPE html>
+<html>
+<head>
+    <meta charset="utf-8">
+    <style>
+        body {{ font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif; line-height: 1.6; color: #333; max-width: 600px; margin: 0 auto; padding: 20px; }}
+        .header {{ background: linear-gradient(135deg, #667eea 0%, #764ba2 100%); color: white; padding: 40px 20px; text-align: center; border-radius: 8px 8px 0 0; }}
+        .content {{ background: #ffffff; padding: 30px; border: 1px solid #e0e0e0; border-top: none; border-radius: 0 0 8px 8px; }}
+        .button {{ display: inline-block; padding: 12px 24px; background: #667eea; color: white; text-decoration: none; border-radius: 6px; margin: 20px 0; }}
+        .footer {{ text-align: center; color: #666; font-size: 12px; margin-top: 30px; padding-top: 20px; border-top: 1px solid #e0e0e0; }}
+        .warning {{ background: #fff3cd; border-left: 4px solid #ffc107; padding: 15px; margin: 20px 0; }}
+        .code {{ background: #f8f9fa; padding: 10px; border-radius: 4px; font-family: monospace; word-break: break-all; }}
+    </style>
+</head>
+<body>
+    <div class="header">
+        <h1>{heading}</h1>
+    </div>
+    <div class="content">
+        {html}
+        <p>Best regards,<br>The MockForge Team</p>
+    </div>
+    <div class="footer">
+        <p>© {year} MockForge. All rights reserved.</p>
+        <p><a href="https://mockforge.dev/terms">Terms of Service</a> | <a href="https://mockforge.dev/privacy">Privacy Policy</a></p>
+    </div>
+</body>
+</html>"#
+    );
+    EmailMessage {
+        to: vec![to.to_string()],
+        subject: subject.to_string(),
+        html_body,
+        text_body: format!(
+            "\n{text}\n\nBest regards,\nThe MockForge Team\n\n© {year} MockForge. All rights reserved.\nTerms: https://mockforge.dev/terms\nPrivacy: https://mockforge.dev/privacy\n"
+        ),
+        ..Default::default()
+    }
 }
 
 #[cfg(test)]
@@ -2165,6 +2363,114 @@ mod tests {
             .contains("https://test.mockforge.dev/reset-password?token=reset123token"));
 
         std::env::remove_var("APP_BASE_URL");
+    }
+
+    #[test]
+    fn test_generate_email_change_confirmation_email() {
+        let _guard = APP_BASE_URL_TEST_LOCK.lock().unwrap();
+        std::env::set_var("APP_BASE_URL", "https://test.mockforge.dev");
+
+        let email = EmailService::generate_email_change_confirmation_email(
+            "testuser",
+            "new@example.com",
+            "change123token",
+        );
+
+        std::env::remove_var("APP_BASE_URL");
+
+        let lifetime = email_change_link_lifetime();
+        assert_eq!(email.to, vec!["new@example.com".to_string()]);
+        assert!(email.subject.contains("Confirm Your New Email Address"));
+        for body in [&email.html_body, &email.text_body] {
+            assert!(body.contains("testuser"));
+            assert!(body
+                .contains("https://test.mockforge.dev/confirm-email-change?token=change123token"));
+            assert!(body.contains(&format!("expires in {lifetime}")), "{body}");
+            assert!(body.contains("works once"));
+            assert!(body.contains("new@example.com"));
+        }
+        // The button and the copyable link are the same link.
+        assert!(email.html_body.contains("<a href=\"https://test.mockforge.dev/confirm-email-change?token=change123token\" class=\"button\">"));
+    }
+
+    #[test]
+    fn test_email_change_confirmation_email_default_url() {
+        let _guard = APP_BASE_URL_TEST_LOCK.lock().unwrap();
+        std::env::remove_var("APP_BASE_URL");
+
+        let email = EmailService::generate_email_change_confirmation_email(
+            "testuser",
+            "new@example.com",
+            "change123token",
+        );
+
+        assert!(email
+            .html_body
+            .contains("https://app.mockforge.dev/confirm-email-change?token=change123token"));
+    }
+
+    #[test]
+    fn test_email_change_notices_go_to_the_old_inbox_and_carry_no_token() {
+        let requested = EmailService::generate_email_change_requested_email(
+            "testuser",
+            "old@example.com",
+            "new@example.com",
+        );
+        let completed = EmailService::generate_email_change_completed_email(
+            "testuser",
+            "old@example.com",
+            "new@example.com",
+        );
+
+        assert!(requested.subject.contains("requested"));
+        assert!(completed.subject.contains("changed"));
+        for email in [&requested, &completed] {
+            assert_eq!(email.to, vec!["old@example.com".to_string()]);
+            assert!(email.cc.is_empty() && email.bcc.is_empty());
+            for body in [&email.html_body, &email.text_body] {
+                assert!(body.contains("testuser"));
+                assert!(body.contains("new@example.com"));
+                // Nothing in this inbox can complete the change.
+                assert!(!body.contains("token"), "{body}");
+                assert!(!body.contains("confirm-email-change"), "{body}");
+                assert!(!body.contains("class=\"button\""), "{body}");
+            }
+        }
+        // The two notices say different things: one can still be stopped.
+        assert!(requested.text_body.contains("cancel the change"));
+        assert!(completed.text_body.contains("was changed to"));
+        assert_ne!(requested.text_body, completed.text_body);
+    }
+
+    #[test]
+    fn test_email_change_mails_escape_what_they_were_given() {
+        let name = "<a href=\"https://evil.example\">x</a>";
+        let address = "b\"onmouseover=\"alert(1)@example.com";
+
+        let confirmation =
+            EmailService::generate_email_change_confirmation_email(name, address, "tok");
+        let requested =
+            EmailService::generate_email_change_requested_email(name, "old@example.com", address);
+        let completed =
+            EmailService::generate_email_change_completed_email(name, "old@example.com", address);
+
+        for email in [&confirmation, &requested, &completed] {
+            let html = &email.html_body;
+            assert!(!html.contains("<a href=\"https://evil.example\">"), "{html}");
+            assert!(!html.contains("\"onmouseover=\""), "{html}");
+            assert!(html.contains("&lt;a href=&quot;https://evil.example&quot;&gt;"));
+            assert!(html.contains("b&quot;onmouseover=&quot;alert(1)@example.com"));
+            // The text bodies keep what was written.
+            assert!(email.text_body.contains(name));
+        }
+        // A recipient is an address, not markup: it is not escaped.
+        assert_eq!(confirmation.to, vec![address.to_string()]);
+        // The notices go to the address the account is leaving, not to the
+        // one that was asked for.
+        assert_eq!(requested.to, vec!["old@example.com".to_string()]);
+        assert_eq!(completed.to, vec!["old@example.com".to_string()]);
+        // The link itself is untouched: the token has to survive the mail.
+        assert!(confirmation.html_body.contains("/confirm-email-change?token=tok"));
     }
 
     #[test]

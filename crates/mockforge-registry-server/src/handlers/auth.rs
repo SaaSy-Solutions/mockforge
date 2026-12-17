@@ -21,7 +21,7 @@ use crate::{
 ///
 /// Returns `None` when the extractor yields its `"unknown"` sentinel so the
 /// audit `ip_address` column stays NULL rather than storing a placeholder.
-fn audit_source_ip(headers: &HeaderMap) -> Option<String> {
+pub(crate) fn audit_source_ip(headers: &HeaderMap) -> Option<String> {
     let ip = extract_client_ip_from_headers(headers);
     if ip == "unknown" {
         None
@@ -126,7 +126,7 @@ fn with_session_cookie<T>(
 /// attribute the event to the user's first organization. Falls back to the nil
 /// UUID when the user belongs to no org or the lookup fails — auditing must
 /// never block (or fail) the auth action itself (#871).
-async fn audit_org_for_user(state: &AppState, user_id: Uuid) -> Uuid {
+pub(crate) async fn audit_org_for_user(state: &AppState, user_id: Uuid) -> Uuid {
     match state.store.list_organizations_by_user(user_id).await {
         Ok(orgs) => orgs.first().map(|o| o.id).unwrap_or_else(Uuid::nil),
         Err(e) => {

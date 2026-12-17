@@ -22,6 +22,10 @@ POST /api/v1/auth/2fa/verify-setup session-only
 POST /api/v1/auth/2fa/disable session-only
 GET /api/v1/auth/2fa/status session-only
 POST /api/v1/auth/change-password session-only
+GET /api/v1/auth/email/change session-only
+POST /api/v1/auth/email/change session-only
+DELETE /api/v1/auth/email/change session-only
+POST /api/v1/auth/email/change/resend session-only
 GET /api/v1/users/me session-only
 PATCH /api/v1/users/me session-only
 PATCH /api/v1/users/me/notifications session-only

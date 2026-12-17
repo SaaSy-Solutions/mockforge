@@ -70,6 +70,10 @@ pub enum AuditEventType {
     // Security
     PasswordChanged,
     EmailChanged,
+    // Verified email change (#1904): asked for, completed (`EmailChanged`),
+    // withdrawn.
+    EmailChangeRequested,
+    EmailChangeCancelled,
     TwoFactorEnabled,
     TwoFactorDisabled,
     // GDPR / data egress (#872) — bulk personal-data export.
@@ -161,6 +165,8 @@ impl AuditEventType {
             "logout" => Some(Self::Logout),
             "password_changed" => Some(Self::PasswordChanged),
             "email_changed" => Some(Self::EmailChanged),
+            "email_change_requested" => Some(Self::EmailChangeRequested),
+            "email_change_cancelled" => Some(Self::EmailChangeCancelled),
             "two_factor_enabled" => Some(Self::TwoFactorEnabled),
             "two_factor_disabled" => Some(Self::TwoFactorDisabled),
             "data_exported" => Some(Self::DataExported),
@@ -238,6 +244,8 @@ impl AuditEventType {
             Self::Logout => "logout",
             Self::PasswordChanged => "password_changed",
             Self::EmailChanged => "email_changed",
+            Self::EmailChangeRequested => "email_change_requested",
+            Self::EmailChangeCancelled => "email_change_cancelled",
             Self::TwoFactorEnabled => "two_factor_enabled",
             Self::TwoFactorDisabled => "two_factor_disabled",
             Self::DataExported => "data_exported",
@@ -819,6 +827,8 @@ mod tests {
             AuditEventType::Logout,
             AuditEventType::PasswordChanged,
             AuditEventType::EmailChanged,
+            AuditEventType::EmailChangeRequested,
+            AuditEventType::EmailChangeCancelled,
             AuditEventType::TwoFactorEnabled,
             AuditEventType::TwoFactorDisabled,
             AuditEventType::DataExported,

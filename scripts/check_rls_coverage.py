@@ -198,6 +198,7 @@ ELEVATED_ALLOWLIST = {
     "middleware/api_token_auth.rs::authenticate_api_token": "pre-auth token lookup by hash; the token names the org",
     "store/postgres.rs::verify_api_token": "pre-auth token lookup; the token names the org",
     "store/postgres.rs::find_sso_config_by_email_domain": "pre-auth SSO discovery by email domain, cross-org by definition",
+    "store/postgres.rs::find_email_change_request_by_token": "pre-auth email-change confirm: the confirmation link is opened with no session, so the token hash alone names the user and this lookup produces the user binding for every later step",
     # ---- genuinely cross-tenant lookups -------------------------------------
     "handlers/tunnels.rs::subdomain_taken_by_any_org": "tunnel subdomains are globally unique across tenants",
     # Publish-time ownership checks (#1239): marketplace names and the storage

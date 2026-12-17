@@ -42,6 +42,13 @@ pub fn create_router(state: AppState) -> Router<AppState> {
         .route("/api/v1/auth/password/reset", post(handlers::auth::confirm_password_reset))
         // Email verification (public, token-based auth)
         .route("/api/v1/auth/verify-email", get(handlers::verification::verify_email))
+        // Completing an email change (public, token-based auth): the link is
+        // opened from the new inbox, where there is no session. A POST, so a
+        // mail scanner fetching the link confirms nothing (#1904).
+        .route(
+            "/api/v1/auth/email/change/confirm",
+            post(handlers::email_change::confirm_email_change),
+        )
         // FAQ, legal, status (public)
         .route("/api/v1/faq", get(handlers::faq::get_faq))
         .route("/api/v1/legal/terms", get(handlers::legal::get_terms))
@@ -249,6 +256,20 @@ pub fn create_router(state: AppState) -> Router<AppState> {
         .route("/api/v1/auth/2fa/status", get(handlers::two_factor::get_2fa_status))
         // Authenticated password change
         .route("/api/v1/auth/change-password", post(handlers::auth::change_password))
+        // Authenticated email change: ask for it, read the pending one, mail a
+        // fresh link, withdraw it. Under /auth/ like the password change,
+        // so it stays reachable while an organization is past due: it is how
+        // someone whose billing address is locked out recovers the account.
+        .route(
+            "/api/v1/auth/email/change",
+            get(handlers::email_change::get_email_change)
+                .post(handlers::email_change::request_email_change)
+                .delete(handlers::email_change::cancel_email_change),
+        )
+        .route(
+            "/api/v1/auth/email/change/resend",
+            post(handlers::email_change::resend_email_change),
+        )
         // Current-user profile, notification toggles, preferences
         .route("/api/v1/users/me", get(handlers::users_me::get_me))
         .route("/api/v1/users/me", patch(handlers::users_me::update_me))
