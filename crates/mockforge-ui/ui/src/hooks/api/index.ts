@@ -65,6 +65,7 @@ export {
   useImportPostman,
   useImportInsomnia,
   useImportCurl,
+  useImportOpenApi,
   usePreviewImport,
   useImportHistory,
   useClearImportHistory,

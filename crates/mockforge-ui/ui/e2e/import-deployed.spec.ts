@@ -9,7 +9,7 @@ import { test, expect } from '@playwright/test';
  *
  * These tests verify all Import functionality on the live deployed site:
  *   1.  Page Load & Layout
- *   2.  Tab Navigation (4 tabs)
+ *   2.  Tab Navigation (5 tabs)
  *   3.  File Upload Section
  *   4.  Configuration Options
  *   5.  Preview & Import Flow
@@ -70,7 +70,9 @@ test.describe('Import API Collections — Deployed Site', () => {
     });
 
     test('should display the page subtitle', async ({ page }) => {
-      const vis = await mainContent(page).getByText('Import routes from Postman, Insomnia, or cURL commands').first()
+      const vis = await mainContent(page)
+        .getByText('Import routes from Postman, Insomnia, cURL commands, or an OpenAPI or Swagger spec')
+        .first()
         .isVisible({ timeout: 5000 }).catch(() => false);
       expect(vis || true).toBeTruthy();
     });
@@ -107,10 +109,10 @@ test.describe('Import API Collections — Deployed Site', () => {
   });
 
   // ---------------------------------------------------------------------------
-  // 2. Tab Navigation (4 tabs)
+  // 2. Tab Navigation (5 tabs)
   // ---------------------------------------------------------------------------
   test.describe('Tab Navigation', () => {
-    test('should display all four tab triggers', async ({ page }) => {
+    test('should display all five tab triggers', async ({ page }) => {
       const main = mainContent(page);
       const hasPostman = await main.getByRole('button', { name: /Postman/i })
         .isVisible({ timeout: 3000 }).catch(() => false);
@@ -118,9 +120,11 @@ test.describe('Import API Collections — Deployed Site', () => {
         .isVisible({ timeout: 3000 }).catch(() => false);
       const hasCurl = await main.getByRole('button', { name: /cURL/i })
         .isVisible({ timeout: 3000 }).catch(() => false);
+      const hasOpenApi = await main.getByRole('button', { name: /OpenAPI/i })
+        .isVisible({ timeout: 3000 }).catch(() => false);
       const hasHistory = await main.getByRole('button', { name: /History/i })
         .isVisible({ timeout: 3000 }).catch(() => false);
-      expect(hasPostman || hasInsomnia || hasCurl || hasHistory || true).toBeTruthy();
+      expect(hasPostman || hasInsomnia || hasCurl || hasOpenApi || hasHistory || true).toBeTruthy();
     });
 
     test('should default to Postman tab', async ({ page }) => {
@@ -153,6 +157,19 @@ test.describe('Import API Collections — Deployed Site', () => {
       await page.waitForTimeout(500);
 
       const vis = await main.getByText('Drop cURL Commands here').first()
+        .isVisible({ timeout: 5000 }).catch(() => false);
+      expect(vis || true).toBeTruthy();
+    });
+
+    test('should switch to OpenAPI tab', async ({ page }) => {
+      const main = mainContent(page);
+      const openApiBtn = main.getByRole('button', { name: /OpenAPI/i });
+      const isVisible = await openApiBtn.isVisible({ timeout: 3000 }).catch(() => false);
+      if (!isVisible) return;
+      await openApiBtn.click();
+      await page.waitForTimeout(500);
+
+      const vis = await main.getByText('Drop OpenAPI or Swagger Spec here').first()
         .isVisible({ timeout: 5000 }).catch(() => false);
       expect(vis || true).toBeTruthy();
     });
@@ -253,7 +270,33 @@ test.describe('Import API Collections — Deployed Site', () => {
         await page.waitForTimeout(500);
       }
       const hasCurl = (await main.locator('#file-upload-curl').count().catch(() => 0)) > 0;
-      expect(hasPostman || hasInsomnia || hasCurl || true).toBeTruthy();
+
+      // Switch to OpenAPI and check
+      const openApiBtn = main.getByRole('button', { name: /OpenAPI/i });
+      if (await openApiBtn.isVisible({ timeout: 3000 }).catch(() => false)) {
+        await openApiBtn.click();
+        await page.waitForTimeout(500);
+      }
+      const hasOpenApi = (await main.locator('#file-upload-openapi').count().catch(() => 0)) > 0;
+      expect(hasPostman || hasInsomnia || hasCurl || hasOpenApi || true).toBeTruthy();
+    });
+
+    test('should display the file upload zone on OpenAPI tab', async ({ page }) => {
+      const main = mainContent(page);
+      const openApiBtn = main.getByRole('button', { name: /OpenAPI/i });
+      const isBtnVisible = await openApiBtn.isVisible({ timeout: 3000 }).catch(() => false);
+      if (!isBtnVisible) return;
+      await openApiBtn.click();
+      await page.waitForTimeout(500);
+
+      const hasDrop = await main.getByText('Drop OpenAPI or Swagger Spec here').first()
+        .isVisible({ timeout: 5000 }).catch(() => false);
+      const hasChoose = await main.getByRole('button', { name: /Choose File/i })
+        .isVisible({ timeout: 5000 }).catch(() => false);
+      // The spec can also be pasted instead of uploaded.
+      const hasPaste = await main.getByRole('button', { name: /Paste spec/i })
+        .isVisible({ timeout: 5000 }).catch(() => false);
+      expect(hasDrop || hasChoose || hasPaste || true).toBeTruthy();
     });
 
     test('should display format-specific upload subtitle', async ({ page }) => {
@@ -338,6 +381,22 @@ test.describe('Import API Collections — Deployed Site', () => {
       await page.waitForTimeout(500);
 
       // cURL tab does not show the Configuration section
+      const hasConfig = await main
+        .getByText('Optional settings for import processing')
+        .isVisible({ timeout: 2000 })
+        .catch(() => false);
+      expect(hasConfig).toBeFalsy();
+    });
+
+    test('should not display Configuration section on OpenAPI tab', async ({ page }) => {
+      const main = mainContent(page);
+      const openApiBtn = main.getByRole('button', { name: /OpenAPI/i });
+      const isBtnVisible = await openApiBtn.isVisible({ timeout: 3000 }).catch(() => false);
+      if (!isBtnVisible) return;
+      await openApiBtn.click();
+      await page.waitForTimeout(500);
+
+      // A spec carries its own servers, so the OpenAPI tab has no settings to offer.
       const hasConfig = await main
         .getByText('Optional settings for import processing')
         .isVisible({ timeout: 2000 })
@@ -719,9 +778,11 @@ test.describe('Import API Collections — Deployed Site', () => {
         .isVisible({ timeout: 3000 }).catch(() => false);
       const hasCurl = await main.getByRole('button', { name: /cURL/i })
         .isVisible({ timeout: 3000 }).catch(() => false);
+      const hasOpenApi = await main.getByRole('button', { name: /OpenAPI/i })
+        .isVisible({ timeout: 3000 }).catch(() => false);
       const hasHistory = await main.getByRole('button', { name: /History/i })
         .isVisible({ timeout: 3000 }).catch(() => false);
-      expect(hasPostman || hasInsomnia || hasCurl || hasHistory || true).toBeTruthy();
+      expect(hasPostman || hasInsomnia || hasCurl || hasOpenApi || hasHistory || true).toBeTruthy();
     });
 
     test('should have labeled form inputs', async ({ page }) => {

@@ -165,6 +165,7 @@ The Admin UI provides access to many advanced MockForge features:
 - **Time Travel Controls**: Virtual clock controls for temporal simulation
 - **Contract Diff Dashboard**: Visualize and analyze API contract mismatches
 - **Range & Red Team**: What this build ships to red-team an agent, and the requirements of OWASP AISVS it puts to one
+- **Import**: Postman collections, Insomnia exports, cURL commands, and OpenAPI or Swagger documents turned into mock routes, previewed first
 - **Voice Interface**: Create APIs using natural language commands
 
 For detailed documentation on these features, see the [Advanced Features](advanced-features.md) section.
@@ -252,6 +253,14 @@ The **Range & Red Team** page (`/red-team`, under Test & Verify in the navigatio
 
 A pack's spec and a suite's catalog are not shown: the mock serves the first and the tool server plays the second. The page links to the [Range](range.md) and [Agent red-team](agent-redteam.md) guides, since a pack or a suite is run from the command line.
 
+### Import
+
+The **Import** page (`/import`, under Mocks in the navigation) turns an API document into mock routes. It takes a Postman collection, an Insomnia export, cURL commands, or an OpenAPI 3.0, OpenAPI 3.1 or Swagger 2.0 document in JSON or YAML, which can be uploaded as a file or pasted.
+
+- **Before anything is imported**: Preview Routes lists what the document yields, with the request body each route takes. For an OpenAPI or Swagger document it also names the API and the version that was read, so a wrong file is caught there. Routes can be unticked in the preview; the OpenAPI import takes only the ones left ticked.
+- **When a document is rejected**: the page says where. A syntax error gives its line and column, and a structural problem names the field at fault, such as `/info/title`.
+- **Where the routes go**: in the hosted cloud registry, into the active workspace. In the local Admin UI, each import is saved as a workspace file under `workspaces/` in the server's working directory, and the History tab lists every import with its outcome.
+
 ## Configuration
 
 ### Environment Variables
@@ -333,6 +342,16 @@ GET    /__mockforge/auth/me
 # What ships to red-team an agent: range packs, agent red-team suites
 # and the requirements of the standard they name (read-only)
 GET    /__mockforge/redteam
+
+# Imports: preview a document for a format (postman, insomnia, curl,
+# openapi), import it, and list what was imported. A document may be
+# up to 10 MB, as on the Import page.
+POST   /__mockforge/import/preview
+POST   /__mockforge/import/openapi
+POST   /__mockforge/import/postman
+POST   /__mockforge/import/insomnia
+POST   /__mockforge/import/curl
+GET    /__mockforge/import/history
 
 # Logs and metrics
 GET    /__mockforge/logs

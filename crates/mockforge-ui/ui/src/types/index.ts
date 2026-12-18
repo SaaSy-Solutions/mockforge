@@ -991,6 +991,10 @@ export interface ImportRequest {
   filename?: string;
   environment?: string;
   base_url?: string;
+  /** The format the document is imported as. Names the tab, so the server need not guess from the file name. */
+  format?: 'postman' | 'insomnia' | 'curl' | 'openapi';
+  /** Indexes into the preview's `routes` that are still ticked. Absent imports every route. */
+  selected_routes?: number[];
 }
 
 export interface ImportRoute {
@@ -1011,12 +1015,23 @@ export interface ImportRoute {
 // Export for use in other files
 export type { ImportRoute as ImportedRoute };
 
+/** What an OpenAPI or Swagger preview read off the document. */
+export interface ImportSpecInfo {
+  title: string;
+  version: string;
+  /** The dialect and version as written, such as "OpenAPI 3.0.3" or "Swagger 2.0". */
+  spec_type: string;
+}
+
 export interface ImportResponse {
   success: boolean;
   routes?: ImportRoute[];
   variables?: Record<string, string>;
   warnings: string[];
   error?: string;
+  /** What the server says about an import that worked. */
+  message?: string;
+  spec?: ImportSpecInfo;
 }
 
 export interface ImportToWorkspaceRequest {

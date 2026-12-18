@@ -1,0 +1,106 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Claims Processing API",
+    "version": "2.5.0",
+    "summary": "Claims intake for partners",
+    "description": "OpenAPI 3.1 edition of the claims contract."
+  },
+  "jsonSchemaDialect": "https://json-schema.org/draft/2020-12/schema",
+  "webhooks": {},
+  "paths": {
+    "/claims/{claimId}/reserve": {
+      "parameters": [{ "$ref": "#/components/parameters/ClaimId" }],
+      "put": {
+        "operationId": "setReserve",
+        "summary": "Set the reserve amount",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/ReserveUpdate" },
+              "example": {
+                "amount": { "currency": "USD", "value": 2500 },
+                "reason": "Initial estimate"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The updated reserve",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Reserve" } } }
+          },
+          "404": {
+            "description": "No claim with that identifier",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } }
+          }
+        }
+      }
+    },
+    "/claims/{claimId}/reserve/history": {
+      "parameters": [{ "$ref": "#/components/parameters/ClaimId" }],
+      "get": {
+        "operationId": "listReserveHistory",
+        "summary": "List every change made to the reserve",
+        "responses": {
+          "200": {
+            "description": "Reserve changes, oldest first",
+            "content": {
+              "application/json": {
+                "schema": { "type": "array", "items": { "$ref": "#/components/schemas/Reserve" } }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "parameters": {
+      "ClaimId": {
+        "name": "claimId",
+        "in": "path",
+        "required": true,
+        "schema": { "type": "string", "format": "uuid" }
+      }
+    },
+    "schemas": {
+      "Reserve": {
+        "type": "object",
+        "required": ["amount"],
+        "properties": {
+          "amount": { "$ref": "#/components/schemas/MoneyAmount" },
+          "reason": { "type": ["string", "null"] },
+          "approvedBy": { "type": ["string", "null"] },
+          "kind": { "const": "manual" },
+          "changedAt": { "type": "string", "format": "date-time", "examples": ["2026-12-01T10:15:00Z"] }
+        }
+      },
+      "ReserveUpdate": {
+        "type": "object",
+        "required": ["amount"],
+        "properties": {
+          "amount": { "$ref": "#/components/schemas/MoneyAmount" },
+          "reason": { "type": ["string", "null"], "maxLength": 200 }
+        }
+      },
+      "MoneyAmount": {
+        "type": "object",
+        "required": ["currency", "value"],
+        "properties": {
+          "currency": { "type": "string", "enum": ["USD", "EUR", "GBP"] },
+          "value": { "type": "number", "minimum": 0 }
+        }
+      },
+      "ErrorResponse": {
+        "type": "object",
+        "required": ["code", "message"],
+        "properties": {
+          "code": { "type": "string" },
+          "message": { "type": "string" }
+        }
+      }
+    }
+  }
+}
