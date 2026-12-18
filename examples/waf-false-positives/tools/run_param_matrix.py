@@ -47,7 +47,7 @@ def send(target, item, phase, location, timeout, context):
         with urllib.request.urlopen(request, timeout=timeout, context=context) as response:
             return {"uri": uri_number, "phase": phase, "location": location, "status": response.status, "error": None}
     except urllib.error.HTTPError as error:
-        return {"uri": uri_number, "phase": phase, "location": location, "status": error.code, "error": str(error)}
+        return {"uri": uri_number, "phase": phase, "location": location, "status": error.code, "error": None}
     except Exception as error:  # Network/TLS/timeouts are results, not a reason to stop.
         return {"uri": uri_number, "phase": phase, "location": location, "status": None, "error": str(error)}
 

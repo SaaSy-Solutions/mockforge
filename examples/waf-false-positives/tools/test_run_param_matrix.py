@@ -128,6 +128,32 @@ class ParamMatrixTests(unittest.TestCase):
         self.assertIsNone(by_uri[3]["error"])
         self.assertEqual(summary, "phase=clean location=query passed=2 blocked=0 errors=1")
 
+    def test_http_block_status_is_blocked_not_error(self):
+        def opener(request, timeout, context):
+            if "/waf-fp/uri2" in request.full_url:
+                raise urllib.error.HTTPError(request.full_url, 403, "Forbidden", {}, None)
+            return Response()
+
+        with tempfile.TemporaryDirectory() as directory:
+            output = pathlib.Path(directory) / "matrix.jsonl"
+            args = [
+                "--target", "http://waf.test",
+                "--phase", "attack",
+                "--uri-start", "1",
+                "--uri-end", "2",
+                "--param-start", "1",
+                "--param-end", "1",
+                "--output", str(output),
+            ]
+            with mock.patch.object(matrix.urllib.request, "urlopen", side_effect=opener):
+                summary = invoke_cli(args)
+            rows = [json.loads(line) for line in output.read_text(encoding="utf-8").splitlines()]
+
+        by_uri = {row["uri"]: row for row in rows}
+        self.assertEqual(by_uri[2]["status"], 403)
+        self.assertIsNone(by_uri[2]["error"])
+        self.assertEqual(summary, "phase=attack location=query passed=1 blocked=1 errors=0")
+
     def test_insecure_disables_certificate_verification(self):
         contexts = []
 
