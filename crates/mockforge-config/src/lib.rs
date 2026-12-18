@@ -230,6 +230,10 @@ pub struct GrpcConfig {
     pub proto_dir: Option<String>,
     /// TLS configuration
     pub tls: Option<TlsConfig>,
+    /// The real gRPC service that calls to methods no proto file holds are
+    /// sent to. With none, those calls are answered with `UNIMPLEMENTED`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub passthrough: Option<String>,
 }
 
 impl Default for GrpcConfig {
@@ -240,6 +244,7 @@ impl Default for GrpcConfig {
             host: "0.0.0.0".to_string(),
             proto_dir: None,
             tls: None,
+            passthrough: None,
         }
     }
 }

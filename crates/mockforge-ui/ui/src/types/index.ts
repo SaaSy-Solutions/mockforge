@@ -95,6 +95,12 @@ export interface RequestLog {
   headers: Record<string, string>;
   response_size_bytes: number;
   error_message?: string;
+  /** `HTTP`, `WebSocket` or `gRPC`. A gRPC entry carries a gRPC status in `status_code`. */
+  server_type?: string;
+  /** The call was forwarded to a real service instead of being mocked */
+  proxied?: boolean;
+  /** The real service a forwarded call was sent to */
+  passthrough_target?: string;
 }
 
 export interface LogFilter {

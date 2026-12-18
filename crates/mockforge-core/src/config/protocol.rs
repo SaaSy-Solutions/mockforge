@@ -226,6 +226,12 @@ pub struct GrpcConfig {
     /// `match` block are catch-all rules.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub overrides: Vec<GrpcOverride>,
+    /// The real gRPC service that calls to methods no proto file holds are
+    /// sent to, such as `http://localhost:50051`. With none, those calls are
+    /// answered with `UNIMPLEMENTED`. Methods the proto files hold are mocked
+    /// either way.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub passthrough: Option<String>,
 }
 
 impl Default for GrpcConfig {
@@ -237,6 +243,7 @@ impl Default for GrpcConfig {
             proto_dir: None,
             tls: None,
             overrides: Vec::new(),
+            passthrough: None,
         }
     }
 }

@@ -761,6 +761,13 @@ pub(crate) fn get_env_var_definitions() -> Vec<EnvVarDef> {
             required: false,
         },
         EnvVarDef {
+            name: "MOCKFORGE_GRPC_PASSTHROUGH",
+            category: "server",
+            default: "",
+            description: "The real gRPC service that calls to methods which are not mocked are sent to, such as http://localhost:50052",
+            required: false,
+        },
+        EnvVarDef {
             name: "MOCKFORGE_ADMIN_PORT",
             category: "server",
             default: "9080",

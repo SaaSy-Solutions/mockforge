@@ -14,6 +14,7 @@ async fn test_http_bridge_creation() {
         http_bridge: Some(Default::default()),
         tls: None,
         overrides: vec![],
+        passthrough: None,
     };
 
     // Discover services
@@ -31,6 +32,7 @@ async fn test_http_bridge_creation() {
         http_bridge: None, // Disable bridge
         tls: None,
         overrides: vec![],
+        passthrough: None,
     };
 
     // Test that gRPC-only server can be started (but don't actually start it due to port conflicts)

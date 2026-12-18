@@ -68,6 +68,16 @@ pub struct RequestLog {
     pub response_size_bytes: u64,
     /// Error message (if any)
     pub error_message: Option<String>,
+    /// The server that took the request: `HTTP`, `WebSocket` or `gRPC`. A gRPC
+    /// entry carries a gRPC status in `status_code`, not an HTTP one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server_type: Option<String>,
+    /// The request was forwarded to a real service instead of being mocked
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub proxied: bool,
+    /// The real service a forwarded request was sent to
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub passthrough_target: Option<String>,
 }
 
 /// System information
@@ -1242,10 +1252,52 @@ mod tests {
             headers: HashMap::new(),
             response_size_bytes: 1024,
             error_message: None,
+            server_type: None,
+            proxied: false,
+            passthrough_target: None,
         };
 
         assert_eq!(log.id, "req-123");
         assert_eq!(log.status_code, 200);
+    }
+
+    #[test]
+    fn a_request_log_carries_the_server_that_took_it_and_the_mark_of_a_forwarded_call() {
+        let mut log = RequestLog {
+            id: "req-5".to_string(),
+            timestamp: chrono::Utc::now(),
+            method: "real.Greeter/SayHello".to_string(),
+            path: "/real.Greeter/SayHello".to_string(),
+            status_code: 5,
+            response_time_ms: 3,
+            client_ip: None,
+            user_agent: None,
+            headers: HashMap::new(),
+            response_size_bytes: 23,
+            error_message: Some("no one is called missing".to_string()),
+            server_type: Some("gRPC".to_string()),
+            proxied: true,
+            passthrough_target: Some("http://localhost:50052".to_string()),
+        };
+
+        let json = serde_json::to_value(&log).expect("the entry serializes");
+        assert_eq!(json["server_type"], "gRPC");
+        assert_eq!(json["proxied"], true);
+        assert_eq!(json["passthrough_target"], "http://localhost:50052");
+        let read: RequestLog = serde_json::from_value(json).expect("the entry reads back");
+        assert!(read.proxied);
+        assert_eq!(read.passthrough_target.as_deref(), Some("http://localhost:50052"));
+
+        // An entry written before these fields existed still reads, as one of the HTTP server that was not forwarded.
+        log.server_type = None;
+        log.proxied = false;
+        log.passthrough_target = None;
+        let json = serde_json::to_value(&log).expect("the entry serializes");
+        assert!(json.get("server_type").is_none());
+        assert!(json.get("proxied").is_none());
+        let read: RequestLog = serde_json::from_value(json).expect("the entry reads back");
+        assert_eq!(read.server_type, None);
+        assert!(!read.proxied);
     }
 
     // ==================== SystemInfo Tests ====================

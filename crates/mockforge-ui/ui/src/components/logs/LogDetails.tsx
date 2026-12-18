@@ -1,4 +1,5 @@
 import { Button } from '../ui/button';
+import { callSucceeded, formatStatus, isGrpcCall } from '../../utils/requestLog';
 import type { RequestLog } from '../../types';
 
 interface LogDetailsProps {
@@ -22,13 +23,20 @@ export function LogDetails({ log, onClose }: LogDetailsProps) {
     return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
   };
 
-  const getStatusColor = (statusCode: number) => {
+  const getStatusColor = (log: RequestLog) => {
+    // A gRPC status is not an HTTP one: OK is 0 and every other code is a failure.
+    if (isGrpcCall(log)) {
+      return callSucceeded(log) ? 'text-success-600' : 'text-danger-600';
+    }
+    const statusCode = log.status_code;
     if (statusCode >= 200 && statusCode < 300) return 'text-success-600';
     if (statusCode >= 300 && statusCode < 400) return 'text-info-600';
     if (statusCode >= 400 && statusCode < 500) return 'text-warning-600';
     if (statusCode >= 500) return 'text-danger-600';
     return 'text-gray-600';
   };
+
+  const statusLabel = isGrpcCall(log) ? `${formatStatus(log)} (${log.status_code})` : String(log.status_code);
 
   return (
     <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50">
@@ -51,9 +59,9 @@ export function LogDetails({ log, onClose }: LogDetailsProps) {
           {/* Request Overview */}
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
             <div className="space-y-1">
-              <div className="text-xs text-muted-foreground">Status Code</div>
-              <div className={`text-lg font-semibold ${getStatusColor(log.status_code)}`}>
-                {log.status_code}
+              <div className="text-xs text-muted-foreground">{isGrpcCall(log) ? 'gRPC Status' : 'Status Code'}</div>
+              <div className={`text-lg font-semibold ${getStatusColor(log)}`}>
+                {statusLabel}
               </div>
             </div>
             <div className="space-y-1">
@@ -75,6 +83,16 @@ export function LogDetails({ log, onClose }: LogDetailsProps) {
               </div>
             </div>
           </div>
+
+          {/* The real service the call was forwarded to */}
+          {log.proxied && (
+            <div className="space-y-2">
+              <h3 className="font-semibold text-sm">Proxied</h3>
+              <div className="p-3 bg-muted/50 rounded border font-mono text-sm break-all">
+                Not mocked here: forwarded to {log.passthrough_target ?? 'the real service'}
+              </div>
+            </div>
+          )}
 
           {/* Client Information */}
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">

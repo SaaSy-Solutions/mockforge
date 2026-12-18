@@ -1,5 +1,9 @@
 ## [Unreleased]
 
+### Added
+
+- **[Reality]** A gRPC call to a method that no proto file holds can go to the real service instead of being answered with `UNIMPLEMENTED`, so part of a service can be mocked and the rest left real. `grpc.passthrough` in the configuration file, or `MOCKFORGE_GRPC_PASSTHROUGH`, names that service, such as `http://localhost:50052`; with neither set, nothing changes. The call goes to the target as it arrived and its answer comes back as it was sent: nothing in between reads the message, so metadata and deadlines go through, and so does every kind of call, unary, server streaming, client streaming and bidirectional streaming, with a stream answered while it is still open. A method that the proto files hold is mocked either way. A target that cannot be reached is answered with `UNAVAILABLE` and a message that names it, and an `https://` target is reached over TLS with the certificate authorities of the system. A forwarded call is written to the request log with the status the real service answered with; the requests view of the admin UI marks it as Proxied and its details name the target. That view reads a gRPC status as one now: it shows the name of the status, `NOT_FOUND` rather than `5`, and gives `OK` the colour of a success, where its number, `0`, had the colour of an error. (#1875)
+
 ### Fixed
 
 - **[Cloud][DevX]** A token in an override rule's patch value, such as `"dana-qa-{{uuid}}"`, gets a fresh value on every response. Rules saved through the admin API, the Overrides page or a hosted mock's dashboard are stored as written, and their tokens were expanded only when the rule set `post_templating`, which the editor leaves off, so the response carried the literal template. Hosted mocks expand only the tokens that generate a value. Rule files are unchanged: their tokens are still expanded once at load. `post_templating: true` still also expands the rest of the body. (#1990)

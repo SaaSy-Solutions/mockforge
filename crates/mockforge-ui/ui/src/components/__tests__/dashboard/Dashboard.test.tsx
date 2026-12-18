@@ -460,6 +460,38 @@ describe('RequestLog', () => {
     expect(screen.getAllByText('/api/users').length).toBeGreaterThan(0);
   });
 
+  it('shows a forwarded gRPC call by the name of its status and marks it as proxied', () => {
+    mockUseLogs.mockReturnValue({
+      data: [
+        {
+          id: '1',
+          timestamp: '2024-01-01T12:00:00Z',
+          method: 'real.Greeter/SayHello',
+          path: '/real.Greeter/SayHello',
+          status_code: 0,
+          response_time_ms: 45,
+          server_type: 'gRPC',
+          proxied: true,
+          passthrough_target: 'http://localhost:50052',
+        },
+      ],
+      isLoading: false,
+      error: null,
+      refetch: vi.fn(),
+    } as any);
+
+    render(<RequestLog />);
+
+    // OK is the gRPC status 0, which on its own read as an error.
+    const statuses = screen.getAllByText('OK');
+    expect(statuses.length).toBeGreaterThan(0);
+    for (const status of statuses) {
+      expect(status).toHaveClass('text-success-700');
+      expect(status).not.toHaveClass('text-danger-700');
+    }
+    expect(screen.getAllByText('Proxied').length).toBeGreaterThan(0);
+  });
+
   it('filters logs by status family', async () => {
     mockUseLogs.mockReturnValue({
       data: [

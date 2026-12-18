@@ -364,6 +364,7 @@ All configuration options can be overridden using environment variables.
 | `MOCKFORGE_HTTP_HOST` | HTTP server host | `0.0.0.0` |
 | `MOCKFORGE_WS_PORT` | WebSocket server port | `3001` |
 | `MOCKFORGE_GRPC_PORT` | gRPC server port | `50051` |
+| `MOCKFORGE_GRPC_PASSTHROUGH` | The real gRPC service that calls to methods which are not mocked are sent to | `http://localhost:50052` |
 | `MOCKFORGE_ADMIN_PORT` | Admin UI port | `9080` |
 | `MOCKFORGE_ADMIN_ENABLED` | Enable admin UI | `true` |
 | `MOCKFORGE_LOG_LEVEL` | Log level | `debug` |

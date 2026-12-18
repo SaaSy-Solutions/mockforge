@@ -18,7 +18,7 @@ missing_docs = "deny"
 [dependencies]
 tokio = { workspace = true }
 tokio-stream = { version = "0.1", features = ["net"] }
-tonic = { version = "0.14", features = ["tls-ring", "transport"] }
+tonic = { version = "0.14", features = ["tls-ring", "tls-native-roots", "tls-webpki-roots", "transport"] }
 tonic-prost = "0.14"
 tonic-reflection = "0.14"
 tonic-health = "0.14"
@@ -26,6 +26,7 @@ prost = "0.14"
 prost-reflect = { workspace = true }
 prost-types = "0.14"
 http = "1.0"
+http-body = "1"
 futures = "0.3"
 futures-util = "0.3"
 rand = "0.9"

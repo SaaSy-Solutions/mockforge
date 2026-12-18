@@ -5,6 +5,7 @@
 import { render, screen, fireEvent } from '@testing-library/react';
 import { describe, it, expect } from 'vitest';
 import { LogEntry } from '../../logs/LogEntry';
+import { LogDetails } from '../../logs/LogDetails';
 import type { RequestLog } from '../../../types';
 
 const mockLog: RequestLog = {
@@ -95,5 +96,66 @@ describe('LogEntry', () => {
     // Should display time in locale format
     const timeRegex = /\d{1,2}:\d{2}:\d{2}/;
     expect(screen.getByText(timeRegex)).toBeInTheDocument();
+  });
+
+  it('shows a forwarded gRPC call by the name of its status and marks it as proxied', () => {
+    const forwarded: RequestLog = {
+      ...mockLog,
+      method: 'real.Greeter/SayHello',
+      path: '/real.Greeter/SayHello',
+      status_code: 0,
+      server_type: 'gRPC',
+      proxied: true,
+      passthrough_target: 'http://localhost:50052',
+    };
+    render(<LogEntry log={forwarded} />);
+
+    expect(screen.getByText('OK')).toHaveClass('text-success-600');
+    expect(screen.getByText('OK')).toHaveAttribute('title', 'gRPC status 0');
+    expect(screen.getByText('Proxied')).toHaveAttribute('title', 'http://localhost:50052');
+  });
+
+  it('shows a gRPC call that failed with the name of its status, as a failure', () => {
+    const failed = { ...mockLog, status_code: 14, server_type: 'gRPC', proxied: true };
+    render(<LogEntry log={failed} />);
+
+    expect(screen.getByText('UNAVAILABLE')).toHaveClass('text-danger-600');
+  });
+
+  it('leaves an HTTP request as it was, without the mark of a forwarded call', () => {
+    render(<LogEntry log={mockLog} />);
+
+    expect(screen.getByText('200')).toBeInTheDocument();
+    expect(screen.queryByText('Proxied')).not.toBeInTheDocument();
+  });
+});
+
+describe('LogDetails', () => {
+  const forwardedGrpcLog: RequestLog = {
+    ...mockLog,
+    method: 'real.Greeter/SayHello',
+    path: '/real.Greeter/SayHello',
+    status_code: 5,
+    response_size_bytes: 23,
+    server_type: 'gRPC',
+    proxied: true,
+    passthrough_target: 'http://localhost:50052',
+  };
+
+  it('names the gRPC status with its code and the service the call was forwarded to', () => {
+    render(<LogDetails log={forwardedGrpcLog} onClose={() => {}} />);
+
+    expect(screen.getByText('gRPC Status')).toBeInTheDocument();
+    expect(screen.getByText('NOT_FOUND (5)')).toHaveClass('text-danger-600');
+    expect(screen.getByText('Proxied')).toBeInTheDocument();
+    expect(screen.getByText('Not mocked here: forwarded to http://localhost:50052')).toBeInTheDocument();
+  });
+
+  it('shows an HTTP request by its status code, with nothing about a forwarded call', () => {
+    render(<LogDetails log={mockLog} onClose={() => {}} />);
+
+    expect(screen.getByText('Status Code')).toBeInTheDocument();
+    expect(screen.getByText('200')).toHaveClass('text-success-600');
+    expect(screen.queryByText('Proxied')).not.toBeInTheDocument();
   });
 });

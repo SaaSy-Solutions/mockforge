@@ -166,6 +166,7 @@ grpc:
   host: "0.0.0.0"  # Bind address
   proto_dir: null  # Directory containing .proto files
   tls: null        # TLS configuration (optional)
+  passthrough: null # The real gRPC service for calls to methods that are not mocked (optional)
 ```
 
 ## Admin UI Configuration

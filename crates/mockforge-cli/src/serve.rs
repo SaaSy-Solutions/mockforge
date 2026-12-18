@@ -3114,10 +3114,17 @@ pub async fn handle_serve(
             let grpc_enabled = config.grpc.enabled;
             let grpc_shutdown = shutdown_token.clone();
             if grpc_enabled && grpc_port != 0 {
+                let grpc_config = mockforge_grpc::DynamicGrpcConfig {
+                    passthrough: config.grpc.passthrough.clone(),
+                    ..Default::default()
+                };
                 tokio::spawn(async move {
                     println!("⚡ gRPC server listening on localhost:{}", grpc_port);
+                    if let Some(ref target) = grpc_config.passthrough {
+                        println!("⚡ gRPC calls to methods that are not mocked go to {}", target);
+                    }
                     tokio::select! {
-                        result = mockforge_grpc::start(grpc_port) => {
+                        result = mockforge_grpc::start_with_config(grpc_port, None, grpc_config) => {
                             result.map_err(|e| format!("gRPC server error: {}", e))
                         }
                         _ = grpc_shutdown.cancelled() => {

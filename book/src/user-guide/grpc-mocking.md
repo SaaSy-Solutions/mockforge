@@ -303,6 +303,7 @@ impl ServiceImplementation for CustomUserService {
 MOCKFORGE_PROTO_DIR=proto/   # Directory containing .proto files
 MOCKFORGE_GRPC_PORT=50051    # gRPC server port
 MOCKFORGE_GRPC_HOST=0.0.0.0  # Bind address
+MOCKFORGE_GRPC_PASSTHROUGH=  # The real gRPC service for calls that are not mocked, such as http://localhost:50052
 ```
 
 Per-protocol latency is configured via the chaos engine, not gRPC-specific
@@ -318,6 +319,7 @@ grpc:
   port: 50051
   host: "0.0.0.0"
   proto_dir: "proto/"
+  passthrough: null   # The real gRPC service for calls that are not mocked, such as http://localhost:50052
 ```
 
 Reflection is enabled by default at the runtime level via
@@ -328,6 +330,39 @@ library — there's no top-level YAML knob for it yet.
 For latency injection, partial-response simulation, or fault injection on
 gRPC calls, use the [chaos engine](./chaos-engineering.md) — it hooks every
 protocol with the same config surface.
+
+### Passthrough to a Real Service
+
+A call to a method that no proto file holds is answered with `UNIMPLEMENTED`.
+To mock part of a service and let the rest reach the real one, name that real
+service as the passthrough target:
+
+```yaml
+grpc:
+  enabled: true
+  port: 50051
+  passthrough: "http://localhost:50052"
+```
+
+The target can be given as an environment variable as well:
+
+```bash
+MOCKFORGE_GRPC_PASSTHROUGH=http://localhost:50052 mockforge serve --grpc-port 50051
+```
+
+With a target set, a call to a method that no proto file holds is sent to the
+target as it arrived, and its answer comes back as it was sent. Nothing in
+between reads the message, so metadata and deadlines go through, so does a
+compressed message, and so does every kind of call: unary, server streaming,
+client streaming and bidirectional streaming. A stream is answered while it is
+still open.
+
+- A method that the proto files hold is mocked, with or without a target.
+- An `https://` target is reached over TLS, with the certificate authorities of the system.
+- A target that cannot be reached is answered with `UNAVAILABLE` and a message that names it.
+- A forwarded call is written to the request log with the status the real service answered with. The requests view of the admin UI marks it as **Proxied** and names a gRPC status, `NOT_FOUND` rather than `5`.
+
+With no target, nothing changes: the call is answered with `UNIMPLEMENTED`.
 
 ## Streaming Support
 
