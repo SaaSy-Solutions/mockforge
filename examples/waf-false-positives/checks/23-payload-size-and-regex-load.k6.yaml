@@ -17,6 +17,9 @@
 # argument count"): limits of ModSecurity itself, not CRS signatures. The long
 # request line gets 414 from nginx before the WAF sees it.
 #
+# The original large XML and JSON escape cases remain unchanged. The *under-32k
+# cases provide valid regex-load examples for WAFs that stop body inspection at 32 KB.
+#
 # Regular-expression load: none of these bodies made stock CRS 3.3.5 or 4.31.0 run a
 # regular expression out of its PCRE match limit (SecPcreMatchLimit, 100000 as shipped),
 # not even with the limit lowered to 2000 (tools/crs_verify.py --pcre-limit). For what
@@ -188,6 +191,54 @@ custom_checks:
       X-Waf-Fp-Case: 'regex-json-unicode-escapes'
       Content-Type: 'application/json'
     body_file: '../bodies/regex-json-unicode-escapes.json'
+  # a JSON string of 5000 \u escapes, valid below a 32 KB body-processing limit.
+  # Body file regex-json-unicode-escapes-under-32k.json: 30,011 bytes
+  - name: 'custom:regex-json-unicode-escapes-under-32k'
+    method: POST
+    path: '/waf-fp/stress/regex-json-unicode-escapes-under-32k'
+    expected_status: 200
+    headers:
+      X-Waf-Fp-Case: 'regex-json-unicode-escapes-under-32k'
+      Content-Type: 'application/json'
+    body_file: '../bodies/regex-json-unicode-escapes-under-32k.json'
+  # a JSON string of 15,000 escaped quote and backslash characters, below 32 KB.
+  # Body file regex-json-escaped-quotes-under-32k.json: 30,011 bytes
+  - name: 'custom:regex-json-escaped-quotes-under-32k'
+    method: POST
+    path: '/waf-fp/stress/regex-json-escaped-quotes-under-32k'
+    expected_status: 200
+    headers:
+      X-Waf-Fp-Case: 'regex-json-escaped-quotes-under-32k'
+      Content-Type: 'application/json'
+    body_file: '../bodies/regex-json-escaped-quotes-under-32k.json'
+  # the same body as regex-json-escaped-quotes-under-32k, over PUT
+  - name: 'custom:regex-json-escaped-quotes-under-32k-put'
+    method: PUT
+    path: '/waf-fp/stress/regex-json-escaped-quotes-under-32k-put'
+    expected_status: 200
+    headers:
+      X-Waf-Fp-Case: 'regex-json-escaped-quotes-under-32k-put'
+      Content-Type: 'application/json'
+    body_file: '../bodies/regex-json-escaped-quotes-under-32k.json'
+  # an XML order with 220 items, attributes and entity references, below 32 KB.
+  # Body file regex-xml-220-items-under-32k.xml: 25,796 bytes
+  - name: 'custom:regex-xml-220-items-under-32k'
+    method: POST
+    path: '/waf-fp/stress/regex-xml-220-items-under-32k'
+    expected_status: 200
+    headers:
+      X-Waf-Fp-Case: 'regex-xml-220-items-under-32k'
+      Content-Type: 'application/xml'
+    body_file: '../bodies/regex-xml-220-items-under-32k.xml'
+  # the same body as regex-xml-220-items-under-32k, over PUT
+  - name: 'custom:regex-xml-220-items-under-32k-put'
+    method: PUT
+    path: '/waf-fp/stress/regex-xml-220-items-under-32k-put'
+    expected_status: 200
+    headers:
+      X-Waf-Fp-Case: 'regex-xml-220-items-under-32k-put'
+      Content-Type: 'application/xml'
+    body_file: '../bodies/regex-xml-220-items-under-32k.xml'
   # JSON nested 500 deep (600 is refused: see limit-json-nesting-depth-600).
   # Body file regex-json-nested-arrays.json: 1,001 bytes
   - name: 'custom:regex-json-nested-arrays'

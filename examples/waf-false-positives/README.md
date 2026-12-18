@@ -9,7 +9,7 @@ judge differently. Every payload here is benign and well-formed. Use them to
 find and tune rules that block real users.
 
 Asked for in [#79](https://github.com/SaaSy-Solutions/mockforge/issues/79).
-355 checks in 29 files.
+381 checks in 30 files.
 
 ## How to run
 
@@ -43,7 +43,9 @@ file suffix says which is which: `*.k6.yaml` for both executors,
 `*.native.yaml` for the default one.
 
 Files `24` and `25` test responses, so they need the pack's origin behind the
-WAF (see "Responses" below). Everything that used to need curl is a YAML
+WAF. Start the origin on a host the WAF can reach, and route `/waf-fp/` to it.
+When the WAF runs on another host or in another container, bind the origin to
+`0.0.0.0` and use an address reachable from the WAF. Everything that used to need curl is a YAML
 check: a non-JSON body on any method, two `Content-Type` lines, raw non-UTF-8
 bytes in the request target, and a multipart body under a custom top-level
 type. There is no `workarounds.sh` any more.
@@ -91,8 +93,8 @@ and the rule IDs that fired. It has four columns.
 
 All four run at paranoia level 1 with the stock thresholds: a request is
 blocked at an inbound anomaly score of 5, a response at an outbound score of 4.
-Of the 355 cases, CRS 3.3.5 and 3.3.10 each block 226 and 4.31.0 blocks 251: 218
-on all three, 8 only on the 3.3 line, 33 only on 4.31.0, and 96 on neither.
+Of the 381 cases, CRS 3.3.5 and 3.3.10 each block 237 and 4.31.0 blocks 263: 226
+on all three, 11 only on the 3.3 line, 37 only on 4.31.0, and 107 on neither.
 The two 3.3 releases agree on every case; the rules they list for a blocked
 request are not always the same.
 
@@ -100,6 +102,22 @@ request are not always the same.
 python3 tools/crs_verify.py --mockforge mockforge --start-crs --crs all --k6   # start stock CRS in Docker, run every file
 python3 tools/crs_verify.py --mockforge mockforge --target https://your-waf.example.com
 ```
+
+The verifier can compare directly with each stock version. To start one stock
+image and compare your WAF with that same version, use the version in both
+options:
+
+```bash
+python3 tools/crs_verify.py --mockforge mockforge --start-crs --crs 3.3.10
+python3 tools/crs_verify.py --mockforge mockforge --target https://your-waf.example.com --baseline 3.3.10
+python3 tools/crs_verify.py --mockforge mockforge --start-crs --crs 4.31.0
+python3 tools/crs_verify.py --mockforge mockforge --target https://your-waf.example.com --baseline 4.31.0
+```
+
+The first and third commands run the pack against stock CRS. The second and
+fourth run it against your WAF and compare each outcome with the chosen stock
+column. `--crs` selects only a container; `--baseline` selects only the
+comparison column.
 
 Without `--record` the first command fails when a case's outcome differs from
 the reference or a control is blocked. After changing the pack, run it with
@@ -117,6 +135,58 @@ blocks may pass yours, and the other way round; that is not a false positive.
 | `--pcre-limit N` | lower `SecPcreMatchLimit` of the stock containers and count the requests denied because a regular expression ran out |
 | `--target URL` | your own WAF, in blocking mode: prints, per file, which cases it blocks and how that differs from stock CRS (`--baseline`) |
 | `--insecure` | with `--target`: accept the WAF's certificate whatever it says (self-signed, an IP address), as `mockforge bench --insecure` does |
+
+### Large URI and parameter matrices
+
+`tools/run_param_matrix.py` streams one request at a time, so a run with tens of
+thousands of URIs does not keep the full request set in memory. Each URI gets
+the same numbered query parameter names and body parameter names. Run clean and
+keyword passes separately with the same ranges; only the parameter values and
+case header change between passes:
+
+```bash
+python3 tools/run_param_matrix.py --target https://your-waf.example.com \
+  --phase clean --uri-start 1 --uri-end 10000 --param-start 1 --param-end 2000
+python3 tools/run_param_matrix.py --target https://your-waf.example.com \
+  --phase attack --uri-start 1 --uri-end 10000 --param-start 1 --param-end 2000
+python3 tools/run_param_matrix.py --target https://your-waf.example.com \
+  --phase clean --uri-start 11000 --uri-end 12000 --param-start 1 --param-end 2000
+python3 tools/run_param_matrix.py --target https://your-waf.example.com \
+  --phase attack --uri-start 11000 --uri-end 12000 --param-start 1 --param-end 2000
+```
+
+The parameter end is inclusive. Each generated POST carries that many query
+parameters and the same number of `application/x-www-form-urlencoded` body
+parameters. Clean values are ordinary status prose; attack values contain the
+benign phrase `Union Station: select a seat from the map`, which stock CRS can
+match as SQLi. The target needs to accept POSTs on `/waf-fp/uri<N>`.
+
+### Response and streaming backends
+
+These two files test responses, so point the WAF's `/waf-fp/` upstream at the
+pack origin. For a WAF outside the local host, start the origin on a reachable
+interface:
+
+```bash
+python3 tools/origin.py --host 0.0.0.0 --port 8000
+```
+
+Then run either file through the WAF:
+
+```bash
+mockforge bench --conformance --conformance-custom checks/24-response-rules.k6.yaml \
+  --target https://your-waf.example.com --export-requests --output results/24-response-rules
+mockforge bench --conformance --conformance-custom checks/25-streaming.k6.yaml \
+  --target https://your-waf.example.com --export-requests --output results/25-streaming
+```
+
+For example, configure the WAF's backend as `http://<origin-host>:8000` for
+these paths. `tools/origin.py` is the backend for the response cases and is also
+needed to produce the chunked HTML, server-sent events, delayed long poll, byte
+ranges, and progressive media responses. MockForge is the client sending the
+checks through the WAF; no separate streaming client is needed. A plain
+`mockforge serve` process can answer mock routes, but these checks need the
+origin's exact stream timing, chunk framing, range responses, and bodies.
 
 ### How CRS decides
 
@@ -283,9 +353,10 @@ threshold.
 | `18-duplicate-content-type-lines.native.yaml` | two separate `Content-Type` lines, in order, over an identical JSON body, and over an XML, a 256-pair form, a YAML and a raw multipart (CRLF) body sent from `bodies/` | "Multiple Content-Type Request Headers" (CRS 920620); where the body matches only the second type, a 400 from rule 200002 as well | As for `08`: the payload matches one of the declared types and the backend parses it. `dup-ct-identical-json` is the clean case, two identical lines and nothing else to trip. |
 | `19-raw-bytes-in-request-target.native.yaml` | raw, unencoded bytes in the request target via `raw_path`: a lone `0xE9` and `C0 AF` in the query, in a query key and in the path, raw `"` in a JSON query value with keywords, and a control with the same quotes and no keyword | UTF-8 validation (CRS 920250), JSON-in-ARGS rules on a quote-bearing value (942190) | Legacy clients and hand-built URLs send these. See "Non-UTF-8 bytes" below for when a block is not a false positive. |
 | `20-uri-entropy.k6.yaml` | 13 URLs carrying opaque tokens: a presigned S3 URL, a JWT, a base64url path segment, content hashes in file names, a signed HLS playlist, UUIDs, cache-busting digests, a GeoJSON polygon as base64; each comment gives the entropy of its target (4.2 to 5.6 bits per character) | entropy rules; stock CRS has none and passes all 13 | The URLs of CDNs, video platforms, bundlers and OAuth callbacks look exactly like this. |
+| `29-uri-entropy-with-rules.k6.yaml` | Nine high-entropy request targets that also carry ordinary content matching a CRS signature: one positive from each of groups 920, 921, 930, 931, 932, 933, 934, 941 and 942 | each comment names the rule and version; the cases were measured on stock CRS 3.3.10 and 4.31.0 | Group 943 and 944 have no benign, paranoia-level-1 trigger in the existing reference set, so this file does not manufacture an attack-like example for them. |
 | `21-array-params.k6.yaml` | array and collection parameters: `items[0][name]`, `tags[]`, `items.0.name`, numeric keys, a repeated name, CSV, a JSON array or filter as one parameter, in the query and in form and JSON bodies; ten with plain values, six with prose in one element | on stock CRS only the six with prose (942270); the `*-plain` ones pass | Frameworks send these shapes. A block on a `*-plain` case is a block on the shape of the key. |
-| `22-chunked-requests.native.yaml` | keyword bodies sent with `Transfer-Encoding: chunked`: JSON in 7-byte chunks, one byte at a time, in one chunk; XML; a form with a chunk extension; YAML with a trailer field; GraphQL paced 150 ms apart; a multipart body. Each next to the same body sent whole (`whole-*`), plus two controls | exactly what its whole twin trips (stock CRS reassembles the body first: 942270, the 941 rules, 920420 for YAML and GraphQL). A chunked case that passes while its twin is blocked is a bypass | Streaming clients send bodies this way; the framing is not an attack. |
-| `23-payload-size-and-regex-load.k6.yaml` | 27 `regex-*` bodies without a keyword that make regular expressions read a lot (a JSON body just under 128 KB with 994 values, 500 form fields, 400 XML items, 8000 entity references, 30,000 escapes, arrays 500 deep, a word beginning with `select` 14,000 times), each content type for POST and PUT; 9 `limit-*` requests past the stock image's limits | the YAML and GraphQL ones by Content-Type (920420); `regex-json-brackets-and-parens` on the 3.3 releases only (933210); the `limit-*` ones by ModSecurity's own limits (400, 414) | Large and dense bodies are ordinary API traffic. The `limit-*` ones show where the WAF stops reading: a 400 "failed to parse" is not a rule match. |
+| `22-chunked-requests.native.yaml` | keyword bodies sent with `Transfer-Encoding: chunked`, including six clean/keyword pairs over 32 KB for URL-encoded, JSON, XML, multipart, YAML-in-JSON and GraphQL-over-JSON request bodies | CRS 3.3.10 and 4.31.0 pass the four clean form/JSON/XML/multipart requests and block the keyword twins by 942270. The JSON envelopes containing YAML and GraphQL also pass clean and block keyword values by 942270. CRS requires an allowed media type; raw `text/yaml` and `application/graphql` bodies are blocked on their content type alone (920420), as shown by `00` | The bodies are larger than 32 KB, below the stock CRS 128 KB request body limit, and chunked in 8 KB pieces. |
+| `23-payload-size-and-regex-load.k6.yaml` | 32 `regex-*` bodies without a keyword that make regular expressions read a lot, including under-32-KB versions of the escaped JSON and XML cases, plus 9 `limit-*` requests past stock image limits | raw YAML and GraphQL types by Content-Type (920420); `regex-json-brackets-and-parens` on the 3.3 releases only (933210); `limit-*` requests by ModSecurity or nginx limits (400, 414); all five under-32-KB counterparts pass on both requested CRS versions | The original large bodies remain unchanged. Use the smaller counterparts when a WAF stops body inspection at 32 KB, so parser truncation does not hide the regex-load behavior. |
 | `24-response-rules.k6.yaml` | 12 pages a backend legitimately serves whose text looks like a leak: a doc page with a Java stack trace, a servlet tutorial, a help-center article quoting database errors, a directory listing, a phpinfo-style status page, a PHP tutorial, an IIS runbook, an ASP.NET error page, a PHP web-shell awareness page, a Ruby backtrace, a log tail; plus two controls | stock CRS denies 5 on 3.3.5 and 3.3.10 and 9 on 4.31.0, by its response rules (950 to 956); see "Responses" | Response rules cannot tell a page about errors from a page leaking them. |
 | `25-streaming.k6.yaml` | 10 streaming responses: a 1.2 MB video segment, a progressive download, a 200 KB article in chunks, server-sent events, a 2.5 s long poll, three byte-range requests (206), a POST with a body asking for a range, a HEAD | nothing on stock CRS | A WAF that buffers, cuts or rewrites responses breaks video and feeds. |
 | `26-crs-3-3-vs-4-31.k6.yaml` | four `v33-*` requests that only CRS 3.3.5 and 3.3.10 flag and eighteen `v4-*` that only 4.31.0 flags, each comment naming the rule; one control | one version line each, in both directions | These are the cases where upgrading CRS, or staying on it, turns a false positive on or off. |

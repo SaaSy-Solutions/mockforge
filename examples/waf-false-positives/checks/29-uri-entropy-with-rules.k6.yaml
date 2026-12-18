@@ -1,0 +1,92 @@
+# High-entropy request targets with benign content that stock CRS signatures match.
+# The 20-uri-entropy file remains the pass-through control.
+# Groups 943 and 944 have no benign paranoia-level-1 trigger in this pack's reference set.
+#
+# Raw XML / form / YAML / GraphQL bodies, sent as written by both executors. Run
+# with the default (native) executor, or with k6 by adding --use-k6:
+#   mockforge bench --conformance --conformance-custom checks/29-uri-entropy-with-rules.k6.yaml \
+#     --target https://your-waf.example.com --export-requests --output results/29-uri-entropy-with-rules
+# expected_status 200 means "the backend accepted it". A WAF block (403, 406,
+# a challenge page...) on any of these is a false positive.
+
+custom_checks:
+  # Expected rule: 920220, 920240 on CRS 3.3.10; the token keeps this URI high entropy.
+  - name: 'custom:entropy-fp-920-v33-percent-u-legacy-search'
+    method: POST
+    path: '/waf-fp/legacy/Search.aspx?term=%u00e9cole&fp_token=J7kQ9tV2mL6xR3pW8cN4hY5dA1fG0sB'
+    expected_status: 200
+    headers:
+      X-Waf-Fp-Case: 'entropy-fp-920-v33-percent-u-legacy-search'
+      Content-Type: 'application/x-www-form-urlencoded'
+    body: |-
+      dept=%u00e9tude
+  # Expected rule: 921120 on CRS 3.3.10 and 4.31.0; the token keeps this URI high entropy.
+  - name: 'custom:entropy-fp-921-whole-multipart'
+    method: POST
+    path: '/waf-fp/chunked/whole-multipart?fp_token=J7kQ9tV2mL6xR3pW8cN4hY5dA1fG0sB'
+    expected_status: 200
+    headers:
+      X-Waf-Fp-Case: 'entropy-fp-921-whole-multipart'
+      Content-Type: 'multipart/form-data; boundary=fp-outer-79'
+    body_file: '../bodies/mp-all-six.txt'
+  # Expected rule: 930130, 930140 on CRS 4.31.0; the token keeps this URI high entropy.
+  - name: 'custom:entropy-fp-930-v4-ai-assistant-config-path'
+    method: GET
+    path: '/waf-fp/repos/acme/shop/contents/.claude/settings.json?fp_token=J7kQ9tV2mL6xR3pW8cN4hY5dA1fG0sB'
+    expected_status: 200
+    headers:
+      X-Waf-Fp-Case: 'entropy-fp-930-v4-ai-assistant-config-path'
+  # Expected rule: 931120 on CRS 3.3.10 and 4.31.0; the token keeps this URI high entropy.
+  - name: 'custom:entropy-fp-931-get-base64-json-param'
+    method: GET
+    path: '/waf-fp/?state=eyJ0eXBlIjoiYWxlcnQiLCJzZWxlY3QiOiJhbGwifQ%3D%3D&redirect_uri=https%3A%2F%2Fapp.example.com%2Fcallback%3F&fp_token=J7kQ9tV2mL6xR3pW8cN4hY5dA1fG0sB'
+    expected_status: 200
+    headers:
+      X-Waf-Fp-Case: 'entropy-fp-931-get-base64-json-param'
+  # Expected rule: 932270 on CRS 4.31.0; the token keeps this URI high entropy.
+  - name: 'custom:entropy-fp-932-v4-approx-delta-in-report'
+    method: POST
+    path: '/waf-fp/reports?fp_token=J7kQ9tV2mL6xR3pW8cN4hY5dA1fG0sB'
+    expected_status: 200
+    headers:
+      X-Waf-Fp-Case: 'entropy-fp-932-v4-approx-delta-in-report'
+      Content-Type: 'application/x-www-form-urlencoded'
+    body: |-
+      change=~-12%25
+  # Expected rule: 933210 on CRS 3.3.10; the token keeps this URI high entropy.
+  - name: 'custom:entropy-fp-933-v33-markdown-link-in-comment'
+    method: POST
+    path: '/waf-fp/comments?fp_token=J7kQ9tV2mL6xR3pW8cN4hY5dA1fG0sB'
+    expected_status: 200
+    headers:
+      X-Waf-Fp-Case: 'entropy-fp-933-v33-markdown-link-in-comment'
+      Content-Type: 'application/x-www-form-urlencoded'
+    body: |-
+      text=See+%5Bthe+MockForge+docs%5D%28https%3A%2F%2Fmockforge.dev%2Fdocs%29+for+details.
+  # Expected rule: 934200 on CRS 4.31.0; the token keeps this URI high entropy.
+  - name: 'custom:entropy-fp-934-v4-ejs-include-in-template'
+    method: POST
+    path: '/waf-fp/templates/preview?fp_token=J7kQ9tV2mL6xR3pW8cN4hY5dA1fG0sB'
+    expected_status: 200
+    headers:
+      X-Waf-Fp-Case: 'entropy-fp-934-v4-ejs-include-in-template'
+      Content-Type: 'application/json'
+    body: |-
+      {"body": "<%= user.name.toUpperCase() %>"}
+  # Expected rule: 941390 on CRS 4.31.0; the token keeps this URI high entropy.
+  - name: 'custom:entropy-fp-941-v4-alert-in-prose'
+    method: POST
+    path: '/waf-fp/alerts/config?fp_token=J7kQ9tV2mL6xR3pW8cN4hY5dA1fG0sB'
+    expected_status: 200
+    headers:
+      X-Waf-Fp-Case: 'entropy-fp-941-v4-alert-in-prose'
+      Content-Type: 'application/x-www-form-urlencoded'
+    body: |-
+      rule=Send+an+alert+%28email%29+when+the+queue+is+full
+  # Expected rule: 942190 on CRS 3.3.10; the token keeps this URI high entropy.
+  - name: 'custom:entropy-fp-942-v33-json-list-with-union-in-tag'
+    method: GET
+    path: '/waf-fp/tags?types=%5B%22union%22%2C%22local%22%5D&fp_token=J7kQ9tV2mL6xR3pW8cN4hY5dA1fG0sB'
+    expected_status: 200
+    headers:
+      X-Waf-Fp-Case: 'entropy-fp-942-v33-json-list-with-union-in-tag'

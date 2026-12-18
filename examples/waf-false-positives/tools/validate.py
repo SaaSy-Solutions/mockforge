@@ -256,9 +256,12 @@ def validate_path(c, where):
     if path != "/waf-fp" and not path.startswith(("/waf-fp/", "/waf-fp?")):
         raise ValueError("path must start with /waf-fp")
     q = urlsplit(path).query
-    if current["file"].startswith("20-"):
-        # URI entropy (#79): every target of file 20 must be a high-entropy string.
-        entropies.append(entropy(path))
+    if current["file"].startswith(("20-", "29-")):
+        # The original entropy-only examples and the rule-bearing variants use opaque URI tokens.
+        value = entropy(path)
+        entropies.append(value)
+        if current["file"].startswith("29-") and value < 4.2:
+            fail(where, f"URI entropy is {value:.2f} bits per character; expected at least 4.2")
     if not q:
         return
     stats["queries"] += 1
