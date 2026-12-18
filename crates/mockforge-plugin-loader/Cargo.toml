@@ -39,8 +39,8 @@ uuid.workspace = true
 regex.workspace = true
 
 # WebAssembly runtime for plugin execution
-wasmtime = "36.0.21"
-wasmtime-wasi = "36.0.21"
+wasmtime = "36.0.25"
+wasmtime-wasi = "36.0.25"
 wasmparser = "0.239"
 
 # Plugin communication

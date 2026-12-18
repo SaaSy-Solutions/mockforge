@@ -41,8 +41,8 @@ uuid.workspace = true
 chrono.workspace = true
 
 # WebAssembly runtime for plugin execution
-wasmtime = "36.0.21"
-wasmtime-wasi = "36.0.21"
+wasmtime = "36.0.25"
+wasmtime-wasi = "36.0.25"
 
 # Plugin communication
 wit-bindgen = "0.46"
