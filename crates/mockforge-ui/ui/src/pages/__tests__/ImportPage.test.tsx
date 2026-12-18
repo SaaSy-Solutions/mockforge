@@ -10,9 +10,18 @@ import type { ImportResponse } from '../../services/api';
 import {
   usePreviewImport,
   useImportPostman,
+  useImportOpenApi,
   useClearImportHistory,
   useImportHistory,
 } from '../../hooks/useApi';
+import { toast } from 'sonner';
+import { authenticatedFetch } from '../../utils/apiClient';
+// The same claims API the Rust import tests read (`crates/mockforge-ui/src/handlers/import_spec.rs`).
+import claimsApiSpec from '../../../../tests/fixtures/openapi/claims-api.yaml?raw';
+
+vi.mock('../../utils/apiClient', () => ({
+  authenticatedFetch: vi.fn(),
+}));
 
 const mockPreviewResponse: ImportResponse = {
   success: true,
@@ -64,6 +73,7 @@ vi.mock('../../hooks/useApi', () => ({
   useImportPostman: vi.fn(() => ({ mutateAsync: vi.fn(), isPending: false })),
   useImportInsomnia: vi.fn(() => ({ mutateAsync: vi.fn(), isPending: false })),
   useImportCurl: vi.fn(() => ({ mutateAsync: vi.fn(), isPending: false })),
+  useImportOpenApi: vi.fn(() => ({ mutateAsync: vi.fn(), isPending: false })),
   usePreviewImport: vi.fn(() => ({ mutateAsync: vi.fn(), isPending: false })),
   useImportHistory: vi.fn(() => ({ data: mockImportHistory, isLoading: false, error: null })),
   useClearImportHistory: vi.fn(() => ({ mutate: vi.fn(), isPending: false })),
@@ -99,7 +109,11 @@ describe('ImportPage', () => {
     render(<ImportPage />, { wrapper: createWrapper() });
 
     expect(screen.getByText('Import API Collections')).toBeInTheDocument();
-    expect(screen.getByText('Import routes from Postman, Insomnia, or cURL commands')).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        'Import routes from Postman, Insomnia, cURL commands, or an OpenAPI or Swagger spec',
+      ),
+    ).toBeInTheDocument();
   });
 
   it('displays format tabs', () => {
@@ -428,6 +442,444 @@ describe('ImportPage', () => {
 
     expect(screen.getByText('No Import History')).toBeInTheDocument();
     expect(screen.getByText(/Your import history will appear here/)).toBeInTheDocument();
+  });
+
+  describe('OpenAPI', () => {
+    /** What the admin server sends back for the claims spec, cut to three routes. */
+    const openApiPreview: ImportResponse = {
+      success: true,
+      warnings: [],
+      variables: {},
+      spec: { title: 'Claims Processing API', version: '2.4.1', spec_type: 'OpenAPI 3.0.3' },
+      routes: [
+        {
+          method: 'GET',
+          path: '/claims',
+          status_code: 200,
+          response: {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+            body: '{"items":[]}',
+          },
+        },
+        {
+          method: 'POST',
+          path: '/claims',
+          body: '{"policyNumber":"POL-778812"}',
+          status_code: 201,
+          response: {
+            status: 201,
+            headers: { 'Content-Type': 'application/json' },
+            body: '{"claimId":"c-1"}',
+          },
+        },
+        {
+          method: 'GET',
+          path: '/claims/:claimId',
+          status_code: 200,
+          response: {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+            body: '{"claimId":"c-1"}',
+          },
+        },
+      ],
+    };
+
+    const jsonResponse = (body: unknown) =>
+      ({ ok: true, status: 200, json: async () => body }) as Response;
+
+    /** Open the OpenAPI tab in paste mode with the claims spec in the box. */
+    const openPreview = async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'OpenAPI' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Paste spec' }));
+      fireEvent.change(screen.getByLabelText('OpenAPI or Swagger specification'), {
+        target: { value: claimsApiSpec },
+      });
+    };
+
+    const previewing = () => {
+      vi.mocked(usePreviewImport).mockReturnValue({
+        mutateAsync: vi.fn().mockResolvedValue(openApiPreview),
+        isPending: false,
+      } as never);
+    };
+
+    it('is one of the formats and says what it takes', () => {
+      render(<ImportPage />, { wrapper: createWrapper() });
+
+      fireEvent.click(screen.getByRole('button', { name: 'OpenAPI' }));
+
+      expect(screen.getByText(/Drop OpenAPI or Swagger Spec here/)).toBeInTheDocument();
+      expect(
+        screen.getByText(/OpenAPI 3\.0, OpenAPI 3\.1 or Swagger 2\.0 spec \(JSON or YAML\)/),
+      ).toBeInTheDocument();
+      // A spec carries its own servers, so there is no base URL to override.
+      expect(screen.queryByPlaceholderText('e.g., https://api.example.com')).not.toBeInTheDocument();
+    });
+
+    it('accepts JSON and YAML spec files', () => {
+      render(<ImportPage />, { wrapper: createWrapper() });
+
+      fireEvent.click(screen.getByRole('button', { name: 'OpenAPI' }));
+
+      const input = document.getElementById('file-upload-openapi') as HTMLInputElement;
+      expect(input.accept).toBe('.json,.yaml,.yml');
+    });
+
+    it('takes an uploaded spec file', async () => {
+      const previewMock = vi.fn().mockResolvedValue(openApiPreview);
+      vi.mocked(usePreviewImport).mockReturnValue({
+        mutateAsync: previewMock,
+        isPending: false,
+      } as never);
+      render(<ImportPage />, { wrapper: createWrapper() });
+
+      fireEvent.click(screen.getByRole('button', { name: 'OpenAPI' }));
+      const file = new File([claimsApiSpec], 'claims-api.yaml', { type: 'text/yaml' });
+      const input = document.getElementById('file-upload-openapi') as HTMLInputElement;
+      Object.defineProperty(input, 'files', { value: [file], writable: false });
+      fireEvent.change(input);
+      await waitFor(() => expect(screen.getByText(/Selected: claims-api.yaml/)).toBeInTheDocument());
+
+      fireEvent.click(screen.getByText('Preview Routes'));
+
+      await waitFor(() =>
+        expect(previewMock).toHaveBeenCalledWith(
+          expect.objectContaining({
+            content: claimsApiSpec,
+            filename: 'claims-api.yaml',
+            format: 'openapi',
+          }),
+        ),
+      );
+    });
+
+    it('takes a pasted spec, with no file', async () => {
+      const previewMock = vi.fn().mockResolvedValue(openApiPreview);
+      vi.mocked(usePreviewImport).mockReturnValue({
+        mutateAsync: previewMock,
+        isPending: false,
+      } as never);
+      render(<ImportPage />, { wrapper: createWrapper() });
+      await openPreview();
+
+      // Pasted content has no file name: the server names the workspace after the spec's title.
+      expect(screen.queryByText(/Selected:/)).not.toBeInTheDocument();
+      expect(screen.getByText('Preview Routes')).toBeEnabled();
+      fireEvent.click(screen.getByText('Preview Routes'));
+
+      await waitFor(() => expect(previewMock).toHaveBeenCalledTimes(1));
+      expect(previewMock).toHaveBeenCalledWith({
+        content: claimsApiSpec,
+        filename: '',
+        format: 'openapi',
+        environment: undefined,
+        base_url: undefined,
+      });
+    });
+
+    it('shows the spec it read and its routes before importing', async () => {
+      previewing();
+      render(<ImportPage />, { wrapper: createWrapper() });
+      await openPreview();
+      fireEvent.click(screen.getByText('Preview Routes'));
+
+      await waitFor(() =>
+        expect(screen.getByText(/Successfully parsed 3 routes/)).toBeInTheDocument(),
+      );
+      expect(screen.getByText('Claims Processing API 2.4.1 (OpenAPI 3.0.3)')).toBeInTheDocument();
+      expect(screen.getByText('Generated Routes (3)')).toBeInTheDocument();
+      expect(screen.getByText('/claims/:claimId')).toBeInTheDocument();
+      expect(screen.getByText(/Import 3 Routes/)).toBeEnabled();
+
+      // Path parameters are shown the way the mock serves them.
+      expect(screen.queryByText('/claims/{claimId}')).not.toBeInTheDocument();
+    });
+
+    it('shows the request body a route takes', async () => {
+      previewing();
+      render(<ImportPage />, { wrapper: createWrapper() });
+      await openPreview();
+      fireEvent.click(screen.getByText('Preview Routes'));
+
+      await waitFor(() =>
+        expect(screen.getByText(/Request Body \(\d+ chars\)/)).toBeInTheDocument(),
+      );
+    });
+
+    it('imports the ticked routes through the OpenAPI import, and only those', async () => {
+      previewing();
+      const importMock = vi.fn().mockResolvedValue({ success: true });
+      vi.mocked(useImportOpenApi).mockReturnValue({
+        mutateAsync: importMock,
+        isPending: false,
+      } as never);
+      render(<ImportPage />, { wrapper: createWrapper() });
+      await openPreview();
+      fireEvent.click(screen.getByText('Preview Routes'));
+
+      await waitFor(() => expect(screen.getByText(/Import 3 Routes/)).toBeEnabled());
+      // Untick the second route (POST /claims).
+      fireEvent.click(screen.getAllByRole('checkbox')[1]);
+      fireEvent.click(screen.getByText(/Import 2 Routes/));
+
+      await waitFor(() =>
+        expect(importMock).toHaveBeenCalledWith(
+          expect.objectContaining({
+            content: claimsApiSpec,
+            format: 'openapi',
+            selected_routes: [0, 2],
+          }),
+        ),
+      );
+      // The Postman import stays out of it.
+      expect(vi.mocked(useImportPostman)().mutateAsync).not.toHaveBeenCalled();
+    });
+
+    it('says beside the button what became of the import', async () => {
+      previewing();
+      // The admin server answers an import with its message.
+      vi.mocked(useImportOpenApi).mockReturnValue({
+        mutateAsync: vi.fn().mockResolvedValue({
+          success: true,
+          warnings: [],
+          message: "Successfully imported 3 routes into workspace 'Claims Processing API'",
+        }),
+        isPending: false,
+      } as never);
+      render(<ImportPage />, { wrapper: createWrapper() });
+      await openPreview();
+      fireEvent.click(screen.getByText('Preview Routes'));
+      await waitFor(() => expect(screen.getByText(/Import 3 Routes/)).toBeEnabled());
+      fireEvent.click(screen.getByText(/Import 3 Routes/));
+
+      const notice = await screen.findByRole('status');
+      expect(notice).toHaveTextContent(
+        "Successfully imported 3 routes into workspace 'Claims Processing API'",
+      );
+      // The document and its preview are gone, so the next import starts clean.
+      await waitFor(() => expect(screen.getByRole('button', { name: 'Preview Routes' })).toBeDisabled());
+      expect(screen.queryByText('Generated Routes (3)')).not.toBeInTheDocument();
+    });
+
+    it('counts the routes itself when the server says no more than that it worked', async () => {
+      previewing();
+      vi.mocked(useImportOpenApi).mockReturnValue({
+        mutateAsync: vi.fn().mockResolvedValue({ success: true }),
+        isPending: false,
+      } as never);
+      render(<ImportPage />, { wrapper: createWrapper() });
+      await openPreview();
+      fireEvent.click(screen.getByText('Preview Routes'));
+      await waitFor(() => expect(screen.getByText(/Import 3 Routes/)).toBeEnabled());
+      fireEvent.click(screen.getByText(/Import 3 Routes/));
+
+      expect(await screen.findByRole('status')).toHaveTextContent(
+        'Successfully imported 3 routes into MockForge.',
+      );
+    });
+
+    it('shows a failed import beside the button, not only in a toast', async () => {
+      previewing();
+      vi.mocked(useImportOpenApi).mockReturnValue({
+        mutateAsync: vi
+          .fn()
+          .mockResolvedValue({ success: false, error: 'Failed to create workspace: disk full' }),
+        isPending: false,
+      } as never);
+      render(<ImportPage />, { wrapper: createWrapper() });
+      await openPreview();
+      fireEvent.click(screen.getByText('Preview Routes'));
+      await waitFor(() => expect(screen.getByText(/Import 3 Routes/)).toBeEnabled());
+      fireEvent.click(screen.getByText(/Import 3 Routes/));
+
+      const notice = await screen.findByRole('alert');
+      expect(notice).toHaveTextContent('Import failed: Failed to create workspace: disk full');
+      // What was previewed is still there, ready to be imported again.
+      expect(screen.getByText('Generated Routes (3)')).toBeInTheDocument();
+    });
+
+    it('shows a rejected spec inline, with the line the server names', async () => {
+      vi.mocked(usePreviewImport).mockReturnValue({
+        mutateAsync: vi.fn().mockResolvedValue({
+          success: false,
+          warnings: [],
+          error: 'OpenAPI import failed: Invalid YAML: did not find expected key at line 6 column 3',
+        }),
+        isPending: false,
+      } as never);
+      render(<ImportPage />, { wrapper: createWrapper() });
+      await openPreview();
+      fireEvent.click(screen.getByText('Preview Routes'));
+
+      const alert = await screen.findByRole('alert');
+      expect(alert).toHaveTextContent(/Invalid YAML/);
+      expect(alert).toHaveTextContent(/line 6 column 3/);
+      expect(screen.getByText(/Import 0 Routes/)).toBeDisabled();
+    });
+
+    it('shows a failed preview request inline as well as in a toast', async () => {
+      vi.mocked(usePreviewImport).mockReturnValue({
+        mutateAsync: vi
+          .fn()
+          .mockRejectedValue(new Error('Cloud preview failed: 400 {"error":"bad spec"}')),
+        isPending: false,
+      } as never);
+      render(<ImportPage />, { wrapper: createWrapper() });
+      await openPreview();
+      fireEvent.click(screen.getByText('Preview Routes'));
+
+      const alert = await screen.findByRole('alert');
+      expect(alert).toHaveTextContent(/^Preview failed/);
+      expect(alert).toHaveTextContent(/Cloud preview failed: 400/);
+      expect(toast.error).toHaveBeenCalledWith('Cloud preview failed: 400 {"error":"bad spec"}');
+    });
+
+    it('clears the last preview when the spec is edited', async () => {
+      const previewMock = vi.fn().mockResolvedValue(openApiPreview);
+      vi.mocked(usePreviewImport).mockReturnValue({
+        mutateAsync: previewMock,
+        isPending: false,
+      } as never);
+      render(<ImportPage />, { wrapper: createWrapper() });
+      await openPreview();
+      fireEvent.click(screen.getByText('Preview Routes'));
+      await waitFor(() => expect(screen.getByText('Generated Routes (3)')).toBeInTheDocument());
+
+      fireEvent.change(screen.getByLabelText('OpenAPI or Swagger specification'), {
+        target: { value: `${claimsApiSpec}\n# one more line\n` },
+      });
+
+      // What was previewed is no longer what would be imported.
+      expect(screen.queryByText('Generated Routes (3)')).not.toBeInTheDocument();
+      expect(screen.getByText(/Import 0 Routes/)).toBeDisabled();
+    });
+
+    it('keeps a pasted spec when another format is visited and OpenAPI opened again', async () => {
+      render(<ImportPage />, { wrapper: createWrapper() });
+      await openPreview();
+
+      fireEvent.click(screen.getByRole('button', { name: 'Postman' }));
+      fireEvent.click(screen.getByRole('button', { name: 'OpenAPI' }));
+
+      expect(screen.getByLabelText('OpenAPI or Swagger specification')).toHaveValue(claimsApiSpec);
+    });
+
+    it('names the format of the other tabs for the server too', async () => {
+      const previewMock = vi.fn().mockResolvedValue(mockPreviewResponse);
+      vi.mocked(usePreviewImport).mockReturnValue({
+        mutateAsync: previewMock,
+        isPending: false,
+      } as never);
+      render(<ImportPage />, { wrapper: createWrapper() });
+
+      // A file whose name says nothing about its format used to be "unsupported".
+      const file = new File(['{}'], 'collection.json', { type: 'application/json' });
+      const input = document.querySelector('input[type="file"]') as HTMLInputElement;
+      Object.defineProperty(input, 'files', { value: [file], writable: false });
+      fireEvent.change(input);
+      await waitFor(() => expect(screen.getByText(/Selected: collection.json/)).toBeInTheDocument());
+      fireEvent.click(screen.getByText('Preview Routes'));
+
+      await waitFor(() =>
+        expect(previewMock).toHaveBeenCalledWith(expect.objectContaining({ format: 'postman' })),
+      );
+    });
+
+    it('lists an OpenAPI import in the history under its own name', () => {
+      vi.mocked(useImportHistory).mockReturnValue({
+        data: {
+          total: 1,
+          imports: [
+            {
+              id: '3',
+              format: 'openapi',
+              filename: 'Claims Processing API',
+              timestamp: '2024-01-03T10:00:00Z',
+              success: true,
+              routes_count: 9,
+            },
+          ],
+        },
+        isLoading: false,
+        error: null,
+      } as never);
+      render(<ImportPage />, { wrapper: createWrapper() });
+
+      fireEvent.click(screen.getByRole('button', { name: 'History' }));
+
+      // The format and the status badge sit on one line of the entry.
+      expect(screen.getByText('Success').parentElement).toHaveTextContent(/^OpenAPI\s*Success$/);
+      expect(screen.getByText('Claims Processing API')).toBeInTheDocument();
+    });
+
+    it('previews through the registry in cloud mode', async () => {
+      vi.stubEnv('VITE_API_BASE_URL', 'https://api.example.com');
+      vi.mocked(authenticatedFetch).mockResolvedValue(jsonResponse(openApiPreview));
+      render(<ImportPage />, { wrapper: createWrapper() });
+
+      fireEvent.click(screen.getByRole('button', { name: 'OpenAPI' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Paste spec' }));
+      fireEvent.change(screen.getByLabelText('OpenAPI or Swagger specification'), {
+        target: { value: claimsApiSpec },
+      });
+      fireEvent.click(screen.getByText('Preview Routes'));
+
+      await waitFor(() => expect(screen.getByText('Generated Routes (3)')).toBeInTheDocument());
+      expect(authenticatedFetch).toHaveBeenCalledWith(
+        '/api/v1/import/preview',
+        expect.objectContaining({
+          method: 'POST',
+          body: JSON.stringify({
+            format: 'openapi',
+            data: claimsApiSpec,
+            base_url: undefined,
+            environment: undefined,
+          }),
+        }),
+      );
+    });
+
+    it('imports into the active workspace in cloud mode', async () => {
+      vi.stubEnv('VITE_API_BASE_URL', 'https://api.example.com');
+      vi.mocked(authenticatedFetch).mockImplementation(async (url) =>
+        jsonResponse(
+          url === '/api/v1/import/preview'
+            ? openApiPreview
+            : { success: true, imported: 3, warnings: [] },
+        ),
+      );
+      const { useWorkspaceStore } = await import('../../stores/useWorkspaceStore');
+      useWorkspaceStore.setState({ activeWorkspace: { id: 'ws-1' } as never });
+      render(<ImportPage />, { wrapper: createWrapper() });
+
+      fireEvent.click(screen.getByRole('button', { name: 'OpenAPI' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Paste spec' }));
+      fireEvent.change(screen.getByLabelText('OpenAPI or Swagger specification'), {
+        target: { value: claimsApiSpec },
+      });
+      fireEvent.click(screen.getByText('Preview Routes'));
+      await waitFor(() => expect(screen.getByText(/Import 3 Routes/)).toBeEnabled());
+      fireEvent.click(screen.getByText(/Import 3 Routes/));
+
+      await waitFor(() =>
+        expect(authenticatedFetch).toHaveBeenCalledWith(
+          '/api/v1/workspaces/ws-1/import',
+          expect.objectContaining({
+            method: 'POST',
+            body: JSON.stringify({
+              format: 'openapi',
+              data: claimsApiSpec,
+              base_url: undefined,
+              environment: undefined,
+              selected_routes: [0, 1, 2],
+              create_folders: false,
+            }),
+          }),
+        ),
+      );
+    });
   });
 
   it('disables preview button when no file selected', () => {

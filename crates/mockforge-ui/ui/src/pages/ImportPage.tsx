@@ -1,10 +1,11 @@
 import { logger } from '@/utils/logger';
 import React, { useState, useCallback } from 'react';
-import { Upload, FileText, Code, Globe, AlertTriangle, CheckCircle, XCircle, Eye, Download, History, Trash2, Clock, File } from 'lucide-react';
+import { Upload, FileText, FileJson, Code, Globe, CheckCircle, XCircle, Eye, Download, History, Trash2, Clock, File, ClipboardPaste } from 'lucide-react';
 import {
   useImportPostman,
   useImportInsomnia,
   useImportCurl,
+  useImportOpenApi,
   usePreviewImport,
   useImportHistory,
   useClearImportHistory,
@@ -20,6 +21,8 @@ import {
   Card,
   Badge,
   EmptyState,
+  Label,
+  Textarea,
 } from '../components/ui/DesignSystem';
 import {
   Tabs,
@@ -32,8 +35,33 @@ import type { ImportRequest, ImportResponse, ImportHistoryEntry } from '../servi
 import type { ImportRoute } from '../types';
 
 // Import format types
-type ImportFormat = 'postman' | 'insomnia' | 'curl';
+type ImportFormat = 'postman' | 'insomnia' | 'curl' | 'openapi';
 type TabType = ImportFormat | 'history';
+
+/** How each format is named on its tab and in the import history. */
+const FORMAT_LABELS: Record<ImportFormat, string> = {
+  postman: 'Postman',
+  insomnia: 'Insomnia',
+  curl: 'cURL',
+  openapi: 'OpenAPI',
+};
+
+/** The line under the upload zone of each format. */
+const UPLOAD_SUBTITLES: Record<ImportFormat, string> = {
+  postman: 'Upload your postman collection or export file',
+  insomnia: 'Upload your insomnia collection or export file',
+  curl: 'Upload your curl collection or export file',
+  openapi: 'Upload your OpenAPI 3.0, OpenAPI 3.1 or Swagger 2.0 spec (JSON or YAML)',
+};
+
+function formatLabel(format: string): React.ReactNode {
+  const known = format.toLowerCase() as ImportFormat;
+  return known in FORMAT_LABELS ? (
+    FORMAT_LABELS[known]
+  ) : (
+    <span className="capitalize">{format}</span>
+  );
+}
 
 /**
  * Cloud-mode preview dispatcher. Translates the local ImportRequest
@@ -163,6 +191,8 @@ function FileUpload({ onFileSelect, format }: FileUploadProps) {
         return <Globe className="h-8 w-8 text-purple-500" />;
       case 'curl':
         return <Code className="h-8 w-8 text-success-500" />;
+      case 'openapi':
+        return <FileJson className="h-8 w-8 text-info-500" />;
       default:
         return <Upload className="h-8 w-8 text-muted-foreground" />;
     }
@@ -176,6 +206,8 @@ function FileUpload({ onFileSelect, format }: FileUploadProps) {
         return 'Insomnia Export';
       case 'curl':
         return 'cURL Commands';
+      case 'openapi':
+        return 'OpenAPI or Swagger Spec';
       default:
         return 'File';
     }
@@ -189,6 +221,8 @@ function FileUpload({ onFileSelect, format }: FileUploadProps) {
         return '.json,.insomnia';
       case 'curl':
         return '.txt,.sh,.curl';
+      case 'openapi':
+        return '.json,.yaml,.yml';
       default:
         return '*';
     }
@@ -354,6 +388,8 @@ function ImportHistory({ onHistoryEntryClick }: { onHistoryEntryClick?: (entry: 
         return <Globe className="h-4 w-4 text-purple-500" />;
       case 'curl':
         return <Code className="h-4 w-4 text-success-500" />;
+      case 'openapi':
+        return <FileJson className="h-4 w-4 text-info-500" />;
       default:
         return <File className="h-4 w-4 text-muted-foreground" />;
     }
@@ -425,7 +461,7 @@ function ImportHistory({ onHistoryEntryClick }: { onHistoryEntryClick?: (entry: 
                 <div className="flex-1 min-w-0">
                   <div className="flex items-center space-x-2 mb-2">
                     {getFormatIcon(entry.format)}
-                    <span className="font-medium capitalize">{entry.format}</span>
+                    <span className="font-medium">{formatLabel(entry.format)}</span>
                     <Badge variant={entry.success ? 'success' : 'error'}>
                       {entry.success ? 'Success' : 'Failed'}
                     </Badge>
@@ -487,6 +523,44 @@ function ImportHistory({ onHistoryEntryClick }: { onHistoryEntryClick?: (entry: 
   );
 }
 
+/** How a spec reaches the OpenAPI tab. */
+type SpecSource = 'upload' | 'paste';
+
+/** What the last import came to, said beside the Import button. */
+interface ImportNotice {
+  type: 'success' | 'error';
+  text: string;
+}
+
+interface SpecPasteProps {
+  value: string;
+  onChange: (content: string) => void;
+}
+
+/** The OpenAPI tab's alternative to the upload zone: paste the document itself. */
+function SpecPaste({ value, onChange }: SpecPasteProps) {
+  return (
+    <div>
+      <Label htmlFor="openapi-spec" className="text-sm">
+        OpenAPI or Swagger specification
+      </Label>
+      <Textarea
+        id="openapi-spec"
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        rows={16}
+        spellCheck={false}
+        aria-describedby="openapi-spec-hint"
+        placeholder={'openapi: 3.0.3\ninfo:\n  title: My API\n  version: "1.0.0"\npaths: {}'}
+        className="min-h-64 resize-y font-mono text-xs"
+      />
+      <p id="openapi-spec-hint" className="text-sm text-muted-foreground mt-2">
+        Paste an OpenAPI 3.0, OpenAPI 3.1 or Swagger 2.0 spec in JSON or YAML.
+      </p>
+    </div>
+  );
+}
+
 export function ImportPage() {
   const [activeTab, setActiveTab] = useState<TabType>('postman');
   const [fileContent, setFileContent] = useState<string>('');
@@ -494,35 +568,62 @@ export function ImportPage() {
   const [environment, setEnvironment] = useState<string>('');
   const [baseUrl, setBaseUrl] = useState<string>('');
   const [previewResult, setPreviewResult] = useState<ImportResponse | null>(null);
+  const [previewError, setPreviewError] = useState<string | null>(null);
   const [selectedRoutes, setSelectedRoutes] = useState<Set<number>>(new Set());
+  const [specSource, setSpecSource] = useState<SpecSource>('upload');
+  const [importNotice, setImportNotice] = useState<ImportNotice | null>(null);
 
   const previewImport = usePreviewImport();
   const importPostman = useImportPostman();
   const importInsomnia = useImportInsomnia();
   const importCurl = useImportCurl();
+  const importOpenApi = useImportOpenApi();
   const activeWorkspace = useWorkspaceStore(state => state.activeWorkspace);
   const cloud = isCloudMode();
+
+  // The History tab holds no document, so there is nothing to preview or import on it.
+  const activeFormat = activeTab === 'history' ? null : activeTab;
+  const pasting = activeFormat === 'openapi' && specSource === 'paste';
+
+  /** What is previewed and imported for the open format. */
+  const buildRequest = (format: ImportFormat): ImportRequest => ({
+    content: fileContent,
+    filename,
+    environment: environment || undefined,
+    base_url: baseUrl || undefined,
+    // Names the tab, so the server does not have to guess the format from the file name.
+    format,
+  });
+
+  const resetPreview = useCallback(() => {
+    setPreviewResult(null);
+    setPreviewError(null);
+    setSelectedRoutes(new Set());
+    setImportNotice(null);
+  }, []);
 
   const handleFileSelect = useCallback((content: string, fileName: string) => {
     setFileContent(content);
     setFilename(fileName);
-    setPreviewResult(null);
-    setSelectedRoutes(new Set());
-  }, []);
+    resetPreview();
+  }, [resetPreview]);
+
+  // Text that was typed or pasted is no longer the file it may have started as.
+  const handleContentChange = useCallback((content: string) => {
+    setFileContent(content);
+    setFilename('');
+    resetPreview();
+  }, [resetPreview]);
 
   const handlePreview = async () => {
-    if (!fileContent) return;
+    if (!fileContent || !activeFormat) return;
 
-    const request: ImportRequest = {
-      content: fileContent,
-      filename,
-      environment: environment || undefined,
-      base_url: baseUrl || undefined,
-    };
+    const request = buildRequest(activeFormat);
+    setPreviewError(null);
 
     try {
       const result = cloud
-        ? await cloudPreview(activeTab as ImportFormat, request)
+        ? await cloudPreview(activeFormat, request)
         : await previewImport.mutateAsync(request);
       setPreviewResult(result);
 
@@ -532,19 +633,22 @@ export function ImportPage() {
       }
     } catch (error) {
       logger.error('Preview failed', error);
-      toast.error(error instanceof Error ? error.message : 'Preview failed');
+      const message = error instanceof Error ? error.message : 'Preview failed';
+      setPreviewResult(null);
+      setPreviewError(message);
+      toast.error(message);
     }
   };
 
   const handleImport = async () => {
-    if (!fileContent || !previewResult?.routes) return;
+    if (!fileContent || !previewResult?.routes || !activeFormat) return;
 
-    const request: ImportRequest = {
-      content: fileContent,
-      filename,
-      environment: environment || undefined,
-      base_url: baseUrl || undefined,
-    };
+    const request = buildRequest(activeFormat);
+    if (activeFormat === 'openapi') {
+      // The OpenAPI import takes the routes still ticked in the preview, as the cloud
+      // import does for every format.
+      request.selected_routes = Array.from(selectedRoutes).sort((a, b) => a - b);
+    }
 
     try {
       let result: ImportResponse;
@@ -556,12 +660,12 @@ export function ImportPage() {
         }
         result = await cloudImport(
           activeWorkspace.id,
-          activeTab as ImportFormat,
+          activeFormat,
           request,
           Array.from(selectedRoutes),
         );
       } else {
-        switch (activeTab) {
+        switch (activeFormat) {
           case 'postman':
             result = await importPostman.mutateAsync(request);
             break;
@@ -570,6 +674,9 @@ export function ImportPage() {
             break;
           case 'curl':
             result = await importCurl.mutateAsync(request);
+            break;
+          case 'openapi':
+            result = await importOpenApi.mutateAsync(request);
             break;
           default:
             return;
@@ -581,14 +688,22 @@ export function ImportPage() {
         // Reset form
         setFileContent('');
         setFilename('');
-        setPreviewResult(null);
-        setSelectedRoutes(new Set());
+        resetPreview();
+        setImportNotice({
+          type: 'success',
+          text:
+            result.message ??
+            `Successfully imported ${selectedRoutes.size} routes into MockForge.`,
+        });
       } else {
         toast?.error(`Import failed: ${result.error}`);
+        setImportNotice({ type: 'error', text: `Import failed: ${result.error}` });
       }
     } catch (error) {
       logger.error('Import failed',error);
-      toast?.error('Import failed. Please check the console for details.');
+      const message = error instanceof Error ? error.message : 'Import failed.';
+      toast?.error(message);
+      setImportNotice({ type: 'error', text: `Import failed: ${message}` });
     }
   };
 
@@ -604,17 +719,20 @@ export function ImportPage() {
 
   const isPreviewDisabled = !fileContent || previewImport.isPending;
   const isImportDisabled = !previewResult?.success || selectedRoutes.size === 0 ||
-    importPostman.isPending || importInsomnia.isPending || importCurl.isPending;
+    importPostman.isPending || importInsomnia.isPending || importCurl.isPending ||
+    importOpenApi.isPending;
+  const isImporting = importPostman.isPending || importInsomnia.isPending ||
+    importCurl.isPending || importOpenApi.isPending;
 
   return (
     <div className="space-y-8">
       <PageHeader
         title="Import API Collections"
-        subtitle="Import routes from Postman, Insomnia, or cURL commands"
+        subtitle="Import routes from Postman, Insomnia, cURL commands, or an OpenAPI or Swagger spec"
       />
 
       <Tabs value={activeTab} onValueChange={(value) => setActiveTab(value as TabType)}>
-        <TabsList className="grid w-full grid-cols-4">
+        <TabsList className="grid w-full grid-cols-5">
           <TabsTrigger value="postman" className="flex items-center space-x-2">
             <FileText className="h-4 w-4" />
             <span>Postman</span>
@@ -627,24 +745,64 @@ export function ImportPage() {
             <Code className="h-4 w-4" />
             <span>cURL</span>
           </TabsTrigger>
+          <TabsTrigger value="openapi" className="flex items-center space-x-2">
+            <FileJson className="h-4 w-4" />
+            <span>OpenAPI</span>
+          </TabsTrigger>
           <TabsTrigger value="history" className="flex items-center space-x-2">
             <History className="h-4 w-4" />
             <span>History</span>
           </TabsTrigger>
         </TabsList>
 
-        {(activeTab === 'postman' || activeTab === 'insomnia' || activeTab === 'curl') && (
-          <TabsContent value={activeTab} className="space-y-6">
+        {activeFormat && (
+          <TabsContent value={activeFormat} className="space-y-6">
             {/* File Upload Section */}
             <Section
-              title="Upload File"
-              subtitle={`Upload your ${activeTab} collection or export file`}
+              title={pasting ? 'Paste Specification' : 'Upload File'}
+              subtitle={
+                pasting
+                  ? 'Paste an OpenAPI 3.0, OpenAPI 3.1 or Swagger 2.0 spec (JSON or YAML)'
+                  : UPLOAD_SUBTITLES[activeFormat]
+              }
             >
-              <FileUpload onFileSelect={handleFileSelect} format={activeTab} />
+              {activeFormat === 'openapi' && (
+                <div
+                  role="group"
+                  aria-label="How to provide the spec"
+                  className="mb-4 flex gap-2"
+                >
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant={specSource === 'upload' ? 'primary' : 'outline'}
+                    aria-pressed={specSource === 'upload'}
+                    onClick={() => setSpecSource('upload')}
+                  >
+                    <Upload className="h-4 w-4 mr-2" />
+                    Upload file
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant={specSource === 'paste' ? 'primary' : 'outline'}
+                    aria-pressed={specSource === 'paste'}
+                    onClick={() => setSpecSource('paste')}
+                  >
+                    <ClipboardPaste className="h-4 w-4 mr-2" />
+                    Paste spec
+                  </Button>
+                </div>
+              )}
+              {pasting ? (
+                <SpecPaste value={fileContent} onChange={handleContentChange} />
+              ) : (
+                <FileUpload onFileSelect={handleFileSelect} format={activeFormat} />
+              )}
             </Section>
 
             {/* Configuration Section */}
-            {(activeTab === 'insomnia' || activeTab === 'postman') && (
+            {(activeFormat === 'insomnia' || activeFormat === 'postman') && (
             <Section
               title="Configuration"
               subtitle="Optional settings for import processing"
@@ -695,23 +853,36 @@ export function ImportPage() {
                 Preview Routes
               </Button>
 
-              {previewResult && (
+              {(previewResult || previewError) && (
                 <div className="space-y-4">
-                  {previewResult.success ? (
+                  {previewResult && previewResult.success ? (
                     <Alert type="success">
-                      <CheckCircle className="h-4 w-4" />
-                      Successfully parsed {previewResult.routes?.length || 0} routes
+                      <span>
+                        Successfully parsed {previewResult.routes?.length || 0} routes
+                        {previewResult.spec && (
+                          <span className="block mt-1">
+                            {previewResult.spec.title} {previewResult.spec.version} (
+                            {previewResult.spec.spec_type})
+                          </span>
+                        )}
+                      </span>
                     </Alert>
                   ) : (
-                    <Alert type="error">
-                      <XCircle className="h-4 w-4" />
-                      Preview failed: {previewResult.error}
-                    </Alert>
+                    <div role="alert">
+                      <Alert type="error">
+                        <div>
+                          <p className="font-medium">Preview failed</p>
+                          {/* The server names the line or the field at fault, often over several lines. */}
+                          <p className="text-sm opacity-90 mt-1 whitespace-pre-wrap break-words">
+                            {previewResult?.error || previewError}
+                          </p>
+                        </div>
+                      </Alert>
+                    </div>
                   )}
 
-                  {previewResult.warnings && previewResult.warnings.length > 0 && (
+                  {previewResult?.warnings && previewResult.warnings.length > 0 && (
                     <Alert type="warning">
-                      <AlertTriangle className="h-4 w-4" />
                       <div>
                         <p className="font-medium">Warnings:</p>
                         <ul className="list-disc list-inside mt-1">
@@ -723,7 +894,7 @@ export function ImportPage() {
                     </Alert>
                   )}
 
-                  {previewResult.routes && (
+                  {previewResult?.routes && (
                     <RoutePreview
                       routes={previewResult.routes}
                       onToggleRoute={handleToggleRoute}
@@ -744,7 +915,7 @@ export function ImportPage() {
               <Button
                 onClick={handleImport}
                 disabled={isImportDisabled}
-                loading={importPostman.isPending || importInsomnia.isPending || importCurl.isPending}
+                loading={isImporting}
               >
                 <Download className="h-4 w-4 mr-2" />
                 Import {selectedRoutes.size} Route{selectedRoutes.size !== 1 ? 's' : ''}
@@ -756,6 +927,14 @@ export function ImportPage() {
                 </p>
               )}
             </div>
+
+            {importNotice && (
+              <div role={importNotice.type === 'error' ? 'alert' : 'status'} className="mt-4">
+                <Alert type={importNotice.type}>
+                  <p className="whitespace-pre-wrap break-words">{importNotice.text}</p>
+                </Alert>
+              </div>
+            )}
           </Section>
         </TabsContent>
         )}

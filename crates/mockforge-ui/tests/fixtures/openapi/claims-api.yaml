@@ -1,0 +1,491 @@
+openapi: 3.0.3
+info:
+  title: Claims Processing API
+  version: 2.4.1
+  description: >
+    Policy claims intake, assessment and settlement for partner integrations.
+    Claims move from `open` through `under_review` to `approved` or `denied`.
+servers:
+  - url: https://claims.vendor.example.com/api/v2
+tags:
+  - name: Claims
+    description: Create and inspect claims
+  - name: Documents
+    description: Evidence attached to a claim
+paths:
+  /claims:
+    get:
+      tags: [Claims]
+      operationId: listClaims
+      summary: List claims
+      parameters:
+        - $ref: '#/components/parameters/StatusFilter'
+        - $ref: '#/components/parameters/PageNumber'
+        - $ref: '#/components/parameters/PageSize'
+      responses:
+        '200':
+          description: One page of claims
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PageOfClaims'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/InternalError'
+    post:
+      tags: [Claims]
+      operationId: createClaim
+      summary: Open a new claim
+      requestBody:
+        $ref: '#/components/requestBodies/ClaimCreate'
+      responses:
+        '201':
+          description: Claim opened
+          headers:
+            Location:
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Claim'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          description: The claim failed validation
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ValidationError'
+  /claims/{claimId}:
+    parameters:
+      - $ref: '#/components/parameters/ClaimId'
+    get:
+      tags: [Claims]
+      operationId: getClaim
+      summary: Retrieve a claim
+      responses:
+        '200':
+          description: The claim
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Claim'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    patch:
+      tags: [Claims]
+      operationId: updateClaim
+      summary: Amend an open claim
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ClaimUpdateRequest'
+      responses:
+        '200':
+          description: The amended claim
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Claim'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    delete:
+      tags: [Claims]
+      operationId: withdrawClaim
+      summary: Withdraw a claim
+      responses:
+        '204':
+          description: Claim withdrawn
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+  /claims/{claimId}/documents:
+    parameters:
+      - $ref: '#/components/parameters/ClaimId'
+    get:
+      tags: [Documents]
+      operationId: listDocuments
+      summary: List the evidence attached to a claim
+      responses:
+        '200':
+          description: The claim's documents
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Document'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    post:
+      tags: [Documents]
+      operationId: uploadDocument
+      summary: Attach evidence to a claim
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file]
+              properties:
+                file:
+                  type: string
+                  format: binary
+                kind:
+                  $ref: '#/components/schemas/DocumentKind'
+      responses:
+        '201':
+          description: Document stored
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Document'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '413':
+          description: File larger than the 25 MB limit
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /claims/{claimId}/status:
+    parameters:
+      - $ref: '#/components/parameters/ClaimId'
+    post:
+      tags: [Claims]
+      operationId: changeClaimStatus
+      summary: Move a claim to its next status
+      requestBody:
+        $ref: '#/components/requestBodies/StatusChange'
+      responses:
+        '200':
+          description: The claim in its new status
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Claim'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          description: The transition is not allowed
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ValidationError'
+  /policies/{policyId}/claims:
+    parameters:
+      - $ref: '#/components/parameters/PolicyId'
+    get:
+      tags: [Claims]
+      operationId: listClaimsForPolicy
+      summary: List the claims filed against a policy
+      responses:
+        '200':
+          description: Claims on the policy
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/ClaimSummary'
+        '404':
+          $ref: '#/components/responses/NotFound'
+components:
+  parameters:
+    ClaimId:
+      name: claimId
+      in: path
+      required: true
+      description: Identifier of the claim
+      schema:
+        type: string
+        format: uuid
+    PolicyId:
+      name: policyId
+      in: path
+      required: true
+      schema:
+        type: string
+        pattern: '^[A-Z]{3}-\d{6}$'
+    StatusFilter:
+      name: status
+      in: query
+      description: Only return claims in this status
+      schema:
+        $ref: '#/components/schemas/ClaimStatus'
+    PageNumber:
+      name: page
+      in: query
+      schema:
+        type: integer
+        minimum: 1
+        default: 1
+    PageSize:
+      name: limit
+      in: query
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 100
+        default: 25
+  requestBodies:
+    ClaimCreate:
+      required: true
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ClaimCreateRequest'
+          example:
+            policyNumber: POL-778812
+            occurredAt: '2026-11-03T09:15:00Z'
+            claimant:
+              firstName: Dana
+              lastName: Whitfield
+              email: dana.whitfield@example.com
+            amount:
+              currency: USD
+              value: 1250.5
+            items:
+              - description: Rear bumper replacement
+                quantity: 1
+                unitAmount:
+                  currency: USD
+                  value: 980.0
+    StatusChange:
+      required: true
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/StatusChangeRequest'
+          example:
+            status: under_review
+            note: Assigned to adjuster 42
+  responses:
+    BadRequest:
+      description: The request body is not a valid claim
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    Unauthorized:
+      description: Missing or expired bearer token
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    Forbidden:
+      description: The token's scopes do not cover claims
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    NotFound:
+      description: No claim with that identifier
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    Conflict:
+      description: The claim is not in a state that allows this change
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    RateLimited:
+      description: Too many requests
+      headers:
+        Retry-After:
+          schema:
+            type: integer
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    InternalError:
+      description: Unexpected server error
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+  schemas:
+    Claim:
+      type: object
+      required: [claimId, policyNumber, status, amount]
+      properties:
+        claimId:
+          type: string
+          format: uuid
+        policyNumber:
+          type: string
+        status:
+          $ref: '#/components/schemas/ClaimStatus'
+        claimant:
+          $ref: '#/components/schemas/Claimant'
+        amount:
+          $ref: '#/components/schemas/MoneyAmount'
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/ClaimItem'
+        occurredAt:
+          type: string
+          format: date-time
+        createdAt:
+          type: string
+          format: date-time
+    ClaimSummary:
+      type: object
+      properties:
+        claimId:
+          type: string
+          format: uuid
+        status:
+          $ref: '#/components/schemas/ClaimStatus'
+        amount:
+          $ref: '#/components/schemas/MoneyAmount'
+    ClaimCreateRequest:
+      type: object
+      required: [policyNumber, occurredAt, claimant, amount]
+      properties:
+        policyNumber:
+          type: string
+        occurredAt:
+          type: string
+          format: date-time
+        claimant:
+          $ref: '#/components/schemas/Claimant'
+        amount:
+          $ref: '#/components/schemas/MoneyAmount'
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/ClaimItem'
+    ClaimUpdateRequest:
+      type: object
+      properties:
+        amount:
+          $ref: '#/components/schemas/MoneyAmount'
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/ClaimItem'
+    StatusChangeRequest:
+      type: object
+      required: [status]
+      properties:
+        status:
+          $ref: '#/components/schemas/ClaimStatus'
+        note:
+          type: string
+          maxLength: 500
+    ClaimItem:
+      type: object
+      properties:
+        description:
+          type: string
+        quantity:
+          type: integer
+        unitAmount:
+          $ref: '#/components/schemas/MoneyAmount'
+    MoneyAmount:
+      type: object
+      required: [currency, value]
+      properties:
+        currency:
+          type: string
+          minLength: 3
+          maxLength: 3
+        value:
+          type: number
+    Claimant:
+      type: object
+      properties:
+        firstName:
+          type: string
+        lastName:
+          type: string
+        email:
+          type: string
+          format: email
+        address:
+          $ref: '#/components/schemas/Address'
+    Address:
+      type: object
+      properties:
+        street:
+          type: string
+        city:
+          type: string
+        postalCode:
+          type: string
+        country:
+          type: string
+    Document:
+      type: object
+      properties:
+        documentId:
+          type: string
+          format: uuid
+        kind:
+          $ref: '#/components/schemas/DocumentKind'
+        fileName:
+          type: string
+        uploadedAt:
+          type: string
+          format: date-time
+    DocumentKind:
+      type: string
+      enum: [invoice, estimate, photo, police_report, other]
+    ClaimStatus:
+      type: string
+      enum: [open, under_review, approved, denied]
+    PageOfClaims:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/ClaimSummary'
+        page:
+          type: integer
+        limit:
+          type: integer
+        total:
+          type: integer
+    ErrorResponse:
+      type: object
+      required: [code, message]
+      properties:
+        code:
+          type: string
+        message:
+          type: string
+    ValidationError:
+      type: object
+      properties:
+        code:
+          type: string
+        message:
+          type: string
+        fields:
+          type: array
+          items:
+            type: string

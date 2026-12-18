@@ -177,12 +177,13 @@ pub fn create_admin_router(
         .route("/__mockforge/fixtures/{id}/download", get(download_fixture))
         .route("/__mockforge/fixtures/{id}/rename", post(rename_fixture))
         .route("/__mockforge/fixtures/{id}/move", post(move_fixture))
-        // Import routes
-        .route("/__mockforge/import/postman", post(import_postman))
-        .route("/__mockforge/import/insomnia", post(import_insomnia))
-        .route("/__mockforge/import/curl", post(import_curl))
-        .route("/__mockforge/import/openapi", post(import_openapi))
-        .route("/__mockforge/import/preview", post(preview_import))
+        // Import routes. A route that receives a document takes the Import page's
+        // own 10 MB limit (see `IMPORT_MAX_BODY_BYTES`).
+        .route("/__mockforge/import/postman", post(import_postman).layer(import_body_limit()))
+        .route("/__mockforge/import/insomnia", post(import_insomnia).layer(import_body_limit()))
+        .route("/__mockforge/import/curl", post(import_curl).layer(import_body_limit()))
+        .route("/__mockforge/import/openapi", post(import_openapi).layer(import_body_limit()))
+        .route("/__mockforge/import/preview", post(preview_import).layer(import_body_limit()))
         .route("/__mockforge/import/history", get(get_import_history))
         .route("/__mockforge/import/history/clear", post(clear_import_history))
         // Plugin management routes
@@ -713,6 +714,19 @@ pub fn create_admin_router(
     router.layer(CompressionLayer::new()).layer(cors).with_state(state)
 }
 
+/// Largest document an Import page route takes, in bytes.
+///
+/// The page's drop zone stops at 10 MB and the registry's import allows the same
+/// (`MAX_REQUEST_BODY_SIZE`). Axum's default of 2 MB sat below both, so a vendor
+/// specification of ordinary size was refused with a bare 413 before it reached a
+/// handler.
+const IMPORT_MAX_BODY_BYTES: usize = 10 * 1024 * 1024;
+
+/// The body limit of a route that receives an imported document.
+fn import_body_limit() -> axum::extract::DefaultBodyLimit {
+    axum::extract::DefaultBodyLimit::max(IMPORT_MAX_BODY_BYTES)
+}
+
 /// Admin UI CORS (#1017). The UI is served same-origin, so by default no
 /// cross-origin access is granted, including the opaque `null` origin.
 /// `CORS_ALLOWED_ORIGINS` lists exact origins (`null` only if listed). Any
@@ -1157,6 +1171,53 @@ mod tests {
             assert!(scenarios[0].get("name").is_some(), "scenario missing 'name'");
             assert!(scenarios[0].get("description").is_some(), "scenario missing 'description'");
             assert!(scenarios[0].get("severity").is_some(), "scenario missing 'severity'");
+        }
+    }
+
+    /// A vendor specification past Axum's 2 MB default and under the Import page's
+    /// 10 MB limit, as the page posts it to the preview.
+    fn large_openapi_body() -> String {
+        let spec = serde_json::json!({
+            "openapi": "3.0.3",
+            "info": {
+                "title": "Large vendor API",
+                "version": "1.0.0",
+                "description": "x".repeat(3 * 1024 * 1024)
+            },
+            "paths": {"/claims": {"get": {"responses": {"200": {"description": "ok"}}}}}
+        });
+        let body =
+            serde_json::json!({"format": "openapi", "content": spec.to_string()}).to_string();
+        assert!(body.len() > 2 * 1024 * 1024);
+        body
+    }
+
+    #[tokio::test]
+    async fn import_preview_takes_a_specification_past_the_default_body_limit() {
+        let router = make_test_router();
+        let (status, _, body) =
+            send_authed(router, "POST", "/__mockforge/import/preview", Some(&large_openapi_body()))
+                .await;
+
+        assert_eq!(status, axum::http::StatusCode::OK, "{body}");
+        let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(v["success"], true, "{body}");
+        assert_eq!(v["data"]["success"], true, "{body}");
+        assert_eq!(v["data"]["spec"]["title"], "Large vendor API");
+        assert_eq!(v["data"]["routes"][0]["path"], "/claims");
+    }
+
+    #[tokio::test]
+    async fn import_routes_require_credentials() {
+        let router = make_test_router();
+
+        for uri in ["/__mockforge/import/openapi", "/__mockforge/import/preview"] {
+            let (status, _, _) = send(router.clone(), "POST", uri, Some("{}"), None).await;
+            assert_eq!(
+                status,
+                axum::http::StatusCode::UNAUTHORIZED,
+                "anonymous POST {uri} must be rejected"
+            );
         }
     }
 }

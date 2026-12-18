@@ -173,6 +173,12 @@ export function useImportCurl() {
   });
 }
 
+export function useImportOpenApi() {
+  return useMutation({
+    mutationFn: importApi.importOpenApi,
+  });
+}
+
 export function usePreviewImport() {
   return useMutation({
     mutationFn: importApi.previewImport,

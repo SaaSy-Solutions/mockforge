@@ -71,6 +71,7 @@ pub mod federation_api;
 pub mod fidelity;
 pub mod graph;
 pub mod health;
+mod import_spec;
 pub mod migration;
 pub mod pillar_analytics;
 pub mod playground;
@@ -284,7 +285,7 @@ pub struct ConfigurationState {
 pub struct ImportHistoryEntry {
     /// Unique ID for the import
     pub id: String,
-    /// Import format (postman, insomnia, curl)
+    /// Import format (postman, insomnia, curl, openapi)
     pub format: String,
     /// Timestamp of the import
     pub timestamp: chrono::DateTime<Utc>,
@@ -4355,11 +4356,133 @@ pub async fn import_insomnia(
     }
 }
 
+/// Import an OpenAPI 3.0, OpenAPI 3.1 or Swagger 2.0 document as a new workspace.
+///
+/// `selected_routes` holds the indexes of the routes the user left ticked on the
+/// preview, as the registry's workspace import does. Without it every route is
+/// imported, as with the other formats.
 pub async fn import_openapi(
-    State(_state): State<AdminState>,
-    Json(_request): Json<serde_json::Value>,
+    State(state): State<AdminState>,
+    Json(request): Json<serde_json::Value>,
 ) -> Json<ApiResponse<String>> {
-    Json(ApiResponse::success("OpenAPI import completed".to_string()))
+    use uuid::Uuid;
+
+    let content = request.get("content").and_then(|v| v.as_str()).unwrap_or("");
+    // The page sends an empty name for a pasted document, which counts as none.
+    let filename = request.get("filename").and_then(|v| v.as_str()).filter(|name| !name.is_empty());
+    let base_url = request.get("base_url").and_then(|v| v.as_str());
+    let selected_routes =
+        request.get("selected_routes").and_then(|v| v.as_array()).map(|indexes| {
+            indexes
+                .iter()
+                .filter_map(|index| index.as_u64())
+                .map(|index| index as usize)
+                .collect::<Vec<_>>()
+        });
+
+    // Parse the document
+    let (mut import_result, _kind) = match import_spec::parse_openapi(content, base_url) {
+        Ok(parsed) => parsed,
+        Err(e) => {
+            // Record failed import
+            let entry = ImportHistoryEntry {
+                id: Uuid::new_v4().to_string(),
+                format: "openapi".to_string(),
+                timestamp: Utc::now(),
+                routes_count: 0,
+                variables_count: 0,
+                warnings_count: 0,
+                success: false,
+                filename: filename.map(|s| s.to_string()),
+                environment: None,
+                base_url: base_url.map(|s| s.to_string()),
+                error_message: Some(e.clone()),
+            };
+            let mut history = state.import_history.write().await;
+            history.push(entry);
+
+            return Json(ApiResponse::error(format!("OpenAPI import failed: {}", e)));
+        }
+    };
+
+    // Keep only the routes ticked on the preview
+    if let Some(selected) = selected_routes.as_deref() {
+        if selected.is_empty() {
+            return Json(ApiResponse::error("Select at least one route to import".to_string()));
+        }
+        import_spec::retain_selected_routes(&mut import_result.routes, selected);
+    }
+
+    // A pasted document has no file name, so the workspace takes the title the
+    // document declares.
+    let title = import_result.spec_info.title.clone();
+    let workspace_name = filename
+        .and_then(|f| f.split('.').next())
+        .filter(|stem| !stem.is_empty())
+        .unwrap_or(&title)
+        .to_string();
+    let warnings_count = import_result.warnings.len();
+
+    match mockforge_core::workspace_import::create_workspace_from_openapi(
+        import_result,
+        Some(workspace_name.clone()),
+    ) {
+        Ok(workspace_result) => {
+            // Save the workspace to persistent storage
+            if let Err(e) =
+                state.workspace_persistence.save_workspace(&workspace_result.workspace).await
+            {
+                tracing::error!("Failed to save workspace: {}", e);
+                return Json(ApiResponse::error(format!(
+                    "Import succeeded but failed to save workspace: {}",
+                    e
+                )));
+            }
+
+            // Record successful import
+            let entry = ImportHistoryEntry {
+                id: Uuid::new_v4().to_string(),
+                format: "openapi".to_string(),
+                timestamp: Utc::now(),
+                routes_count: workspace_result.request_count,
+                variables_count: 0, // OpenAPI documents carry no environment variables
+                warnings_count,
+                success: true,
+                // A pasted document is listed under its title, where a file name would be.
+                filename: Some(filename.map(|s| s.to_string()).unwrap_or(title)),
+                environment: None,
+                base_url: base_url.map(|s| s.to_string()),
+                error_message: None,
+            };
+            let mut history = state.import_history.write().await;
+            history.push(entry);
+
+            Json(ApiResponse::success(format!(
+                "Successfully imported {} routes into workspace '{}'",
+                workspace_result.request_count, workspace_name
+            )))
+        }
+        Err(e) => {
+            // Record failed import
+            let entry = ImportHistoryEntry {
+                id: Uuid::new_v4().to_string(),
+                format: "openapi".to_string(),
+                timestamp: Utc::now(),
+                routes_count: 0,
+                variables_count: 0,
+                warnings_count: 0,
+                success: false,
+                filename: filename.map(|s| s.to_string()),
+                environment: None,
+                base_url: base_url.map(|s| s.to_string()),
+                error_message: Some(e.to_string()),
+            };
+            let mut history = state.import_history.write().await;
+            history.push(entry);
+
+            Json(ApiResponse::error(format!("Failed to create workspace: {}", e)))
+        }
+    }
 }
 
 pub async fn import_curl(
@@ -4477,8 +4600,26 @@ pub async fn preview_import(
     let environment = request.get("environment").and_then(|v| v.as_str());
     let base_url = request.get("base_url").and_then(|v| v.as_str());
 
+    // The format the user picked, when the caller sends one. It is exact: the file
+    // name of a specification (`claims-api.yaml`) gives the detection below nothing
+    // to go on (#1902). A caller that only sends a document keeps that detection.
+    let requested_format = request
+        .get("format")
+        .and_then(|v| v.as_str())
+        .map(|format| format.to_ascii_lowercase());
+    if let Some(format) = requested_format.as_deref() {
+        if !matches!(format, "postman" | "insomnia" | "curl" | "openapi" | "swagger") {
+            return Json(ApiResponse::error(format!(
+                "Unsupported import format '{}'. Expected one of: postman, insomnia, curl, openapi",
+                format
+            )));
+        }
+    }
+
     // Detect format from filename or content
-    let format = if let Some(fname) = filename {
+    let format = if let Some(format) = requested_format.as_deref() {
+        format
+    } else if let Some(fname) = filename {
         if fname.to_lowercase().contains("postman")
             || fname.to_lowercase().ends_with(".postman_collection")
         {
@@ -4522,6 +4663,8 @@ pub async fn preview_import(
                     .collect();
 
                 let response = serde_json::json!({
+                    // The page enables its Import button on this flag.
+                    "success": true,
                     "routes": routes,
                     "variables": import_result.variables,
                     "warnings": import_result.warnings
@@ -4553,6 +4696,8 @@ pub async fn preview_import(
                     .collect();
 
                 let response = serde_json::json!({
+                    // The page enables its Import button on this flag.
+                    "success": true,
                     "routes": routes,
                     "variables": import_result.variables,
                     "warnings": import_result.warnings
@@ -4584,6 +4729,8 @@ pub async fn preview_import(
                     .collect();
 
                 let response = serde_json::json!({
+                    // The page enables its Import button on this flag.
+                    "success": true,
                     "routes": routes,
                     "variables": serde_json::json!({}),
                     "warnings": import_result.warnings
@@ -4592,6 +4739,14 @@ pub async fn preview_import(
                 Json(ApiResponse::success(response))
             }
             Err(e) => Json(ApiResponse::error(format!("Curl import failed: {}", e))),
+        },
+        // OpenAPI 3.0, OpenAPI 3.1 and Swagger 2.0 share the other formats' preview
+        // flow: parse, show the routes, then import the ones still selected.
+        "openapi" | "swagger" => match import_spec::parse_openapi(content, base_url) {
+            Ok((result, kind)) => {
+                Json(ApiResponse::success(import_spec::preview_payload(&result, &kind)))
+            }
+            Err(e) => Json(ApiResponse::error(format!("OpenAPI import failed: {}", e))),
         },
         _ => Json(ApiResponse::error("Unsupported import format".to_string())),
     }
