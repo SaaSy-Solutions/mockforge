@@ -45,6 +45,31 @@ fn call_args(src: &str, open_paren: usize) -> &str {
     &src[open_paren + 1..]
 }
 
+/// Remove `AuditEventType::…` identifiers from the arguments of an audit write.
+///
+/// The event type names the kind of event, from a fixed vocabulary in
+/// `models/audit_log.rs`; it is never user data. `AuditEventType::EmailChanged`
+/// says that an email changed, not whose, so the event name must not count as
+/// an identifier. Everything else in the arguments is still scanned, so an
+/// address passed next to such a variant is flagged as before.
+fn strip_event_types(args: &str) -> String {
+    const PREFIX: &str = "AuditEventType::";
+    let mut out = String::with_capacity(args.len());
+    let mut rest = args;
+    while let Some(at) = rest.find(PREFIX) {
+        out.push_str(&rest[..at]);
+        let after = &rest[at + PREFIX.len()..];
+        // A byte offset: an identifier may hold characters wider than a byte.
+        let identifier_end = after
+            .char_indices()
+            .find(|(_, c)| !(c.is_alphanumeric() || *c == '_'))
+            .map_or(after.len(), |(at, _)| at);
+        rest = &after[identifier_end..];
+    }
+    out.push_str(rest);
+    out
+}
+
 fn violations_in(path: &Path, src: &str) -> Vec<String> {
     let mut found = Vec::new();
     for needle in ["record_audit_event(", "AuditLog::create("] {
@@ -58,8 +83,11 @@ fn violations_in(path: &Path, src: &str) -> Vec<String> {
                 continue;
             }
             let args = call_args(src, start + needle.len() - 1);
-            let compact: String =
-                args.chars().filter(|c| !c.is_whitespace()).collect::<String>().to_lowercase();
+            let compact: String = strip_event_types(args)
+                .chars()
+                .filter(|c| !c.is_whitespace())
+                .collect::<String>()
+                .to_lowercase();
             for bad in FORBIDDEN {
                 if compact.contains(bad) {
                     let line = src[..start].matches('\n').count() + 1;
@@ -112,4 +140,25 @@ fn guard_flags_an_email_in_an_audit_call() {
     assert_eq!(violations_in(Path::new("fixture.rs"), src).len(), 1);
     let clean = src.replace("target.email", "target.id");
     assert!(violations_in(Path::new("fixture.rs"), &clean).is_empty());
+}
+
+#[test]
+fn guard_ignores_the_event_type_but_not_an_address_in_the_same_call() {
+    // The name of the event is a fixed vocabulary and carries no identifier.
+    let src = r#"
+        state.store.record_audit_event(
+            org_id,
+            Some(user.id),
+            AuditEventType::EmailChangeRequested,
+            entry.description,
+            entry.metadata,
+            None,
+            None,
+        ).await;
+    "#;
+    assert!(violations_in(Path::new("fixture.rs"), src).is_empty());
+
+    // An address handed to the same call is still caught.
+    let leaky = src.replace("entry.description", "format!(\"to {}\", new_email)");
+    assert_eq!(violations_in(Path::new("fixture.rs"), &leaky).len(), 1);
 }

@@ -137,6 +137,34 @@ pub fn password_reset_completed(user: &User) -> AuditEntry {
     }
 }
 
+/// `email_change_requested`: someone who gave the account's password asked to
+/// move the account to a new address (#1904). The step is worth a row even
+/// when nothing comes of it: it is the trace of someone who knows the
+/// password trying to move the account. Neither address is recorded.
+pub fn email_change_requested(user: &User) -> AuditEntry {
+    AuditEntry {
+        description: format!("Email change requested for user {}", user.id),
+        metadata: None,
+    }
+}
+
+/// `email_changed`: the new address confirmed a requested change and the
+/// account moved to it. The addresses are not recorded.
+pub fn email_change_completed(user: &User) -> AuditEntry {
+    AuditEntry {
+        description: format!("Email change completed for user {}", user.id),
+        metadata: None,
+    }
+}
+
+/// `email_change_cancelled`: the signed-in user withdrew a pending change.
+pub fn email_change_cancelled(user: &User) -> AuditEntry {
+    AuditEntry {
+        description: format!("Email change cancelled for user {}", user.id),
+        metadata: None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -273,5 +301,37 @@ mod tests {
         let entry = password_reset_completed(&u);
         assert_no_pii("password_changed/reset", &entry);
         assert!(entry.description.contains(&u.id.to_string()), "{}", entry.description);
+    }
+
+    #[test]
+    fn email_change_steps_identify_user_by_id_only() {
+        let u = user();
+        for (event, entry) in [
+            ("email_change_requested", email_change_requested(&u)),
+            ("email_changed", email_change_completed(&u)),
+            ("email_change_cancelled", email_change_cancelled(&u)),
+        ] {
+            assert_no_pii(event, &entry);
+            assert!(
+                entry.metadata.is_none(),
+                "{event}: metadata carries nothing: {}",
+                row_text(&entry)
+            );
+            assert!(
+                entry.description.contains(&u.id.to_string()),
+                "{event}: {}",
+                entry.description
+            );
+        }
+
+        // The three steps stay distinguishable in the log: a change that was
+        // asked for and one that went through are different facts.
+        let descriptions: std::collections::BTreeSet<String> = [
+            email_change_requested(&u).description,
+            email_change_completed(&u).description,
+            email_change_cancelled(&u).description,
+        ]
+        .into();
+        assert_eq!(descriptions.len(), 3);
     }
 }

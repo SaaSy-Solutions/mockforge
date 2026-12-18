@@ -1,5 +1,6 @@
 import { useEffect, Suspense, lazy } from 'react';
 import { PasswordRecoveryPage } from './pages/PasswordRecoveryPage';
+import { EmailChangeConfirmationPage } from './pages/EmailChangeConfirmationPage';
 import { ConfirmationDialog } from './components/ui/ConfirmationDialog';
 import { Routes, Route, Navigate, useNavigate, useParams, useLocation } from 'react-router-dom';
 import { AppShell } from './components/layout/AppShell';
@@ -197,6 +198,9 @@ function App() {
         <Routes>
           <Route path="/forgot-password" element={<PasswordRecoveryPage key="request" />} />
           <Route path="/reset-password" element={<PasswordRecoveryPage key="reset" reset />} />
+          {/* Opened from the new inbox, where there is no session: the link's
+              token is the credential. */}
+          <Route path="/confirm-email-change" element={<EmailChangeConfirmationPage />} />
           {/* Public legal documents: outside AuthGuard and AppShell so anonymous
               visitors (and links from mockforge.dev) can read them. */}
           <Route

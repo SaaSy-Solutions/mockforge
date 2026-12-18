@@ -37,6 +37,22 @@ fn sensitive_routes_map_to_expected_access() {
     }
 }
 
+/// The email change is account security, like the password change next to
+/// it: a leaked API token must not be able to start one, read the pending
+/// address, mail itself a fresh link, or withdraw it.
+#[test]
+fn email_change_routes_are_session_only() {
+    for (method, path) in [
+        ("GET", "/api/v1/auth/email/change"),
+        ("POST", "/api/v1/auth/email/change"),
+        ("POST", "/api/v1/auth/email/change/resend"),
+        ("DELETE", "/api/v1/auth/email/change"),
+    ] {
+        let m = Method::from_bytes(method.as_bytes()).expect("valid method");
+        assert_eq!(classify(&m, path), Some(SessionOnly), "{method} {path}");
+    }
+}
+
 #[test]
 fn unknown_routes_are_unclassified() {
     assert_eq!(classify(&Method::POST, "/api/v1/brand-new-feature"), None);

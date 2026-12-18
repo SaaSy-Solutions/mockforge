@@ -11,10 +11,16 @@ import {
     DialogClose,
 } from '../ui/Dialog';
 import { useAuthStore } from '../../stores/useAuthStore';
-import { authApi, type TwoFactorSetup } from '../../services/authApi';
+import {
+  authApi,
+  type EmailChangeResponse,
+  type PendingEmailChange,
+  type TwoFactorSetup,
+} from '../../services/authApi';
 import { getAuthToken } from '@/services/tokenStorage';
 import { verifiedOwnerGateCopy } from '@/services/verifiedOwnerGate';
 import { apiErrorMessage } from '@/utils/errorHandling';
+import { toast } from '@/components/ui/Toast';
 import { Shield, Bell, Lock, Mail, Copy, CheckCircle2, Download, Trash2, AlertCircle } from 'lucide-react';
 
 interface AccountSettingsProps {
@@ -61,6 +67,22 @@ export function AccountSettings({ open, onOpenChange }: AccountSettingsProps) {
     const [verifyResending, setVerifyResending] = useState(false);
     const [verifyBanner, setVerifyBanner] = useState<Banner>(null);
 
+    // Email address state. The address is where password resets and security
+    // notices go, so it changes only through a confirmed two-step flow: ask
+    // for it with the password, then open a link mailed to the new inbox.
+    // `accountEmail` is what the registry reports; `pendingEmail` is the
+    // change that is waiting for its link.
+    const [accountEmail, setAccountEmail] = useState('');
+    const [pendingEmail, setPendingEmail] = useState<PendingEmailChange | null>(null);
+    // Whether the link for the pending change is known to have been mailed:
+    // true or false after a send, null when the change was only read back.
+    const [pendingDelivered, setPendingDelivered] = useState<boolean | null>(null);
+    const [newEmail, setNewEmail] = useState('');
+    const [emailPassword, setEmailPassword] = useState('');
+    const [emailErrors, setEmailErrors] = useState<Record<string, string>>({});
+    const [emailSubmitting, setEmailSubmitting] = useState(false);
+    const [emailBanner, setEmailBanner] = useState<Banner>(null);
+
     // GDPR state
     const [gdprBanner, setGdprBanner] = useState<Banner>(null);
     const [exporting, setExporting] = useState(false);
@@ -91,6 +113,13 @@ export function AccountSettings({ open, onOpenChange }: AccountSettingsProps) {
         setDeleteReason('');
         setVerifyBanner(null);
         setVerifyEmailAddress('');
+        setNewEmail('');
+        setEmailPassword('');
+        setEmailErrors({});
+        setEmailBanner(null);
+        setPendingEmail(null);
+        setPendingDelivered(null);
+        setAccountEmail(user.email || '');
 
         authApi
             .getMe()
@@ -100,6 +129,7 @@ export function AccountSettings({ open, onOpenChange }: AccountSettingsProps) {
                 setEmailNotifications(profile.email_notifications);
                 setSecurityAlerts(profile.security_alerts);
                 setIsVerified(profile.is_verified);
+                setAccountEmail(profile.email || '');
             })
             .catch((err) => {
                 if (cancelled) return;
@@ -108,6 +138,25 @@ export function AccountSettings({ open, onOpenChange }: AccountSettingsProps) {
                     message: err instanceof Error ? err.message : 'Failed to load account',
                 });
             });
+
+        if (authApi.isCloud()) {
+            authApi
+                .getEmailChange()
+                .then((status) => {
+                    if (cancelled) return;
+                    setPendingEmail(status.pending);
+                    setPendingDelivered(null);
+                })
+                .catch((err) => {
+                    // Asking for a change still works without this: it
+                    // replaces whatever is pending.
+                    if (cancelled) return;
+                    setEmailBanner({
+                        kind: 'error',
+                        message: err instanceof Error ? err.message : 'Failed to load the pending email change',
+                    });
+                });
+        }
 
         return () => {
             cancelled = true;
@@ -358,6 +407,97 @@ export function AccountSettings({ open, onOpenChange }: AccountSettingsProps) {
         }
     };
 
+    // Both the section and a toast say the link went out. The instruction to
+    // check the new inbox lives in the pending block, so it stays on screen.
+    const announceConfirmationMail = (address: string) => {
+        setEmailBanner({
+            kind: 'success',
+            message: `We sent a confirmation link to ${address}.`,
+        });
+        toast.success('Confirmation email sent', `Check your new inbox to confirm: we sent a link to ${address}.`);
+    };
+
+    const acceptEmailChange = (res: EmailChangeResponse) => {
+        setPendingEmail(res.pending);
+        setPendingDelivered(res.success);
+        if (res.success) announceConfirmationMail(res.pending.new_email);
+        else setEmailBanner({ kind: 'error', message: res.message });
+    };
+
+    const handleChangeEmail = async (e: React.FormEvent) => {
+        e.preventDefault();
+        const candidate = newEmail.trim();
+        const errors: Record<string, string> = {};
+        if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(candidate)) {
+            errors.newEmail = 'Enter a valid email address';
+        } else if (candidate.toLowerCase() === accountEmail.trim().toLowerCase()) {
+            errors.newEmail = 'This is already your email address';
+        }
+        if (!emailPassword) errors.password = 'Enter your current password';
+        setEmailErrors(errors);
+        if (Object.keys(errors).length > 0) return;
+
+        setEmailSubmitting(true);
+        setEmailBanner(null);
+        try {
+            // The registry answers 200 with `success: false` when the mail
+            // could not actually be sent. The change is pending either way.
+            const res = await authApi.requestEmailChange(candidate, emailPassword);
+            setEmailPassword('');
+            acceptEmailChange(res);
+        } catch (err) {
+            // A wrong password, or an address somebody else owns: nothing was
+            // asked for, so the form stays.
+            setEmailBanner({
+                kind: 'error',
+                message: err instanceof Error ? err.message : 'Failed to change email',
+            });
+        } finally {
+            setEmailSubmitting(false);
+        }
+    };
+
+    const handleResendEmailChange = async () => {
+        setEmailSubmitting(true);
+        setEmailBanner(null);
+        try {
+            acceptEmailChange(await authApi.resendEmailChange());
+        } catch (err) {
+            // The registry withdraws a change whose address was taken in the
+            // meantime, so what is pending may no longer be.
+            const status = await authApi.getEmailChange().catch(() => ({ pending: null }));
+            setPendingEmail(status.pending);
+            setPendingDelivered(null);
+            setEmailBanner({
+                kind: 'error',
+                message: err instanceof Error ? err.message : 'Failed to resend the email',
+            });
+        } finally {
+            setEmailSubmitting(false);
+        }
+    };
+
+    const handleCancelEmailChange = async () => {
+        setEmailSubmitting(true);
+        setEmailBanner(null);
+        try {
+            await authApi.cancelEmailChange();
+            setPendingEmail(null);
+            setPendingDelivered(null);
+            setEmailBanner({
+                kind: 'success',
+                message: 'The pending email change was cancelled. Your sign-in email is unchanged.',
+            });
+        } catch (err) {
+            setEmailBanner({
+                kind: 'error',
+                message: err instanceof Error ? err.message : 'Failed to cancel the email change',
+            });
+        } finally {
+            setEmailSubmitting(false);
+        }
+    };
+
     const handleSaveNotifications = async (
         patch: { email_notifications?: boolean; security_alerts?: boolean },
     ) => {
@@ -387,7 +527,7 @@ export function AccountSettings({ open, onOpenChange }: AccountSettingsProps) {
                         Account Settings
                     </DialogTitle>
                     <DialogDescription className="text-sm text-muted-foreground leading-relaxed">
-                        Manage your password, two-factor authentication, and notification preferences.
+                        Manage your email address, password, two-factor authentication, and notification preferences.
                     </DialogDescription>
                     <DialogClose onClick={() => onOpenChange(false)} />
                 </DialogHeader>
@@ -426,6 +566,108 @@ export function AccountSettings({ open, onOpenChange }: AccountSettingsProps) {
                                     </Button>
                                 </div>
                             </form>
+                        </div>
+                    )}
+
+                    {/* Email address. It changes only through a confirmed two-step
+                        flow: ask for it with the password, then open the link
+                        mailed to the new inbox. */}
+                    {authApi.isCloud() && (
+                        <div className="space-y-3" data-testid="email-section">
+                            <div className="flex items-center gap-2 text-sm font-semibold text-foreground">
+                                <Mail className="h-4 w-4" />
+                                <span>Email address</span>
+                            </div>
+
+                            {emailBanner && <Banner banner={emailBanner} />}
+
+                            {pendingEmail ? (
+                                <div
+                                    className="space-y-3 rounded-md border border-border p-4"
+                                    data-testid="pending-email-change"
+                                >
+                                    <div className="text-sm font-medium text-foreground">
+                                        Change pending: <span className="break-all">{pendingEmail.new_email}</span>
+                                    </div>
+                                    {/* What to do next depends on whether the link is
+                                        known to have reached the new inbox. */}
+                                    <p className="text-xs text-muted-foreground">
+                                        {pendingDelivered === true ? (
+                                            'Check your new inbox to confirm.'
+                                        ) : pendingDelivered === false ? (
+                                            <>
+                                                The link could not be sent to{' '}
+                                                <span className="break-all">{pendingEmail.new_email}</span>. Use
+                                                Resend email to try again.
+                                            </>
+                                        ) : (
+                                            <>
+                                                The change completes when the link mailed to{' '}
+                                                <span className="break-all">{pendingEmail.new_email}</span> is
+                                                opened. If nothing arrived, use Resend email.
+                                            </>
+                                        )}{' '}
+                                        Until that link is opened,{' '}
+                                        <span className="break-all">{accountEmail}</span> stays your sign-in
+                                        email.
+                                        {expiryText(pendingEmail.expires_at)}
+                                    </p>
+                                    <div className="flex justify-end gap-2">
+                                        <Button
+                                            type="button"
+                                            variant="outline"
+                                            onClick={handleCancelEmailChange}
+                                            disabled={emailSubmitting}
+                                        >
+                                            Cancel change
+                                        </Button>
+                                        <Button
+                                            type="button"
+                                            onClick={handleResendEmailChange}
+                                            disabled={emailSubmitting}
+                                        >
+                                            {emailSubmitting ? 'Sending…' : 'Resend email'}
+                                        </Button>
+                                    </div>
+                                </div>
+                            ) : (
+                                <form onSubmit={handleChangeEmail} className="space-y-3" noValidate>
+                                    <p className="text-xs text-muted-foreground">
+                                        Your sign-in email is{' '}
+                                        <span className="break-all text-foreground">{accountEmail}</span>.
+                                        Password resets and security notices go there.
+                                    </p>
+                                    <LabeledInput
+                                        id="newEmail"
+                                        label="New email address"
+                                        type="email"
+                                        value={newEmail}
+                                        onChange={(value) => {
+                                            setNewEmail(value);
+                                            if (emailErrors.newEmail) setEmailErrors((prev) => ({ ...prev, newEmail: '' }));
+                                        }}
+                                        placeholder="you@company.com"
+                                        error={emailErrors.newEmail}
+                                    />
+                                    <LabeledInput
+                                        id="emailCurrentPassword"
+                                        label="Current password"
+                                        type="password"
+                                        value={emailPassword}
+                                        onChange={(value) => {
+                                            setEmailPassword(value);
+                                            if (emailErrors.password) setEmailErrors((prev) => ({ ...prev, password: '' }));
+                                        }}
+                                        error={emailErrors.password}
+                                        autoComplete="current-password"
+                                    />
+                                    <div className="flex justify-end">
+                                        <Button type="submit" disabled={emailSubmitting}>
+                                            {emailSubmitting ? 'Sending…' : 'Change email'}
+                                        </Button>
+                                    </div>
+                                </form>
+                            )}
                         </div>
                     )}
 
@@ -756,6 +998,14 @@ export function AccountSettings({ open, onOpenChange }: AccountSettingsProps) {
     );
 }
 
+/** When a confirmation link stops working, for the pending-change notice. */
+function expiryText(iso: string): string {
+    const at = new Date(iso);
+    if (Number.isNaN(at.getTime())) return '';
+    const time = at.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
+    return ` The link expires at ${time}.`;
+}
+
 function Banner({ banner }: { banner: NonNullable<Banner> }) {
     const className =
         banner.kind === 'success'
@@ -772,6 +1022,7 @@ interface LabeledInputProps {
     onChange: (value: string) => void;
     placeholder?: string;
     error?: string;
+    autoComplete?: string;
     autoFocus?: boolean;
     inputMode?: 'text' | 'numeric';
     maxLength?: number;
@@ -785,6 +1036,7 @@ function LabeledInput({
     onChange,
     placeholder,
     error,
+    autoComplete,
     autoFocus,
     inputMode,
     maxLength,
@@ -800,6 +1052,7 @@ function LabeledInput({
                 value={value}
                 onChange={(e) => onChange(e.target.value)}
                 placeholder={placeholder}
+                autoComplete={autoComplete}
                 autoFocus={autoFocus}
                 inputMode={inputMode}
                 maxLength={maxLength}

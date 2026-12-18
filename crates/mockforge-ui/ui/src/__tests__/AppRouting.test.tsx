@@ -78,7 +78,11 @@ function signIn() {
 }
 
 describe('App routing', () => {
-  afterEach(() => { if (vi.isMockFunction(authApi.resetPassword)) vi.mocked(authApi.resetPassword).mockRestore(); });
+  afterEach(() => {
+    for (const spy of [authApi.resetPassword, authApi.confirmEmailChange]) {
+      if (vi.isMockFunction(spy)) vi.mocked(spy).mockRestore();
+    }
+  });
   beforeEach(() => {
     authState.isAuthenticated = false;
     authState.user = null;
@@ -115,6 +119,23 @@ describe('App routing', () => {
     fireEvent.click(screen.getByRole('link', { name: 'Request a new reset link' }));
     expect(await screen.findByLabelText('Email')).toBeVisible();
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(authState.checkAuth).not.toHaveBeenCalled();
+  });
+
+  it('opens the email change confirmation publicly and confirms only when asked', async () => {
+    const confirm = vi.spyOn(authApi, 'confirmEmailChange').mockResolvedValue({
+      success: true,
+      message: 'done',
+      email: 'new-address@example.com',
+    });
+    renderAt('/confirm-email-change?token=fixture-token');
+    // Fetching the link (a scanner, a preview pane) must complete nothing.
+    expect(await screen.findByRole('button', { name: 'Confirm email change' })).toBeVisible();
+    expect(confirm).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm email change' }));
+    expect(await screen.findByRole('status')).toHaveTextContent('Your email address is changed');
+    expect(confirm).toHaveBeenCalledWith('fixture-token');
+    expect(screen.queryByText('login form')).not.toBeInTheDocument();
     expect(authState.checkAuth).not.toHaveBeenCalled();
   });
 

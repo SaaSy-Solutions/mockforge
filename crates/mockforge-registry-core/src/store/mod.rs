@@ -24,6 +24,7 @@ use crate::models::audit_log::{AuditEventType, AuditLog};
 use crate::models::cloud_fixture::CloudFixture;
 use crate::models::cloud_service::CloudService;
 use crate::models::cloud_workspace::Workspace as CloudWorkspace;
+use crate::models::email_change::{EmailChangeOutcome, EmailChangeRequest};
 use crate::models::feature_usage::FeatureType;
 use crate::models::federation::Federation;
 use crate::models::federation_scenario_activation::FederationScenarioActivation;
@@ -721,6 +722,22 @@ pub fn parse_modified_str(s: Option<&str>) -> DateTime<Utc> {
         .unwrap_or_else(Utc::now)
 }
 
+/// What a constraint violation raised while moving a user to a new email
+/// address means, or `None` when the error is something the caller must
+/// surface.
+///
+/// Shared by both backends so they classify the same failures the same way.
+pub(crate) fn email_change_refusal(error: &sqlx::Error) -> Option<EmailChangeOutcome> {
+    let db_error = error.as_database_error()?;
+    if db_error.is_unique_violation() {
+        Some(EmailChangeOutcome::AddressTaken)
+    } else if db_error.is_check_violation() {
+        Some(EmailChangeOutcome::VerificationRefused)
+    } else {
+        None
+    }
+}
+
 /// Unified storage trait for the registry domain.
 ///
 /// Implementations must be `Send + Sync + 'static` so they can live behind an
@@ -958,6 +975,11 @@ pub trait RegistryStore: Send + Sync + 'static {
     /// Batch lookup by id to avoid N+1 queries.
     async fn find_users_by_ids(&self, ids: &[Uuid]) -> StoreResult<Vec<User>>;
 
+    /// The sign-in provider recorded on the account: "github" or "google"
+    /// when a social login is the account's sign-in, otherwise "email" or
+    /// `None` for a password or enterprise-SSO account.
+    async fn find_user_auth_provider(&self, user_id: Uuid) -> StoreResult<Option<String>>;
+
     /// Set the persistent API token on a user record.
     async fn set_user_api_token(&self, user_id: Uuid, token: &str) -> StoreResult<()>;
 
@@ -1030,14 +1052,12 @@ pub trait RegistryStore: Send + Sync + 'static {
     /// Mark a user's email as verified.
     async fn mark_user_verified(&self, user_id: Uuid) -> StoreResult<()>;
 
-    /// Update a user's username and/or email. Pass `None` to leave a field unchanged.
-    /// Returns the updated user.
-    async fn update_user_profile(
-        &self,
-        user_id: Uuid,
-        username: Option<&str>,
-        email: Option<&str>,
-    ) -> StoreResult<User>;
+    /// Change a user's username. Returns the updated user.
+    ///
+    /// There is deliberately no way to change `users.email` here. The
+    /// address receives password-reset links, so it only moves through the
+    /// confirmed email-change flow ([`RegistryStore::confirm_email_change`]).
+    async fn update_user_username(&self, user_id: Uuid, username: &str) -> StoreResult<User>;
 
     /// Update a user's notification-preference flags.
     async fn update_user_notification_prefs(
@@ -1077,6 +1097,60 @@ pub trait RegistryStore: Send + Sync + 'static {
 
     /// Mark a verification token as consumed.
     async fn mark_verification_token_used(&self, token_id: Uuid) -> StoreResult<()>;
+
+    /// Consume every outstanding verification or password-reset token of a
+    /// user. Returns how many were retired.
+    async fn revoke_user_verification_tokens(&self, user_id: Uuid) -> StoreResult<u64>;
+
+    // ---------------------------------------------------------------------
+    // Pending email change (#1904)
+    //
+    // At most one request exists per user. A request is created only after the
+    // caller proved control of the account (password), and `users.email`
+    // moves only in `confirm_email_change`, which needs the token that was
+    // mailed to the new address.
+    // ---------------------------------------------------------------------
+
+    /// Make `request` the user's pending email change, replacing any earlier
+    /// one (which retires that request's token).
+    async fn set_email_change_request(&self, request: &EmailChangeRequest) -> StoreResult<()>;
+
+    /// The pending request of a user, if any. It may have expired; callers
+    /// decide with [`EmailChangeRequest::is_live_at`].
+    async fn find_email_change_request(
+        &self,
+        user_id: Uuid,
+    ) -> StoreResult<Option<EmailChangeRequest>>;
+
+    /// The pending request that owns `token_hash`, if any. Unauthenticated by
+    /// design: the confirm step has nothing but the token to go on.
+    async fn find_email_change_request_by_token(
+        &self,
+        token_hash: &str,
+    ) -> StoreResult<Option<EmailChangeRequest>>;
+
+    /// Complete a confirmed change, or retire the request if it can no longer
+    /// be completed.
+    ///
+    /// When `token_hash` is still the user's unexpired request for
+    /// `new_email`, this moves the user to `new_email`, marks it verified,
+    /// retires the user's outstanding verification and reset tokens, and
+    /// deletes the request, all in one transaction. Returns
+    /// [`EmailChangeOutcome::Confirmed`] only if all of that happened.
+    ///
+    /// The request is deleted and nothing else changes when it is stale
+    /// (missing, replaced, expired), when another account now owns
+    /// `new_email`, or when the database refuses to verify the address for
+    /// this account.
+    async fn confirm_email_change(
+        &self,
+        user_id: Uuid,
+        token_hash: &str,
+        new_email: &str,
+    ) -> StoreResult<EmailChangeOutcome>;
+
+    /// Delete the user's pending request. Returns whether there was one.
+    async fn cancel_email_change(&self, user_id: Uuid) -> StoreResult<bool>;
 
     #[allow(clippy::too_many_arguments)]
     async fn record_suspicious_activity(

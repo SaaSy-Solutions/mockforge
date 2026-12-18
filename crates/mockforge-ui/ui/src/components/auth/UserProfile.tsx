@@ -159,7 +159,16 @@ export function UserProfile({ collapsed = false }: UserProfileProps) {
       </DropdownMenu.Root>
 
       <AccountSettings open={showAccountSettings} onOpenChange={setShowAccountSettings} />
-      <ProfileSettings open={showProfileSettings} onOpenChange={setShowProfileSettings} />
+      <ProfileSettings
+        open={showProfileSettings}
+        onOpenChange={setShowProfileSettings}
+        // The email address lives in Account Settings now; hand the user over
+        // rather than leaving them to look for it.
+        onChangeEmail={() => {
+          setShowProfileSettings(false);
+          setShowAccountSettings(true);
+        }}
+      />
       <Preferences open={showPreferences} onOpenChange={setShowPreferences} />
     </>
   );

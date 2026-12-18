@@ -11,14 +11,29 @@ import {
   DialogClose,
 } from '../ui/Dialog';
 import { useAuthStore } from '../../stores/useAuthStore';
+import { authApi } from '../../services/authApi';
 
 interface ProfileSettingsProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  /** Opens Account Settings, where the account's email address is changed. */
+  onChangeEmail?: () => void;
 }
 
-export function ProfileSettings({ open, onOpenChange }: ProfileSettingsProps) {
+/**
+ * The username, and in local mode a display address kept in this browser.
+ *
+ * The account's email address is not edited here. It is where password-reset
+ * links and security notices go, so changing it on the strength of a session
+ * alone would let a stolen session take the account over. In cloud mode it
+ * changes only in Account Settings, which asks for the current password and
+ * for a link to be opened from the new inbox.
+ */
+export function ProfileSettings({ open, onOpenChange, onChangeEmail }: ProfileSettingsProps) {
   const { user, updateProfile } = useAuthStore();
+  // Local mode has no account behind the profile: its address is a display
+  // name for collaborators, kept in this browser.
+  const isCloud = authApi.isCloud();
   const [formData, setFormData] = useState({
     username: user?.username || '',
     email: user?.email || '',
@@ -46,7 +61,7 @@ export function ProfileSettings({ open, onOpenChange }: ProfileSettingsProps) {
       newErrors.username = 'Username must be at least 3 characters';
     }
 
-    if (formData.email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(formData.email)) {
+    if (!isCloud && formData.email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(formData.email)) {
       newErrors.email = 'Please enter a valid email address';
     }
 
@@ -65,7 +80,9 @@ export function ProfileSettings({ open, onOpenChange }: ProfileSettingsProps) {
       await updateProfile({
         ...user,
         username: formData.username.trim(),
-        email: formData.email.trim() || user.email,
+        // In cloud mode the registry owns the address and reports it back;
+        // this form never sends one.
+        email: isCloud ? user.email : formData.email.trim() || user.email,
       });
 
       onOpenChange(false);
@@ -93,7 +110,7 @@ export function ProfileSettings({ open, onOpenChange }: ProfileSettingsProps) {
         <DialogHeader className="space-y-2">
           <DialogTitle className="text-xl font-semibold text-foreground">Profile Settings</DialogTitle>
           <DialogDescription className="text-sm text-muted-foreground leading-relaxed">
-            Update your account information and preferences.
+            Update your username. Your email address is managed in Account Settings.
           </DialogDescription>
           <DialogClose onClick={() => onOpenChange(false)} />
         </DialogHeader>
@@ -122,22 +139,44 @@ export function ProfileSettings({ open, onOpenChange }: ProfileSettingsProps) {
             )}
           </div>
 
-          <div className="space-y-2">
-            <label htmlFor="email" className="text-sm font-medium text-foreground">
-              Email (Optional)
-            </label>
-            <Input
-              id="email"
-              type="email"
-              value={formData.email}
-              onChange={(e) => handleInputChange('email', e.target.value)}
-              placeholder="Enter your email address"
-              className={`bg-card text-foreground placeholder:text-gray-500 dark:placeholder:text-gray-400 ${errors.email ? 'border-destructive' : ''}`}
-            />
-            {errors.email && (
-              <p className="text-sm text-destructive">{errors.email}</p>
-            )}
-          </div>
+          {isCloud ? (
+            <div className="space-y-2">
+              <label className="text-sm font-medium text-foreground">Email</label>
+              <p className="text-sm text-foreground break-all" data-testid="profile-email">
+                {user.email || 'Not set'}
+              </p>
+              <p className="text-xs text-muted-foreground">
+                Changing your sign-in email asks for your password and a confirmation link
+                sent to the new address.
+              </p>
+              {onChangeEmail && (
+                <Button type="button" variant="outline" size="sm" onClick={onChangeEmail}>
+                  Change email
+                </Button>
+              )}
+            </div>
+          ) : (
+            <div className="space-y-2">
+              <label htmlFor="email" className="text-sm font-medium text-foreground">
+                Email
+              </label>
+              <Input
+                id="email"
+                type="email"
+                value={formData.email}
+                onChange={(e) => handleInputChange('email', e.target.value)}
+                placeholder="you@company.com"
+                aria-describedby="profile-email-help"
+                className={`bg-card text-foreground placeholder:text-gray-500 dark:placeholder:text-gray-400 ${errors.email ? 'border-destructive' : ''}`}
+              />
+              <p id="profile-email-help" className="text-xs text-muted-foreground">
+                Shown to collaborators. This admin UI keeps it in this browser only.
+              </p>
+              {errors.email && (
+                <p className="text-sm text-destructive">{errors.email}</p>
+              )}
+            </div>
+          )}
 
           <div className="space-y-2">
             <label className="text-sm font-medium text-foreground">
