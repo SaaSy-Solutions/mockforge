@@ -18,6 +18,8 @@ rustdoc-args = ["--cfg", "docsrs"]
 
 [lints.rust]
 missing_docs = "deny"
+# `fuzzing` is set when the fuzz targets are built
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(fuzzing)'] }
 
 [dependencies]
 cap-std = "3.4.6"
@@ -69,7 +71,7 @@ axum = { workspace = true }
 tower = { workspace = true }
 json-patch = "4.2.0"
 jsonptr = "0.7.1"
-jsonpath = "0.1"
+jsonpath-rust = "1.0"
 roxmltree = "0.21"
 globwalk = "0.9.1"
 tempfile = { workspace = true }
