@@ -178,17 +178,32 @@ describe('ScenarioStateMachineEditor', () => {
     expect(saveButton).toBeInTheDocument();
   });
 
-  it('should disable Save until the canvas changes and re-enable it after an edit', async () => {
+  it('enables Save for a new machine, disables it once saved, and re-enables it after an edit', async () => {
+    vi.mocked(apiService.apiService.createStateMachine).mockResolvedValue({
+      state_machine: {
+        resource_type: 'new-state-machine',
+        states: ['initial'],
+        initial_state: 'initial',
+        transitions: [],
+      },
+      visual_layout: undefined,
+    });
+
     render(<ScenarioStateMachineEditor />);
 
     const saveButton = screen.getByRole('button', { name: /save/i });
 
+    // A brand-new machine has never been saved.
+    await waitFor(() => {
+      expect(saveButton).not.toBeDisabled();
+    });
+
+    fireEvent.click(saveButton);
     await waitFor(() => {
       expect(saveButton).toBeDisabled();
     });
 
     fireEvent.click(screen.getByText('Add State'));
-
     await waitFor(() => {
       expect(saveButton).not.toBeDisabled();
     });

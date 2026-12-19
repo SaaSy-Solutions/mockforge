@@ -367,8 +367,8 @@ export const ScenarioStateMachineEditor: React.FC<StateMachineEditorProps> = ({
 
     setNodes([initialNode]);
     setEdges([]);
-    savedSnapshotRef.current = snapshotOf([initialNode], []);
-    setIsDirty(false);
+    // A brand-new machine has never been saved, so Save starts enabled.
+    savedSnapshotRef.current = snapshotOf([], []);
     setLoading(false);
   }, [setNodes, setEdges]);
 
