@@ -1029,6 +1029,8 @@ export interface ImportResponse {
   variables?: Record<string, string>;
   warnings: string[];
   error?: string;
+  /** How many workspace requests the server created. */
+  imported?: number;
   /** What the server says about an import that worked. */
   message?: string;
   spec?: ImportSpecInfo;

@@ -92,18 +92,19 @@ async function cloudPreview(
   return (await resp.json()) as ImportResponse;
 }
 
+type CloudImportResult = ImportResponse & { imported: number };
+
 /**
  * Cloud-mode import dispatcher. Cloud route is workspace-scoped, so
- * the caller must provide an active workspace id. Cloud's response
- * shape is {success, imported, warnings} (no per-route detail) — we
- * adapt to ImportResponse by leaving routes empty.
+ * the caller must provide an active workspace id. Cloud answers with
+ * the number of workspace requests it created, not per-route detail.
  */
 async function cloudImport(
   workspaceId: string,
   format: ImportFormat,
   request: ImportRequest,
   selectedRoutes: number[] | undefined,
-): Promise<ImportResponse> {
+): Promise<CloudImportResult> {
   const body = {
     format,
     data: request.content,
@@ -129,6 +130,7 @@ async function cloudImport(
     success: cloud.success,
     routes: [],
     warnings: cloud.warnings,
+    imported: cloud.imported,
   };
 }
 
@@ -532,6 +534,16 @@ interface ImportNotice {
   text: string;
 }
 
+function cloudImportSuccessMessage(
+  imported: number,
+  workspace: { id: string; name?: string } | null,
+): string {
+  const workspaceLabel = workspace?.name?.trim() || workspace?.id;
+  const destination = workspaceLabel ? `workspace ${workspaceLabel}` : 'the active workspace';
+  const noun = imported === 1 ? 'request' : 'requests';
+  return `Imported ${imported} ${noun} into ${destination}.`;
+}
+
 interface SpecPasteProps {
   value: string;
   onChange: (content: string) => void;
@@ -652,18 +664,20 @@ export function ImportPage() {
 
     try {
       let result: ImportResponse;
+      let cloudResult: CloudImportResult | null = null;
 
       if (cloud) {
         if (!activeWorkspace) {
           toast.error('Select an active workspace before importing in cloud mode');
           return;
         }
-        result = await cloudImport(
+        cloudResult = await cloudImport(
           activeWorkspace.id,
           activeFormat,
           request,
           Array.from(selectedRoutes),
         );
+        result = cloudResult;
       } else {
         switch (activeFormat) {
           case 'postman':
@@ -684,7 +698,12 @@ export function ImportPage() {
       }
 
       if (result.success) {
-        toast?.success(`Successfully imported ${selectedRoutes.size} routes!`);
+        const cloudSuccessText = cloudResult
+          ? cloudImportSuccessMessage(cloudResult.imported, activeWorkspace)
+          : null;
+        toast?.success(
+          cloudSuccessText ?? `Successfully imported ${selectedRoutes.size} routes!`,
+        );
         // Reset form
         setFileContent('');
         setFilename('');
@@ -692,6 +711,7 @@ export function ImportPage() {
         setImportNotice({
           type: 'success',
           text:
+            cloudSuccessText ??
             result.message ??
             `Successfully imported ${selectedRoutes.size} routes into MockForge.`,
         });
@@ -944,7 +964,15 @@ export function ImportPage() {
             title="Import History"
             subtitle="View and manage your previous import activities"
           >
-            <ImportHistory />
+            {cloud ? (
+              <EmptyState
+                icon={<History className="h-8 w-8" />}
+                title="Import History Unavailable"
+                description="Import history is not available in the hosted app yet. Imported collections are saved as requests in the selected workspace."
+              />
+            ) : (
+              <ImportHistory />
+            )}
           </Section>
         </TabsContent>
       </Tabs>
