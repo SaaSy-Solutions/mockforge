@@ -5,9 +5,18 @@
  */
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, waitFor } from '@testing-library/react';
+import { render, screen, waitFor, fireEvent } from '@testing-library/react';
+import type { ReactNode } from 'react';
 import { ScenarioStateMachineEditor } from '../ScenarioStateMachineEditor';
 import * as apiService from '../../services/api';
+
+const { showToast } = vi.hoisted(() => ({ showToast: vi.fn() }));
+
+// The editor uses the shared toast provider. Assert on the calls instead of
+// depending on the user's notification preferences.
+vi.mock('../../components/ui/ToastProvider', () => ({
+  useToast: () => ({ showToast, hideToast: vi.fn(), clearAllToasts: vi.fn() }),
+}));
 
 // Mock all dependencies
 vi.mock('../../services/api', () => ({
@@ -43,10 +52,28 @@ vi.mock('../../hooks/useHistory', () => ({
   })),
 }));
 
-// Mock React Flow
+// Mock React Flow. useNodesState/useEdgesState use real React state so edits
+// flow through the component, and node labels are rendered so tests can
+// inspect the generated state names.
 vi.mock('@xyflow/react', async () => {
   const actual = await vi.importActual('@xyflow/react');
-  const MockReactFlow = ({ children }: any) => <div data-testid="react-flow">{children}</div>;
+  const React = await vi.importActual<typeof import('react')>('react');
+  const MockReactFlow = ({
+    children,
+    nodes,
+  }: {
+    children?: ReactNode;
+    nodes?: Array<{ id: string; data?: { label?: string } }>;
+  }) => (
+    <div data-testid="react-flow">
+      {nodes?.map((node) => (
+        <div key={node.id} data-testid="flow-node-label">
+          {node.data?.label}
+        </div>
+      ))}
+      {children}
+    </div>
+  );
   return {
     ...actual,
     default: MockReactFlow,
@@ -54,8 +81,8 @@ vi.mock('@xyflow/react', async () => {
     Background: () => <div data-testid="background" />,
     Controls: () => <div data-testid="controls" />,
     MiniMap: () => <div data-testid="minimap" />,
-    useNodesState: vi.fn(() => [[], vi.fn(), vi.fn()]),
-    useEdgesState: vi.fn(() => [[], vi.fn(), vi.fn()]),
+    useNodesState: (initial: unknown[]) => React.useState(initial),
+    useEdgesState: (initial: unknown[]) => React.useState(initial),
   };
 });
 
@@ -149,6 +176,68 @@ describe('ScenarioStateMachineEditor', () => {
     // Note: Actual save would require nodes/edges state, which is mocked
     // This test verifies the button exists and is clickable
     expect(saveButton).toBeInTheDocument();
+  });
+
+  it('should disable Save until the canvas changes and re-enable it after an edit', async () => {
+    render(<ScenarioStateMachineEditor />);
+
+    const saveButton = screen.getByRole('button', { name: /save/i });
+
+    await waitFor(() => {
+      expect(saveButton).toBeDisabled();
+    });
+
+    fireEvent.click(screen.getByText('Add State'));
+
+    await waitFor(() => {
+      expect(saveButton).not.toBeDisabled();
+    });
+  });
+
+  it('should show a success toast after saving', async () => {
+    vi.mocked(apiService.apiService.createStateMachine).mockResolvedValue({
+      state_machine: {
+        resource_type: 'new-state-machine',
+        states: ['initial', 'state_1'],
+        initial_state: 'initial',
+        transitions: [],
+      },
+      visual_layout: undefined,
+    });
+
+    render(<ScenarioStateMachineEditor />);
+
+    fireEvent.click(screen.getByText('Add State'));
+
+    const saveButton = screen.getByRole('button', { name: /save/i });
+    await waitFor(() => {
+      expect(saveButton).not.toBeDisabled();
+    });
+
+    fireEvent.click(saveButton);
+
+    await waitFor(() => {
+      expect(showToast).toHaveBeenCalledWith(
+        'success',
+        'Saved',
+        'State machine saved successfully',
+      );
+    });
+  });
+
+  it('should give each newly added state a distinct default name', async () => {
+    render(<ScenarioStateMachineEditor />);
+
+    fireEvent.click(screen.getByText('Add State'));
+    fireEvent.click(screen.getByText('Add State'));
+
+    await waitFor(() => {
+      const labels = screen
+        .getAllByTestId('flow-node-label')
+        .map((node) => node.textContent);
+      expect(labels).toContain('state_1');
+      expect(labels).toContain('state_2');
+    });
   });
 
   it('should handle export operation', async () => {

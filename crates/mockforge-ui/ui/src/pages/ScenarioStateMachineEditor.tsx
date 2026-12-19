@@ -4,7 +4,7 @@
 //! Supports nested sub-scenarios, conditional transitions, and real-time state preview.
 
 import { logger } from '@/utils/logger';
-import React, { useEffect, useState, useCallback } from 'react';
+import React, { useEffect, useState, useCallback, useRef } from 'react';
 import {
   ReactFlow,
   Background,
@@ -23,6 +23,7 @@ import type {
 import { Loader2, Save, Download, Upload, Undo2, Redo2, Play, Square, Plus, Trash2, Database, Layers } from 'lucide-react';
 import { Card, CardContent, CardHeader, CardTitle } from '../components/ui/Card';
 import { Button } from '../components/ui/button';
+import { useToast } from '../components/ui/ToastProvider';
 import { apiService } from '../services/api';
 import { StateNode, type StateFlowNode } from '../components/state-machine/StateNode';
 import { TransitionEdge, type TransitionFlowEdge } from '../components/state-machine/TransitionEdge';
@@ -90,6 +91,31 @@ const edgeTypes: EdgeTypes = {
   default: TransitionEdge,
 };
 
+// Serialize only the fields the editor owns so React Flow's internal
+// measurement updates (which mutate nodes after render) do not look like
+// user edits.
+function snapshotOf(
+  nodes: StateFlowNode[],
+  edges: TransitionFlowEdge[],
+): string {
+  return JSON.stringify({
+    nodes: nodes.map((n) => ({
+      id: n.id,
+      x: n.position?.x,
+      y: n.position?.y,
+      label: n.data?.label,
+      state: n.data?.state,
+      isInitial: n.data?.isInitial,
+    })),
+    edges: edges.map((e) => ({
+      id: e.id,
+      source: e.source,
+      target: e.target,
+      condition: e.data?.condition,
+    })),
+  });
+}
+
 export const ScenarioStateMachineEditor: React.FC<StateMachineEditorProps> = ({
   resourceType,
   className = '',
@@ -98,6 +124,10 @@ export const ScenarioStateMachineEditor: React.FC<StateMachineEditorProps> = ({
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [stateMachine, setStateMachine] = useState<StateMachineDefinition | null>(null);
+  const [isSaving, setIsSaving] = useState(false);
+  const [isDirty, setIsDirty] = useState(false);
+  const savedSnapshotRef = useRef<string>(snapshotOf([], []));
+  const { showToast } = useToast();
   const [selectedNode, setSelectedNode] = useState<StateFlowNode | null>(null);
   const [editingCondition, setEditingCondition] = useState<TransitionFlowEdge | null>(null);
   const [showPreview, setShowPreview] = useState(false);
@@ -255,6 +285,8 @@ export const ScenarioStateMachineEditor: React.FC<StateMachineEditorProps> = ({
         setNodes(flowNodes);
         setEdges(flowEdges);
         push({ nodes: flowNodes, edges: flowEdges });
+        savedSnapshotRef.current = snapshotOf(flowNodes, flowEdges);
+        setIsDirty(false);
       } catch (err) {
         logger.error('Failed to load cloud state machine', err);
         setError(
@@ -305,6 +337,11 @@ export const ScenarioStateMachineEditor: React.FC<StateMachineEditorProps> = ({
     if (history.nodes !== nodes || history.edges !== edges) push({ nodes, edges });
   }, [nodes, edges, push, history]);
 
+  // Track whether the canvas differs from the last loaded/saved snapshot.
+  useEffect(() => {
+    setIsDirty(savedSnapshotRef.current !== snapshotOf(nodes, edges));
+  }, [nodes, edges]);
+
   // Initialize a new empty state machine
   const initializeNewStateMachine = useCallback(() => {
     const newStateMachine: StateMachineDefinition = {
@@ -330,6 +367,8 @@ export const ScenarioStateMachineEditor: React.FC<StateMachineEditorProps> = ({
 
     setNodes([initialNode]);
     setEdges([]);
+    savedSnapshotRef.current = snapshotOf([initialNode], []);
+    setIsDirty(false);
     setLoading(false);
   }, [setNodes, setEdges]);
 
@@ -395,6 +434,8 @@ export const ScenarioStateMachineEditor: React.FC<StateMachineEditorProps> = ({
       setNodes(flowNodes);
       setEdges(flowEdges);
       push({ nodes: flowNodes, edges: flowEdges });
+      savedSnapshotRef.current = snapshotOf(flowNodes, flowEdges);
+      setIsDirty(false);
     } catch (err) {
       logger.error('Failed to load state machine', err);
       setError(err instanceof Error ? err.message : 'Failed to load state machine');
@@ -405,8 +446,9 @@ export const ScenarioStateMachineEditor: React.FC<StateMachineEditorProps> = ({
 
   // Save state machine to API
   const saveStateMachine = useCallback(async () => {
-    if (!stateMachine) return;
+    if (!stateMachine || isSaving || !isDirty) return;
 
+    setIsSaving(true);
     try {
       setError(null);
 
@@ -462,6 +504,9 @@ export const ScenarioStateMachineEditor: React.FC<StateMachineEditorProps> = ({
           },
         });
         setStateMachine(updatedStateMachine);
+        savedSnapshotRef.current = snapshotOf(nodes, edges);
+        setIsDirty(false);
+        showToast('success', 'Saved', 'State machine saved successfully');
         logger.info('State machine saved successfully');
         return;
       }
@@ -484,12 +529,17 @@ export const ScenarioStateMachineEditor: React.FC<StateMachineEditorProps> = ({
         }
       }
 
+      savedSnapshotRef.current = snapshotOf(nodes, edges);
+      setIsDirty(false);
+      showToast('success', 'Saved', 'State machine saved successfully');
       logger.info('State machine saved successfully');
     } catch (err) {
       logger.error('Failed to save state machine', err);
       setError(err instanceof Error ? err.message : 'Failed to save state machine');
+    } finally {
+      setIsSaving(false);
     }
-  }, [stateMachine, nodes, edges, resourceType, selectedCloudFlowId]);
+  }, [stateMachine, nodes, edges, resourceType, selectedCloudFlowId, isSaving, isDirty, showToast]);
 
   // Cloud helpers — create / delete a state_machine cloud flow.
   const handleCreateCloudFlow = useCallback(async () => {
@@ -544,19 +594,32 @@ export const ScenarioStateMachineEditor: React.FC<StateMachineEditorProps> = ({
 
   // Handle node creation
   const handleAddNode = useCallback(() => {
-    const newNodeId = `state-${Date.now()}`;
-    const newNode: StateFlowNode = {
-      id: newNodeId,
-      type: 'state',
-      position: { x: Math.random() * 400 + 100, y: Math.random() * 400 + 100 },
-      data: {
-        label: 'New State',
-        state: newNodeId,
-        isInitial: false,
-      },
-    };
+    setNodes((nds) => {
+      const used = new Set<string>();
+      nds.forEach((n) => {
+        if (n.id) used.add(n.id);
+        if (n.data?.state) used.add(n.data.state);
+        if (n.data?.label) used.add(n.data.label);
+      });
 
-    setNodes((nds) => [...nds, newNode]);
+      let counter = 1;
+      while (used.has(`state_${counter}`)) counter += 1;
+      const newStateName = `state_${counter}`;
+
+      const newNode: StateFlowNode = {
+        id: newStateName,
+        type: 'state',
+        position: { x: Math.random() * 400 + 100, y: Math.random() * 400 + 100 },
+        data: {
+          label: newStateName,
+          state: newStateName,
+          isInitial: false,
+          autoEdit: true,
+        },
+      };
+
+      return [...nds, newNode];
+    });
   }, [setNodes]);
 
   // Handle node deletion
@@ -781,9 +844,14 @@ export const ScenarioStateMachineEditor: React.FC<StateMachineEditorProps> = ({
             <Redo2 className="h-4 w-4" />
           </Button>
           <div className="w-px h-6 bg-muted mx-2" />
-          <Button onClick={saveStateMachine} size="sm" variant="default">
+          <Button
+            onClick={saveStateMachine}
+            size="sm"
+            variant="default"
+            disabled={isSaving || !isDirty}
+          >
             <Save className="h-4 w-4 mr-2" />
-            Save
+            {isSaving ? 'Saving...' : 'Save'}
           </Button>
         </div>
         <div className="flex items-center gap-2">
