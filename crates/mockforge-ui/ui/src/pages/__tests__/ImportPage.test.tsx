@@ -880,6 +880,42 @@ describe('ImportPage', () => {
         ),
       );
     });
+
+    it('reports how many requests the registry imported in cloud mode', async () => {
+      vi.stubEnv('VITE_API_BASE_URL', 'https://api.example.com');
+      vi.mocked(authenticatedFetch).mockImplementation(async (url) =>
+        jsonResponse(
+          url === '/api/v1/import/preview'
+            ? openApiPreview
+            : { success: true, imported: 2, warnings: [] },
+        ),
+      );
+      const { useWorkspaceStore } = await import('../../stores/useWorkspaceStore');
+      useWorkspaceStore.setState({ activeWorkspace: { id: 'ws-1', name: 'Dana QA' } as never });
+      render(<ImportPage />, { wrapper: createWrapper() });
+      await openPreview();
+      fireEvent.click(screen.getByText('Preview Routes'));
+      await waitFor(() => expect(screen.getByText(/Import 3 Routes/)).toBeEnabled());
+      fireEvent.click(screen.getByText(/Import 3 Routes/));
+
+      const notice = await screen.findByRole('status');
+      expect(notice).toHaveTextContent('Imported 2 requests into workspace Dana QA.');
+      expect(notice).not.toHaveTextContent('3 routes');
+      expect(toast.success).toHaveBeenCalledWith('Imported 2 requests into workspace Dana QA.');
+    });
+
+    it('explains that import history is unavailable in the hosted app', () => {
+      vi.stubEnv('VITE_API_BASE_URL', 'https://api.example.com');
+      render(<ImportPage />, { wrapper: createWrapper() });
+
+      fireEvent.click(screen.getByRole('button', { name: 'History' }));
+
+      expect(screen.getByText('Import History Unavailable')).toBeInTheDocument();
+      expect(
+        screen.getByText(/Import history is not available in the hosted app yet/),
+      ).toBeInTheDocument();
+      expect(vi.mocked(useImportHistory)).not.toHaveBeenCalled();
+    });
   });
 
   it('disables preview button when no file selected', () => {

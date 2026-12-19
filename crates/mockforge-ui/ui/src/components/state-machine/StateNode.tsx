@@ -16,12 +16,13 @@ export type StateNodeData = {
   state: string;
   isInitial?: boolean;
   isFinal?: boolean;
+  autoEdit?: boolean;
 };
 
 export type StateFlowNode = Node<StateNodeData>;
 
 export function StateNode({ data, selected }: NodeProps<StateFlowNode>) {
-  const [isEditing, setIsEditing] = useState(false);
+  const [isEditing, setIsEditing] = useState(Boolean(data.autoEdit));
   const [label, setLabel] = useState(data.label || data.state);
 
   const handleLabelChange = (newLabel: string) => {
@@ -32,6 +33,7 @@ export function StateNode({ data, selected }: NodeProps<StateFlowNode>) {
 
   const handleBlur = () => {
     setIsEditing(false);
+    data.autoEdit = false;
   };
 
   const handleDoubleClick = () => {
