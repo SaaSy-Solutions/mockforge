@@ -335,9 +335,12 @@ impl ResponseGenerator {
             openapiv3::VariantOrUnknownOrEmpty::Empty => None,
         };
         let natural_value = match format.map(str::to_ascii_lowercase).as_deref() {
-            Some("date-time" | "datetime") => "2024-01-01T00:00:00Z".to_string(),
+            // Fresh per call: a hosted mock must not hand the same timestamp or
+            // uuid to every request. The date stays a fixed literal because a
+            // calendar date carries no time-of-day to advance.
+            Some("date-time" | "datetime") => chrono::Utc::now().to_rfc3339(),
             Some("date") => "2024-01-01".to_string(),
-            Some("uuid") => "00000000-0000-4000-8000-000000000000".to_string(),
+            Some("uuid") => uuid::Uuid::new_v4().to_string(),
             Some("email") => "user@example.com".to_string(),
             Some("uri" | "url") => "https://example.com/".to_string(),
             Some("ipv4") => "192.0.2.1".to_string(),
