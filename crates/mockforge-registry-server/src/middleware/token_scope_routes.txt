@@ -87,6 +87,8 @@ POST /api/v1/hosted-mocks/{deployment_id}/smoke-runs deploy:mocks
 POST /api/v1/hosted-mocks/{deployment_id}/set-domain deploy:mocks
 GET /api/v1/hosted-mocks/{deployment_id}/custom-domain deploy:mocks
 GET /api/v1/hosted-mocks/{deployment_id}/webhook-secrets deploy:mocks
+GET /api/v1/hosted-mocks/{deployment_id}/validation-overlay deploy:mocks
+PUT /api/v1/hosted-mocks/{deployment_id}/validation-overlay deploy:mocks
 PUT /api/v1/hosted-mocks/{deployment_id}/webhook-secrets/{name} deploy:mocks
 DELETE /api/v1/hosted-mocks/{deployment_id}/webhook-secrets/{name} deploy:mocks
 DELETE /api/v1/hosted-mocks/{deployment_id}/custom-domain deploy:mocks

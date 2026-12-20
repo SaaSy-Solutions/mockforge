@@ -180,6 +180,38 @@ interface WebhookSecretMetadata {
   updated_at: string;
 }
 
+type ValidationOverlayScalar = string | number | boolean;
+
+interface ValidationOverlayEntry {
+  schema: string;
+  property: string;
+  add_enum?: ValidationOverlayScalar[];
+  relax_format?: boolean;
+}
+
+const parseValidationOverlayValues = (input: string): ValidationOverlayScalar[] => {
+  const scalar = (token: string): ValidationOverlayScalar => {
+    if (token === 'true') return true;
+    if (token === 'false') return false;
+    if (token.startsWith('"') && token.endsWith('"') && token.length >= 2) {
+      try {
+        const parsed: unknown = JSON.parse(token);
+        if (typeof parsed === 'string') return parsed;
+      } catch {
+        return token;
+      }
+    }
+    if (/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i.test(token)) {
+      return Number(token);
+    }
+    return token;
+  };
+  return input.split(',').map((part) => part.trim()).filter(Boolean).map(scalar);
+};
+
+const formatValidationOverlayScalar = (value: ValidationOverlayScalar): string =>
+  typeof value === 'string' ? value : JSON.stringify(value);
+
 interface ProjectOption {
   id: string;
   name: string;
@@ -452,6 +484,15 @@ export const HostedMocksPage: React.FC = () => {
   const [webhookSecretValue, setWebhookSecretValue] = useState('');
   const [settingWebhookSecret, setSettingWebhookSecret] = useState(false);
   const [removingWebhookSecret, setRemovingWebhookSecret] = useState<string | null>(null);
+  const [validationOverlayEntries, setValidationOverlayEntries] = useState<ValidationOverlayEntry[]>([]);
+  const [validationOverlayLoading, setValidationOverlayLoading] = useState(false);
+  const [validationOverlayError, setValidationOverlayError] = useState<string | null>(null);
+  const [overlaySchema, setOverlaySchema] = useState('');
+  const [overlayProperty, setOverlayProperty] = useState('');
+  const [overlayEnumValues, setOverlayEnumValues] = useState('');
+  const [overlayAcceptAnyFormat, setOverlayAcceptAnyFormat] = useState(false);
+  const [savingValidationOverlay, setSavingValidationOverlay] = useState(false);
+  const [removingValidationOverlay, setRemovingValidationOverlay] = useState<number | null>(null);
   const refreshCustomDomain = useCallback(async (deploymentId: string) => {
     setActiveCustomDomainLoading(true);
     const token = getAuthToken();
@@ -514,6 +555,44 @@ export const HostedMocksPage: React.FC = () => {
     }
   }, [detailsOpen, detailsTab, selectedDeployment, refreshWebhookSecrets]);
 
+  const refreshValidationOverlay = useCallback(async (deploymentId: string) => {
+    setValidationOverlayLoading(true);
+    setValidationOverlayError(null);
+    const token = getAuthToken();
+    if (!token) {
+      setValidationOverlayEntries([]);
+      setValidationOverlayLoading(false);
+      return;
+    }
+    try {
+      const response = await fetch(`/api/v1/hosted-mocks/${encodeURIComponent(deploymentId)}/validation-overlay`, {
+        credentials: 'include',
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      const data: unknown = await response.json();
+      setValidationOverlayEntries(Array.isArray(data) ? data as ValidationOverlayEntry[] : []);
+    } catch {
+      setValidationOverlayEntries([]);
+      setValidationOverlayError('Allowed extra values could not be loaded.');
+    } finally {
+      setValidationOverlayLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (detailsOpen && detailsTab === 0 && selectedDeployment) {
+      void refreshValidationOverlay(selectedDeployment.id);
+    } else if (!detailsOpen) {
+      setValidationOverlayEntries([]);
+      setValidationOverlayError(null);
+      setOverlaySchema('');
+      setOverlayProperty('');
+      setOverlayEnumValues('');
+      setOverlayAcceptAnyFormat(false);
+    }
+  }, [detailsOpen, detailsTab, selectedDeployment, refreshValidationOverlay]);
+
   const responseError = async (response: Response, fallback: string): Promise<Error> => {
     const errorData = await response.json().catch(() => ({ error: fallback }));
     const raw = errorData?.error ?? errorData?.message;
@@ -523,6 +602,60 @@ export const HostedMocksPage: React.FC = () => {
         ? JSON.stringify(raw)
         : `${fallback} (HTTP ${response.status})`;
     return new Error(message);
+  };
+
+  const saveValidationOverlay = async (entries: ValidationOverlayEntry[]): Promise<boolean> => {
+    if (!selectedDeployment) return false;
+    setSavingValidationOverlay(true);
+    setValidationOverlayError(null);
+    try {
+      const token = getAuthToken();
+      if (!token) throw new Error('Not authenticated');
+      const response = await fetch(
+        `/api/v1/hosted-mocks/${encodeURIComponent(selectedDeployment.id)}/validation-overlay`,
+        {
+          credentials: 'include',
+          method: 'PUT',
+          headers: {
+            Authorization: `Bearer ${token}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify(entries),
+        },
+      );
+      if (!response.ok) throw await responseError(response, 'Allowed extra values could not be saved');
+      const data: unknown = await response.json();
+      setValidationOverlayEntries(Array.isArray(data) ? data as ValidationOverlayEntry[] : entries);
+      return true;
+    } catch (err) {
+      setValidationOverlayError(err instanceof Error ? err.message : 'Allowed extra values could not be saved');
+      return false;
+    } finally {
+      setSavingValidationOverlay(false);
+    }
+  };
+
+  const handleAddValidationOverlay = async () => {
+    const schema = overlaySchema.trim();
+    const property = overlayProperty.trim();
+    if (!schema || !property) return;
+    const values = parseValidationOverlayValues(overlayEnumValues);
+    if (!overlayAcceptAnyFormat && values.length === 0) return;
+    const entry: ValidationOverlayEntry = overlayAcceptAnyFormat
+      ? { schema, property, relax_format: true }
+      : { schema, property, add_enum: values };
+    if (await saveValidationOverlay([...validationOverlayEntries, entry])) {
+      setOverlaySchema('');
+      setOverlayProperty('');
+      setOverlayEnumValues('');
+      setOverlayAcceptAnyFormat(false);
+    }
+  };
+
+  const handleRemoveValidationOverlay = async (index: number) => {
+    setRemovingValidationOverlay(index);
+    await saveValidationOverlay(validationOverlayEntries.filter((_, entryIndex) => entryIndex !== index));
+    setRemovingValidationOverlay(null);
   };
 
   const handleSetWebhookSecret = async () => {
@@ -2139,6 +2272,111 @@ export const HostedMocksPage: React.FC = () => {
                         sx={{ whiteSpace: 'nowrap' }}
                       >
                         {settingWebhookSecret ? 'Setting…' : 'Set'}
+                      </Button>
+                    </Box>
+                  </Box>
+
+                  <Divider sx={{ my: 3 }} />
+
+                  <Box>
+                    <Typography variant="subtitle2" gutterBottom>
+                      Allowed extra values
+                    </Typography>
+                    <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mb: 1 }}>
+                      Permit specific vendor errata on one schema property without turning request validation off.
+                    </Typography>
+                    {validationOverlayError && (
+                      <Alert severity="error" sx={{ mb: 1 }}>{validationOverlayError}</Alert>
+                    )}
+                    {validationOverlayLoading ? (
+                      <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, mb: 1 }}>
+                        <CircularProgress size={14} />
+                        <Typography variant="caption" color="text.secondary">
+                          Loading allowed extra values…
+                        </Typography>
+                      </Box>
+                    ) : validationOverlayEntries.length > 0 ? (
+                      <List dense sx={{ py: 0, mb: 1 }}>
+                        {validationOverlayEntries.map((entry, index) => (
+                          <ListItem
+                            key={`${entry.schema}.${entry.property}.${index}`}
+                            secondaryAction={
+                              <IconButton
+                                edge="end"
+                                size="small"
+                                aria-label={`Remove allowed extra values for ${entry.schema}.${entry.property}`}
+                                onClick={() => void handleRemoveValidationOverlay(index)}
+                                disabled={savingValidationOverlay}
+                              >
+                                {removingValidationOverlay === index && savingValidationOverlay
+                                  ? <CircularProgress size={14} />
+                                  : <DeleteIcon />}
+                              </IconButton>
+                            }
+                          >
+                            <ListItemText
+                              primary={`${entry.schema}.${entry.property}`}
+                              secondary={entry.add_enum
+                                ? `Extra enum values: ${entry.add_enum.map(formatValidationOverlayScalar).join(', ')}`
+                                : 'Accept any format'}
+                            />
+                          </ListItem>
+                        ))}
+                      </List>
+                    ) : (
+                      <Typography variant="body2" color="text.secondary" sx={{ mb: 1 }}>
+                        No extra values allowed.
+                      </Typography>
+                    )}
+                    <Box sx={{ display: 'flex', gap: 1, alignItems: 'flex-start', flexWrap: 'wrap' }}>
+                      <TextField
+                        size="small"
+                        label="Schema"
+                        value={overlaySchema}
+                        onChange={(event) => setOverlaySchema(event.target.value)}
+                        disabled={savingValidationOverlay}
+                        sx={{ minWidth: 150 }}
+                      />
+                      <TextField
+                        size="small"
+                        label="Property"
+                        value={overlayProperty}
+                        onChange={(event) => setOverlayProperty(event.target.value)}
+                        disabled={savingValidationOverlay}
+                        sx={{ minWidth: 150 }}
+                      />
+                      <TextField
+                        size="small"
+                        label="Extra enum values"
+                        value={overlayEnumValues}
+                        onChange={(event) => setOverlayEnumValues(event.target.value)}
+                        disabled={savingValidationOverlay || overlayAcceptAnyFormat}
+                        helperText="Comma-separated. true, false and numbers keep their JSON type."
+                        sx={{ minWidth: 260, flexGrow: 1 }}
+                      />
+                      <FormControlLabel
+                        control={
+                          <Checkbox
+                            checked={overlayAcceptAnyFormat}
+                            onChange={(event) => setOverlayAcceptAnyFormat(event.target.checked)}
+                            disabled={savingValidationOverlay}
+                          />
+                        }
+                        label="Accept any format"
+                      />
+                      <Button
+                        variant="contained"
+                        onClick={() => void handleAddValidationOverlay()}
+                        disabled={
+                          savingValidationOverlay
+                          || !overlaySchema.trim()
+                          || !overlayProperty.trim()
+                          || (!overlayAcceptAnyFormat && parseValidationOverlayValues(overlayEnumValues).length === 0)
+                        }
+                        startIcon={savingValidationOverlay ? <CircularProgress size={16} /> : undefined}
+                        sx={{ whiteSpace: 'nowrap' }}
+                      >
+                        {savingValidationOverlay ? 'Saving…' : 'Add'}
                       </Button>
                     </Box>
                   </Box>

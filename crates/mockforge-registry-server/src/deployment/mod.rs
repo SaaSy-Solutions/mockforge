@@ -16,3 +16,4 @@ pub mod orchestrator;
 pub mod router;
 pub(crate) mod spec_budget;
 pub(crate) mod spec_source;
+pub mod validation_overlay;
