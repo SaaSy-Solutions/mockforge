@@ -218,6 +218,8 @@ impl OpenApiRouteRegistry {
     /// - `MOCKFORGE_RESPONSE_VALIDATION`: "1"/"true" to validate responses (default: false)
     /// - `MOCKFORGE_RESPONSE_TEMPLATE_EXPAND`: "1"/"true" to expand templates (default: false)
     /// - `MOCKFORGE_VALIDATION_STATUS`: HTTP status code for validation failures (optional)
+    /// - `MOCKFORGE_ENFORCE_AUTH`: "1"/"true" to require the spec's declared
+    ///   credentials, presence only (default: false; hosted Fly mocks set it, #1921)
     pub fn new_with_env(spec: OpenApiSpec) -> Self {
         Self::new_with_env_and_persona(spec, None)
     }
@@ -263,7 +265,7 @@ impl OpenApiRouteRegistry {
             custom_fixture_loader: None,
             overrides: None,
             isolated: false,
-            enforce_auth: false,
+            enforce_auth: enforce_auth_from_env(),
         };
         registry.options_reach_routes();
         registry
@@ -281,6 +283,8 @@ impl OpenApiRouteRegistry {
         };
         let mut registry = Self::new_with_options(spec, options);
         registry.honor_serve_validation_policy = false;
+        // Contract checks verify request shapes, never credentials.
+        registry.enforce_auth = false;
         registry
     }
 
@@ -306,7 +310,7 @@ impl OpenApiRouteRegistry {
             custom_fixture_loader: None,
             overrides: None,
             isolated: false,
-            enforce_auth: false,
+            enforce_auth: enforce_auth_from_env(),
         };
         registry.options_reach_routes();
         registry
@@ -2726,6 +2730,18 @@ impl OpenApiRouteRegistry {
     }
 }
 
+/// Whether `MOCKFORGE_ENFORCE_AUTH` asks a served (non-hosted) mock to require
+/// the spec's declared credentials. Hosted Fly machines set it from the
+/// deployment's `enforce_auth` (#1921); the in-process hosted router sets the
+/// flag explicitly and ignores the environment.
+fn enforce_auth_from_env() -> bool {
+    parse_enforce_auth(std::env::var("MOCKFORGE_ENFORCE_AUTH").ok().as_deref())
+}
+
+fn parse_enforce_auth(value: Option<&str>) -> bool {
+    value.is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+}
+
 fn missing_security_credential(
     route: &crate::OpenApiRoute,
     headers: &HeaderMap,
@@ -3853,6 +3869,17 @@ mod tests {
     use super::*;
     use serde_json::json;
     use tempfile::TempDir;
+
+    #[test]
+    fn enforce_auth_env_flag_is_opt_in() {
+        assert!(!parse_enforce_auth(None));
+        assert!(!parse_enforce_auth(Some("")));
+        assert!(!parse_enforce_auth(Some("false")));
+        assert!(!parse_enforce_auth(Some("0")));
+        assert!(parse_enforce_auth(Some("true")));
+        assert!(parse_enforce_auth(Some("TRUE")));
+        assert!(parse_enforce_auth(Some("1")));
+    }
 
     #[test]
     fn hosted_auth_requires_named_header_and_accepts_presence() {
