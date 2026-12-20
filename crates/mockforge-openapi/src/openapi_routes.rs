@@ -104,6 +104,28 @@ impl Default for ValidationOptions {
     }
 }
 
+struct RequestValidationFailure {
+    error: Error,
+    details: Vec<Value>,
+}
+
+impl RequestValidationFailure {
+    fn validation(errors: Vec<String>, details: Vec<Value>) -> Self {
+        let payload = json!({"errors": errors, "details": details.clone()});
+        Self {
+            error: Error::validation(payload.to_string()),
+            details,
+        }
+    }
+
+    fn internal(error: Error) -> Self {
+        Self {
+            error,
+            details: Vec::new(),
+        }
+    }
+}
+
 /// Shared context for all route handlers, encapsulating optional features.
 ///
 /// Each `build_router_*` variant constructs a `RouterContext` with the appropriate
@@ -481,6 +503,26 @@ impl OpenApiRouteRegistry {
         }
     }
 
+    fn validation_status_for_route(
+        &self,
+        route: Option<&OpenApiRoute>,
+        default_status: u16,
+    ) -> u16 {
+        self.options
+            .validation_status
+            .or_else(|| {
+                self.environment_value("MOCKFORGE_VALIDATION_STATUS")
+                    .and_then(|s| s.parse::<u16>().ok())
+            })
+            .unwrap_or_else(|| {
+                if route.is_some_and(|route| route.has_response_for_status(422)) {
+                    422
+                } else {
+                    default_status
+                }
+            })
+    }
+
     /// Build an Axum router using a shared RouterContext.
     ///
     /// This is the unified router builder that all `build_router_*` variants
@@ -823,12 +865,7 @@ impl OpenApiRouteRegistry {
                         validator.check_request_content_type(&path_template, &method, actual_ct)
                     {
                         let status_code =
-                            validator.options.validation_status.unwrap_or_else(|| {
-                                validator
-                                    .environment_value("MOCKFORGE_VALIDATION_STATUS")
-                                    .and_then(|s| s.parse::<u16>().ok())
-                                    .unwrap_or(415)
-                            });
+                            validator.validation_status_for_route(Some(&route_clone), 415);
                         let (client_mockforge_version, client_sent_at) =
                             mockforge_foundation::conformance_violations::read_client_stamps(
                                 |name| {
@@ -879,7 +916,7 @@ impl OpenApiRouteRegistry {
                     // Issue #925 — pass real wire presence, not "did it parse as
                     // JSON". A non-empty octet-stream / XML / urlencoded body
                     // is present even though `body_json` is `None`.
-                    if let Err(e) = validator.validate_request_with_all_ex(
+                    if let Err(failure) = validator.validate_request_with_all_ex_detailed(
                         &path_template,
                         &method,
                         &path_map,
@@ -889,14 +926,8 @@ impl OpenApiRouteRegistry {
                         body_json.as_ref(),
                         !body.is_empty(),
                     ) {
-                        // Choose status: prefer options.validation_status, fallback to env, else 400
                         let status_code =
-                            validator.options.validation_status.unwrap_or_else(|| {
-                                validator
-                                    .environment_value("MOCKFORGE_VALIDATION_STATUS")
-                                    .and_then(|s| s.parse::<u16>().ok())
-                                    .unwrap_or(400)
-                            });
+                            validator.validation_status_for_route(Some(&route_clone), 400);
 
                         let payload = if status_code == 422 {
                             // For 422 responses, use enhanced schema validation with detailed errors
@@ -909,19 +940,10 @@ impl OpenApiRouteRegistry {
                                 &query_map,
                                 &header_map,
                                 &cookie_map,
+                                &failure.details,
                             )
                         } else {
-                            // For other status codes, use generic error format
-                            let msg = format!("{}", e);
-                            let detail_val = serde_json::from_str::<Value>(&msg)
-                                .unwrap_or(serde_json::json!(msg));
-                            json!({
-                                "error": "request validation failed",
-                                "detail": detail_val,
-                                "method": method,
-                                "path": path_template,
-                                "timestamp": Utc::now().to_rfc3339(),
-                            })
+                            validation_failure_payload(&failure, &method, &path_template)
                         };
 
                         if !validator.isolated {
@@ -1369,7 +1391,7 @@ impl OpenApiRouteRegistry {
         body: Option<&Value>,
         body_present: bool,
     ) -> std::result::Result<(), (u16, Value)> {
-        let e = match self.validate_request_with_all_ex(
+        let failure = match self.validate_request_with_all_ex_detailed(
             path_template,
             method,
             path_params,
@@ -1386,15 +1408,11 @@ impl OpenApiRouteRegistry {
                 mockforge_foundation::conformance_violations::record_ok();
                 return Ok(());
             }
-            Err(e) => e,
+            Err(failure) => failure,
         };
 
-        let status_code = self.options.validation_status.unwrap_or_else(|| {
-            std::env::var("MOCKFORGE_VALIDATION_STATUS")
-                .ok()
-                .and_then(|s| s.parse::<u16>().ok())
-                .unwrap_or(400)
-        });
+        let status_code =
+            self.validation_status_for_route(self.get_route(path_template, method), 400);
 
         let payload = if status_code == 422 {
             generate_enhanced_422_response(
@@ -1406,17 +1424,10 @@ impl OpenApiRouteRegistry {
                 query_params,
                 header_map,
                 cookie_map,
+                &failure.details,
             )
         } else {
-            let msg = format!("{}", e);
-            let detail_val = serde_json::from_str::<Value>(&msg).unwrap_or(serde_json::json!(msg));
-            json!({
-                "error": "request validation failed",
-                "detail": detail_val,
-                "method": method,
-                "path": path_template,
-                "timestamp": Utc::now().to_rfc3339(),
-            })
+            validation_failure_payload(&failure, method, path_template)
         };
 
         record_validation_error(&payload);
@@ -1586,6 +1597,31 @@ impl OpenApiRouteRegistry {
         body: Option<&Value>,
         body_present: bool,
     ) -> Result<()> {
+        self.validate_request_with_all_ex_detailed(
+            path,
+            method,
+            path_params,
+            query_params,
+            header_params,
+            cookie_params,
+            body,
+            body_present,
+        )
+        .map_err(|failure| failure.error)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn validate_request_with_all_ex_detailed(
+        &self,
+        path: &str,
+        method: &str,
+        path_params: &Map<String, Value>,
+        query_params: &Map<String, Value>,
+        header_params: &Map<String, Value>,
+        cookie_params: &Map<String, Value>,
+        body: Option<&Value>,
+        body_present: bool,
+    ) -> std::result::Result<(), RequestValidationFailure> {
         let Some((aggregate, effective_mode)) = self.request_validation_policy(path, method) else {
             return Ok(());
         };
@@ -1642,26 +1678,35 @@ impl OpenApiRouteRegistry {
                                     }
                                 };
                                 if let Some(root_schema) = root_schema {
-                                    let result = crate::schema_ref_resolver::build_validator(
-                                        &root_schema,
-                                        &self.spec.spec,
-                                    )
-                                    .and_then(|validator| {
-                                        let errs: Vec<String> = validator
-                                            .iter_errors(value)
-                                            .map(|e| e.to_string())
-                                            .collect();
-                                        if errs.is_empty() {
-                                            Ok(())
-                                        } else {
-                                            Err(errs.join("; "))
-                                        }
-                                    });
-                                    if let Err(error_msg) = result {
-                                        errors
-                                            .push(format!("body validation failed: {}", error_msg));
+                                    let schema_failures: Vec<Value> =
+                                        match crate::schema_ref_resolver::build_validator(
+                                            &root_schema,
+                                            &self.spec.spec,
+                                        ) {
+                                            Ok(validator) => validator
+                                                .iter_errors(value)
+                                                .map(|error| body_schema_error_detail(&error))
+                                                .collect(),
+                                            Err(_) => vec![serde_json::json!({
+                                                "path": "body",
+                                                "field": "body",
+                                                "code": "schema_validation",
+                                                "message": "Request schema could not be used for validation"
+                                            })],
+                                        };
+                                    if !schema_failures.is_empty() {
+                                        let summary = schema_failures
+                                            .iter()
+                                            .filter_map(|detail| {
+                                                let path = detail.get("path")?.as_str()?;
+                                                let message = detail.get("message")?.as_str()?;
+                                                Some(format!("{path}: {message}"))
+                                            })
+                                            .collect::<Vec<_>>()
+                                            .join("; ");
+                                        errors.push(format!("body validation failed: {summary}"));
                                         if aggregate {
-                                            details.push(serde_json::json!({"path":"body","code":"schema_validation","message":error_msg}));
+                                            details.extend(schema_failures);
                                         }
                                     }
                                 } else if let openapiv3::ReferenceOr::Reference { reference } =
@@ -1670,7 +1715,7 @@ impl OpenApiRouteRegistry {
                                     // Schema reference couldn't be resolved
                                     errors.push(format!("body validation failed: could not resolve schema reference {}", reference));
                                     if aggregate {
-                                        details.push(serde_json::json!({"path":"body","code":"reference_error","message":"Could not resolve schema reference"}));
+                                        details.push(serde_json::json!({"path":"body","field":"body","code":"reference_error","message":"Could not resolve schema reference"}));
                                     }
                                 }
                             }
@@ -1679,7 +1724,7 @@ impl OpenApiRouteRegistry {
                         // Request body reference couldn't be resolved or no application/json content
                         errors.push("body validation failed: could not resolve request body or no application/json content".to_string());
                         if aggregate {
-                            details.push(serde_json::json!({"path":"body","code":"reference_error","message":"Could not resolve request body reference"}));
+                            details.push(serde_json::json!({"path":"body","field":"body","code":"reference_error","message":"Could not resolve request body reference"}));
                         }
                     }
                 } else if body_present {
@@ -1698,7 +1743,7 @@ impl OpenApiRouteRegistry {
                     // of a `requestBody` block triggered this, so an operation
                     // declaring `required: false` still 400'd on an empty body.
                     errors.push("body: Request body is required but not provided".to_string());
-                    details.push(serde_json::json!({"path":"body","code":"required","message":"Request body is required"}));
+                    details.push(serde_json::json!({"path":"body","field":"body","code":"required","message":"Request body is required"}));
                 }
             } else if body_present {
                 // No body expected but provided — not an error by default, but log it
@@ -1797,12 +1842,15 @@ impl OpenApiRouteRegistry {
                     tracing::warn!("Request validation warnings: {:?}", errors);
                     Ok(())
                 }
-                ValidationMode::Enforce => Err(Error::validation(
-                    serde_json::json!({"errors": errors, "details": details}).to_string(),
-                )),
+                ValidationMode::Enforce => {
+                    Err(RequestValidationFailure::validation(errors, details))
+                }
             }
         } else {
-            Err(Error::internal(format!("Route {} {} not found in OpenAPI spec", method, path)))
+            Err(RequestValidationFailure::internal(Error::internal(format!(
+                "Route {} {} not found in OpenAPI spec",
+                method, path
+            ))))
         }
     }
 
@@ -3140,6 +3188,191 @@ fn build_deep_object(name: &str, params: &Map<String, Value>) -> Option<Value> {
 // Import the enhanced schema diff functionality
 // use mockforge_foundation::schema_diff::{validation_diff, to_enhanced_422_json, ValidationError}; // Not currently used
 
+fn jsonschema_error_message(error: &jsonschema::ValidationError<'_>) -> String {
+    use jsonschema::error::{TypeKind, ValidationErrorKind};
+
+    match &error.kind {
+        ValidationErrorKind::AdditionalItems { limit } => {
+            format!("array may contain at most {limit} items")
+        }
+        ValidationErrorKind::AdditionalProperties { unexpected }
+        | ValidationErrorKind::UnevaluatedProperties { unexpected } => {
+            format!("additional properties are not allowed: {}", unexpected.join(", "))
+        }
+        ValidationErrorKind::AnyOf { .. } => {
+            "value does not match any of the allowed schemas".to_string()
+        }
+        ValidationErrorKind::BacktrackLimitExceeded { .. }
+        | ValidationErrorKind::Pattern { .. } => {
+            "value does not match the required pattern".to_string()
+        }
+        ValidationErrorKind::Constant { .. } => {
+            "value does not match the required constant".to_string()
+        }
+        ValidationErrorKind::Contains => {
+            "array does not contain an item required by the schema".to_string()
+        }
+        ValidationErrorKind::Custom { message } => message.clone(),
+        ValidationErrorKind::Enum { .. } => "value is not one of the allowed values".to_string(),
+        ValidationErrorKind::ExclusiveMaximum { limit } => {
+            format!("value must be less than {limit}")
+        }
+        ValidationErrorKind::ExclusiveMinimum { limit } => {
+            format!("value must be greater than {limit}")
+        }
+        ValidationErrorKind::FalseSchema => "value is not allowed".to_string(),
+        ValidationErrorKind::Format { format } => format!("value is not a valid {format}"),
+        ValidationErrorKind::Maximum { limit } => {
+            format!("value must be at most {limit}")
+        }
+        ValidationErrorKind::MaxItems { limit } => {
+            format!("array may contain at most {limit} items")
+        }
+        ValidationErrorKind::MaxLength { limit } => {
+            format!("string may contain at most {limit} characters")
+        }
+        ValidationErrorKind::MaxProperties { limit } => {
+            format!("object may contain at most {limit} properties")
+        }
+        ValidationErrorKind::Minimum { limit } => {
+            format!("value must be at least {limit}")
+        }
+        ValidationErrorKind::MinItems { limit } => {
+            format!("array must contain at least {limit} items")
+        }
+        ValidationErrorKind::MinLength { limit } => {
+            format!("string must contain at least {limit} characters")
+        }
+        ValidationErrorKind::MinProperties { limit } => {
+            format!("object must contain at least {limit} properties")
+        }
+        ValidationErrorKind::MultipleOf { multiple_of } => {
+            format!("value must be a multiple of {multiple_of}")
+        }
+        ValidationErrorKind::Not { .. } => "value is not allowed".to_string(),
+        ValidationErrorKind::OneOfMultipleValid { .. } => {
+            "value matches more than one allowed schema".to_string()
+        }
+        ValidationErrorKind::OneOfNotValid { .. } => {
+            "value does not match exactly one allowed schema".to_string()
+        }
+        ValidationErrorKind::PropertyNames { .. } => {
+            "object property names are invalid".to_string()
+        }
+        ValidationErrorKind::Required { property } => property
+            .as_str()
+            .map(|name| format!("{name} is required"))
+            .unwrap_or_else(|| "required property is missing".to_string()),
+        ValidationErrorKind::Type { kind } => match kind {
+            TypeKind::Single(type_) => format!("value must be of type '{type_}'"),
+            TypeKind::Multiple(types) => {
+                let types = types.iter().map(|type_| type_.to_string()).collect::<Vec<_>>();
+                format!("value must be of type '{}'", types.join("' or '"))
+            }
+        },
+        ValidationErrorKind::UnevaluatedItems { unexpected } => {
+            format!("additional array items are not allowed: {}", unexpected.join(", "))
+        }
+        ValidationErrorKind::UniqueItems => "array items must be unique".to_string(),
+        ValidationErrorKind::Referencing(_) => "schema reference could not be resolved".to_string(),
+        _ => "value does not conform to the schema".to_string(),
+    }
+}
+
+fn json_pointer_segments(pointer: &str) -> Vec<String> {
+    if pointer.is_empty() {
+        return Vec::new();
+    }
+    pointer
+        .split('/')
+        .skip(1)
+        .filter(|segment| !segment.is_empty())
+        .map(|segment| segment.replace("~1", "/").replace("~0", "~"))
+        .collect()
+}
+
+fn body_schema_error_detail(error: &jsonschema::ValidationError<'_>) -> Value {
+    let mut segments = json_pointer_segments(error.instance_path.as_str());
+    if let jsonschema::error::ValidationErrorKind::Required { property } = &error.kind {
+        if let Some(name) = property.as_str() {
+            if segments.last().map(|last| last.as_str()) != Some(name) {
+                segments.push(name.to_string());
+            }
+        }
+    }
+
+    let (path, field) = if segments.is_empty() {
+        ("body".to_string(), "body".to_string())
+    } else {
+        let field = segments.last().cloned().unwrap_or_else(|| "body".to_string());
+        (format!("body.{}", segments.join(".")), field)
+    };
+    json!({
+        "path": path,
+        "field": field,
+        "code": "schema_validation",
+        "message": jsonschema_error_message(error),
+    })
+}
+
+fn scrub_validation_message(message: &str) -> String {
+    let message = message.strip_prefix("Validation error: ").unwrap_or(message);
+    if message.contains(" does not match \"") {
+        return "value does not match the required pattern".to_string();
+    }
+    if message.contains("/properties/") || message.contains("schema_path") {
+        return "value does not conform to the schema".to_string();
+    }
+    message.to_string()
+}
+
+fn client_validation_details(details: &[Value]) -> Vec<Value> {
+    details
+        .iter()
+        .filter_map(|detail| {
+            let object = detail.as_object()?;
+            let path = object.get("path").and_then(Value::as_str).unwrap_or("request");
+            let field = object
+                .get("field")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+                .unwrap_or_else(|| path.rsplit('.').next().unwrap_or(path).to_string());
+            let message = object
+                .get("message")
+                .and_then(Value::as_str)
+                .map(scrub_validation_message)
+                .unwrap_or_else(|| "validation failed".to_string());
+            Some(json!({"field": field, "path": path, "message": message}))
+        })
+        .collect()
+}
+
+fn validation_failure_detail(failure: &RequestValidationFailure) -> Value {
+    let entries = client_validation_details(&failure.details);
+    if !entries.is_empty() {
+        return json!({"details": entries});
+    }
+    let message = match &failure.error {
+        Error::Validation { .. } => "Request does not conform to the API schema",
+        _ => "Request validation failed",
+    };
+    json!({"details": [{"field": "request", "path": "request", "message": message}]})
+}
+
+fn validation_failure_payload(
+    failure: &RequestValidationFailure,
+    method: &str,
+    path_template: &str,
+) -> Value {
+    json!({
+        "error": "request validation failed",
+        "detail": validation_failure_detail(failure),
+        "method": method,
+        "path": path_template,
+        "timestamp": Utc::now().to_rfc3339(),
+    })
+}
+
 /// Generate an enhanced 422 response with detailed schema validation errors
 /// This function provides comprehensive error information using the new schema diff utility
 #[allow(clippy::too_many_arguments)]
@@ -3152,101 +3385,107 @@ fn generate_enhanced_422_response(
     query_params: &Map<String, Value>,
     header_params: &Map<String, Value>,
     cookie_params: &Map<String, Value>,
+    validation_details: &[Value],
 ) -> Value {
-    let mut field_errors = Vec::new();
+    let mut field_errors = client_validation_details(validation_details);
 
     // Extract schema validation details if we have a route
-    if let Some(route) = validator.get_route(path_template, method) {
-        // Validate request body with detailed error collection
-        if let Some(schema) = &route.operation.request_body {
-            if let Some(value) = body {
-                if let Some(content) =
-                    schema.as_item().and_then(|rb| rb.content.get("application/json"))
-                {
-                    if let Some(_schema_ref) = &content.schema {
-                        // Basic JSON validation - schema validation deferred
-                        if serde_json::from_value::<Value>(value.clone()).is_err() {
-                            field_errors.push(json!({
-                                "path": "body",
-                                "message": "invalid JSON"
-                            }));
+    if field_errors.is_empty() {
+        if let Some(route) = validator.get_route(path_template, method) {
+            // Validate request body with detailed error collection
+            if let Some(schema) = &route.operation.request_body {
+                if let Some(value) = body {
+                    if let Some(content) =
+                        schema.as_item().and_then(|rb| rb.content.get("application/json"))
+                    {
+                        if let Some(_schema_ref) = &content.schema {
+                            // Basic JSON validation - schema validation deferred
+                            if serde_json::from_value::<Value>(value.clone()).is_err() {
+                                field_errors.push(json!({
+                                    "path": "body",
+                                    "message": "invalid JSON"
+                                }));
+                            }
                         }
                     }
+                } else {
+                    field_errors.push(json!({
+                        "path": "body",
+                        "expected": "object",
+                        "found": "missing",
+                        "message": "Request body is required but not provided"
+                    }));
                 }
-            } else {
-                field_errors.push(json!({
-                    "path": "body",
-                    "expected": "object",
-                    "found": "missing",
-                    "message": "Request body is required but not provided"
-                }));
             }
-        }
 
-        // Validate parameters with detailed error collection
-        for param_ref in &route.operation.parameters {
-            if let Some(param) = param_ref.as_item() {
-                match param {
-                    openapiv3::Parameter::Path { parameter_data, .. } => {
-                        validate_parameter_detailed(
+            // Validate parameters with detailed error collection
+            for param_ref in &route.operation.parameters {
+                if let Some(param) = param_ref.as_item() {
+                    match param {
+                        openapiv3::Parameter::Path { parameter_data, .. } => {
+                            validate_parameter_detailed(
+                                parameter_data,
+                                path_params,
+                                "path",
+                                "path parameter",
+                                &mut field_errors,
+                                &validator.spec,
+                            );
+                        }
+                        openapiv3::Parameter::Query {
                             parameter_data,
-                            path_params,
-                            "path",
-                            "path parameter",
-                            &mut field_errors,
-                            &validator.spec,
-                        );
-                    }
-                    openapiv3::Parameter::Query {
-                        parameter_data,
-                        style,
-                        ..
-                    } => {
-                        let deep_value = if matches!(style, openapiv3::QueryStyle::DeepObject) {
-                            build_deep_object(&parameter_data.name, query_params)
-                        } else {
-                            None
-                        };
-                        validate_parameter_detailed_with_deep(
-                            parameter_data,
-                            query_params,
-                            "query",
-                            "query parameter",
-                            deep_value,
-                            &mut field_errors,
-                            Some(query_style_name(style)),
-                            &validator.spec,
-                        );
-                    }
-                    openapiv3::Parameter::Header { parameter_data, .. } => {
-                        validate_parameter_detailed(
-                            parameter_data,
-                            header_params,
-                            "header",
-                            "header parameter",
-                            &mut field_errors,
-                            &validator.spec,
-                        );
-                    }
-                    openapiv3::Parameter::Cookie { parameter_data, .. } => {
-                        validate_parameter_detailed(
-                            parameter_data,
-                            cookie_params,
-                            "cookie",
-                            "cookie parameter",
-                            &mut field_errors,
-                            &validator.spec,
-                        );
+                            style,
+                            ..
+                        } => {
+                            let deep_value = if matches!(style, openapiv3::QueryStyle::DeepObject) {
+                                build_deep_object(&parameter_data.name, query_params)
+                            } else {
+                                None
+                            };
+                            validate_parameter_detailed_with_deep(
+                                parameter_data,
+                                query_params,
+                                "query",
+                                "query parameter",
+                                deep_value,
+                                &mut field_errors,
+                                Some(query_style_name(style)),
+                                &validator.spec,
+                            );
+                        }
+                        openapiv3::Parameter::Header { parameter_data, .. } => {
+                            validate_parameter_detailed(
+                                parameter_data,
+                                header_params,
+                                "header",
+                                "header parameter",
+                                &mut field_errors,
+                                &validator.spec,
+                            );
+                        }
+                        openapiv3::Parameter::Cookie { parameter_data, .. } => {
+                            validate_parameter_detailed(
+                                parameter_data,
+                                cookie_params,
+                                "cookie",
+                                "cookie parameter",
+                                &mut field_errors,
+                                &validator.spec,
+                            );
+                        }
                     }
                 }
             }
         }
     }
+    field_errors = client_validation_details(&field_errors);
+    let detail_entries = Value::Array(field_errors);
 
     // Return the detailed 422 error format
     json!({
         "error": "Schema validation failed",
-        "details": field_errors,
+        "detail": {"details": detail_entries.clone()},
+        "details": detail_entries,
         "method": method,
         "path": path_template,
         "timestamp": Utc::now().to_rfc3339(),
@@ -3292,7 +3531,7 @@ fn parameter_failure(
 ) {
     errors.push(format!("{} parameter '{}' validation failed: {}", location, data.name, message));
     if aggregate {
-        details.push(json!({"path":format!("{}.{}",location,data.name),"code":"schema_validation","message":message}));
+        details.push(json!({"path":format!("{}.{}",location,data.name),"field":data.name.as_str(),"code":"schema_validation","message":message}));
     }
 }
 
@@ -3327,7 +3566,7 @@ fn validate_parameter(
         }
         None if parameter_data.required => {
             errors.push(format!("missing required {} parameter '{}'", prefix, parameter_data.name));
-            details.push(json!({"path":format!("{}.{}",prefix,parameter_data.name),"code":"required","message":"Missing required parameter"}));
+            details.push(json!({"path":format!("{}.{}",prefix,parameter_data.name),"field":parameter_data.name.as_str(),"code":"required","message":"Missing required parameter"}));
         }
         None => {}
     }
@@ -3369,7 +3608,7 @@ fn validate_parameter_with_deep_object(
         }
         None if parameter_data.required => {
             errors.push(format!("missing required {} parameter '{}'", prefix, parameter_data.name));
-            details.push(json!({"path":format!("{}.{}",prefix,parameter_data.name),"code":"required","message":"Missing required parameter"}));
+            details.push(json!({"path":format!("{}.{}",prefix,parameter_data.name),"field":parameter_data.name.as_str(),"code":"required","message":"Missing required parameter"}));
         }
         None => {}
     }
@@ -5511,5 +5750,118 @@ mod tests {
                 true
             )
             .is_err());
+    }
+
+    fn hosted_validation_spec(error_status: u16) -> Value {
+        let mut responses = Map::new();
+        responses.insert("201".to_string(), json!({"description": "created"}));
+        responses
+            .insert(error_status.to_string(), json!({"description": "request validation failure"}));
+        json!({
+            "openapi": "3.0.0",
+            "info": { "title": "Hosted validation API", "version": "1.0.0" },
+            "paths": {
+                "/users": {
+                    "post": {
+                        "requestBody": {
+                            "required": true,
+                            "content": {
+                                "application/json": {
+                                    "schema": {
+                                        "type": "object",
+                                        "properties": {
+                                            "email": {
+                                                "type": "string",
+                                                "pattern": "^[^@]+@[^@]+$"
+                                            }
+                                        },
+                                        "required": ["email"]
+                                    }
+                                }
+                            }
+                        },
+                        "responses": Value::Object(responses)
+                    }
+                }
+            }
+        })
+    }
+
+    async fn router_response<S>(
+        mut service: S,
+        request: axum::http::Request<axum::body::Body>,
+    ) -> axum::response::Response
+    where
+        S: axum::ServiceExt<
+            axum::http::Request<axum::body::Body>,
+            Response = axum::response::Response,
+            Error = std::convert::Infallible,
+        >,
+    {
+        std::future::poll_fn(|cx| service.poll_ready(cx)).await.unwrap();
+        service.call(request).await.unwrap()
+    }
+
+    async fn hosted_validation_response(error_status: u16) -> (axum::http::StatusCode, Value) {
+        let spec = OpenApiSpec::from_json(hosted_validation_spec(error_status)).unwrap();
+        let router = OpenApiRouteRegistry::new(spec).build_hosted_router();
+        let request = axum::http::Request::builder()
+            .method("POST")
+            .uri("/users")
+            .header(axum::http::header::CONTENT_TYPE, "application/json")
+            .body(axum::body::Body::from(r#"{"email":"not-an-email"}"#))
+            .unwrap();
+        let response = router_response(router.into_service::<axum::body::Body>(), request).await;
+        let status = response.status();
+        let bytes = axum::body::to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
+        let payload = serde_json::from_slice(&bytes).unwrap();
+        (status, payload)
+    }
+
+    fn assert_structured_validation_detail(payload: &Value) {
+        let detail = payload.get("detail").expect("validation failure should include detail");
+        assert!(
+            detail.is_array() || detail.is_object(),
+            "detail should be structured JSON, got {detail}"
+        );
+        let entries = if let Some(entries) = detail.as_array() {
+            entries
+        } else {
+            detail
+                .get("details")
+                .and_then(Value::as_array)
+                .expect("object detail should contain a details array")
+        };
+        assert!(
+            entries.iter().any(|entry| {
+                entry.get("field").and_then(Value::as_str) == Some("email")
+                    && entry.get("path").and_then(Value::as_str) == Some("body.email")
+                    && entry.get("message").and_then(Value::as_str).is_some()
+            }),
+            "detail should include field, path, and message entries: {detail}"
+        );
+        let detail_text = detail.to_string();
+        assert!(
+            !detail_text.contains("^[^@]+@[^@]+$"),
+            "detail must not expose the schema regex: {detail_text}"
+        );
+        assert!(
+            !detail_text.contains("/properties/"),
+            "detail must not expose schema-internal paths: {detail_text}"
+        );
+    }
+
+    #[tokio::test]
+    async fn hosted_validation_uses_declared_422_and_structured_detail() {
+        let (status, payload) = hosted_validation_response(422).await;
+        assert_eq!(status, axum::http::StatusCode::UNPROCESSABLE_ENTITY);
+        assert_structured_validation_detail(&payload);
+    }
+
+    #[tokio::test]
+    async fn hosted_validation_without_declared_422_uses_400_and_structured_detail() {
+        let (status, payload) = hosted_validation_response(400).await;
+        assert_eq!(status, axum::http::StatusCode::BAD_REQUEST);
+        assert_structured_validation_detail(&payload);
     }
 }
