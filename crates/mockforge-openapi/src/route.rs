@@ -629,7 +629,19 @@ impl OpenApiRoute {
             Self::parse_spec_response_selection_mode(&self.operation),
             &self.response_selector,
         )
-        .unwrap_or_else(|_| serde_json::json!({}));
+        .unwrap_or_else(|error| {
+            tracing::warn!(
+                "Hosted response generation failed for {} {}: {}; using fallback",
+                self.method,
+                self.path,
+                error
+            );
+            serde_json::json!({
+                "message": format!("Mock response for {} {}", self.method, self.path),
+                "operation_id": self.operation.operation_id,
+                "status": status
+            })
+        });
         (status, body)
     }
 
