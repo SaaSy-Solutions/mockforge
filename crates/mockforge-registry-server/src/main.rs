@@ -27,7 +27,7 @@ use mockforge_registry_server::redis::RedisPool;
 use mockforge_registry_server::storage::PluginStorage;
 use mockforge_registry_server::store::PgRegistryStore;
 use mockforge_registry_server::{
-    deployment, otlp_grpc, pillar_tracking_init, routes, workers, AppState,
+    deployment, hosted_capture, otlp_grpc, pillar_tracking_init, routes, workers, AppState,
 };
 
 use axum::response::IntoResponse;
@@ -210,6 +210,8 @@ async fn main() -> Result<()> {
     #[cfg(not(feature = "platform-signing-aws-kms"))]
     let platform_signing = None;
 
+    let (hosted_capture_tx, hosted_capture_rx) = hosted_capture::channel();
+
     // Create app state
     let state = AppState {
         db: db.clone(),
@@ -221,9 +223,11 @@ async fn main() -> Result<()> {
         circuit_breakers,
         store,
         platform_signing,
+        hosted_capture_tx,
     };
 
     // Start background workers
+    hosted_capture::start_writer(db.runtime_pool().clone(), hosted_capture_rx);
     workers::saml_cleanup::start_saml_cleanup_worker(db.pool().clone());
     workers::audit_log_retention::start_audit_log_retention_worker(db.pool().clone());
     workers::plugin_scanner::start_plugin_scanner_worker(state.clone());

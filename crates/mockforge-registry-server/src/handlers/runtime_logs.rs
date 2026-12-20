@@ -3,12 +3,9 @@
 //! the local `/__mockforge/logs` endpoint. Lets the same `LogsPage` UI work
 //! against the registry.
 //!
-//! Today this reaches captures shipped with `workspace_id` populated — i.e.
-//! `--cloud-ship` (local mockforge sending to cloud). Hosted-mock captures
-//! still land with `workspace_id IS NULL` because the in-container shipper
-//! doesn't have the workspace context at ingest time; backfilling that is
-//! tracked separately. The endpoint returns `[]` for those today and will
-//! light up automatically once the shipper fix lands.
+//! This includes captures with a direct `workspace_id` and hosted captures
+//! linked through `hosted_mocks.workspace_id`, including legacy rows whose
+//! capture workspace is NULL.
 //!
 //! Route: `GET /api/v1/workspaces/{workspace_id}/request-logs`
 
@@ -64,6 +61,26 @@ pub struct RequestLogEntry {
     pub response_size_bytes: i64,
 }
 
+/// Captures for one workspace: direct rows plus hosted captures linked
+/// through `hosted_mocks.workspace_id`.
+const WORKSPACE_CAPTURES_SQL: &str = r#"
+        SELECT rc.id, rc.occurred_at, rc.method, rc.path,
+               COALESCE(rc.response_status_code, rc.status_code, 0) AS effective_status,
+               COALESCE(rc.duration_ms, 0) AS duration_ms,
+               rc.client_ip,
+               rc.request_headers,
+               COALESCE(rc.response_size_bytes, 0) AS response_size_bytes
+        FROM runtime_captures rc
+        WHERE (rc.workspace_id = $1 OR (rc.workspace_id IS NULL AND EXISTS (
+            SELECT 1 FROM hosted_mocks hm WHERE hm.id = rc.deployment_id AND hm.workspace_id = $1
+        )))
+          AND ($2::text IS NULL OR UPPER(rc.method) = $2)
+          AND ($3::text IS NULL OR position($3 IN rc.path) > 0)
+          AND ($4::int IS NULL OR COALESCE(rc.response_status_code, rc.status_code, 0) BETWEEN $4 AND $5)
+        ORDER BY rc.occurred_at DESC
+        LIMIT $6
+        "#;
+
 pub async fn list_workspace_request_logs(
     State(state): State<AppState>,
     AuthUser(user_id): AuthUser,
@@ -83,31 +100,15 @@ pub async fn list_workspace_request_logs(
     let rows: Vec<RuntimeCaptureRow> =
         with_org_context(state.db.runtime_pool(), org_id, move |tx| {
             Box::pin(async move {
-                Ok(sqlx::query_as::<_, RuntimeCaptureRow>(
-                    r#"
-        SELECT id, occurred_at, method, path,
-               COALESCE(response_status_code, status_code, 0) AS effective_status,
-               COALESCE(duration_ms, 0) AS duration_ms,
-               client_ip,
-               request_headers,
-               COALESCE(response_size_bytes, 0) AS response_size_bytes
-        FROM runtime_captures
-        WHERE workspace_id = $1
-          AND ($2::text IS NULL OR UPPER(method) = $2)
-          AND ($3::text IS NULL OR position($3 IN path) > 0)
-          AND ($4::int IS NULL OR COALESCE(response_status_code, status_code, 0) BETWEEN $4 AND $5)
-        ORDER BY occurred_at DESC
-        LIMIT $6
-        "#,
-                )
-                .bind(workspace_id)
-                .bind(method_filter)
-                .bind(path_filter)
-                .bind(status_min)
-                .bind(status_max)
-                .bind(limit)
-                .fetch_all(&mut **tx)
-                .await?)
+                Ok(sqlx::query_as::<_, RuntimeCaptureRow>(WORKSPACE_CAPTURES_SQL)
+                    .bind(workspace_id)
+                    .bind(method_filter)
+                    .bind(path_filter)
+                    .bind(status_min)
+                    .bind(status_max)
+                    .bind(limit)
+                    .fetch_all(&mut **tx)
+                    .await?)
             })
         })
         .await?;
@@ -211,6 +212,74 @@ async fn authorize_workspace(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{
+        database::Database,
+        models::{CloudWorkspace, Plan},
+        store::{with_org_context, PgRegistryStore, RegistryStore},
+    };
+
+    #[tokio::test]
+    #[ignore = "requires isolated PostgreSQL with NOBYPASSRLS request role"]
+    async fn null_workspace_capture_is_returned_only_for_deployment_workspace() {
+        let db = Database::connect(&std::env::var("TEST_DATABASE_URL").expect("owned DB required"))
+            .await
+            .unwrap();
+        db.migrate().await.unwrap();
+        let store = PgRegistryStore::new(db.pool().clone());
+        let tag = Uuid::new_v4().simple().to_string();
+        let user = store
+            .create_user(&tag, &format!("{tag}@example.invalid"), "disabled-login")
+            .await
+            .unwrap();
+        let org = store
+            .create_organization("Capture logs fixture", &tag, user.id, Plan::Free)
+            .await
+            .unwrap();
+        let workspace =
+            CloudWorkspace::create(db.pool(), org.id, user.id, "Capture logs fixture", "")
+                .await
+                .unwrap();
+        let other_workspace =
+            CloudWorkspace::create(db.pool(), org.id, user.id, "Other fixture", "")
+                .await
+                .unwrap();
+        let deployment: Uuid = sqlx::query_scalar("INSERT INTO hosted_mocks(org_id,workspace_id,name,slug,config_json,status) VALUES($1,$2,'Logs fixture',$3,'{}','active') RETURNING id")
+            .bind(org.id).bind(workspace.id).bind(&tag).fetch_one(db.pool()).await.unwrap();
+        let capture_id = Uuid::new_v4().to_string();
+        sqlx::query("INSERT INTO runtime_captures(deployment_id,capture_id,protocol,occurred_at,method,path,request_headers,request_body_encoding,status_code,workspace_id) VALUES($1,$2,'http',NOW(),'GET','/null-workspace','{}','utf8',200,NULL)")
+            .bind(deployment).bind(capture_id).execute(db.pool()).await.unwrap();
+        let own = list_workspace_capture_paths(db.runtime_pool(), org.id, workspace.id).await;
+        let other =
+            list_workspace_capture_paths(db.runtime_pool(), org.id, other_workspace.id).await;
+        assert_eq!(own, vec!["/null-workspace"]);
+        assert!(other.is_empty());
+    }
+
+    async fn list_workspace_capture_paths(
+        pool: &sqlx::PgPool,
+        org_id: Uuid,
+        workspace_id: Uuid,
+    ) -> Vec<String> {
+        with_org_context(pool, org_id, move |tx| {
+            Box::pin(async move {
+                sqlx::query_as::<_, RuntimeCaptureRow>(WORKSPACE_CAPTURES_SQL)
+                    .bind(workspace_id)
+                    .bind(Option::<String>::None)
+                    .bind(Option::<String>::None)
+                    .bind(Option::<i32>::None)
+                    .bind(Option::<i32>::None)
+                    .bind(100_i64)
+                    .fetch_all(&mut **tx)
+                    .await
+                    .map_err(Into::into)
+            })
+        })
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|row| row.path)
+        .collect()
+    }
 
     #[test]
     fn status_filter_parses_classes() {

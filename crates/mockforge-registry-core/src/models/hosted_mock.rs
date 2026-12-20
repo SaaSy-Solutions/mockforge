@@ -311,6 +311,7 @@ pub struct HostedMock {
     pub id: Uuid,
     pub org_id: Uuid,
     pub project_id: Option<Uuid>,
+    pub workspace_id: Option<Uuid>,
     pub name: String,
     pub slug: String,
     pub description: Option<String>,

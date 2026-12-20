@@ -61,6 +61,7 @@ pub mod fly_logs;
 pub mod fly_metrics;
 pub mod fly_nats;
 pub mod handlers;
+pub mod hosted_capture;
 pub mod metrics;
 pub mod middleware;
 pub mod otlp_grpc;
@@ -113,4 +114,5 @@ pub struct AppState {
     /// (OSS smoke runs, dev) — the corresponding HTTP endpoints answer
     /// 503 in that case.
     pub platform_signing: Option<Arc<dyn platform_signing::PlatformSigningController>>,
+    pub hosted_capture_tx: tokio::sync::mpsc::Sender<hosted_capture::HostedCaptureEvent>,
 }

@@ -597,9 +597,8 @@ pub async fn execute_saved_query(
 /// `workspace_id` is set; otherwise the `runtime_captures.workspace_id`
 /// filter is dropped (org-wide).
 ///
-/// Note (#462): captures shipped from in-container hosted-mocks land
-/// with `workspace_id IS NULL` today, so workspace-scoped counts only
-/// reflect `--cloud-ship` traffic until the shipper backfill ships.
+/// Hosted captures with a NULL capture workspace are associated through
+/// `hosted_mocks.workspace_id`.
 async fn run_request_count(
     conn: &mut sqlx::PgConnection,
     org_id: Uuid,
@@ -610,9 +609,11 @@ async fn run_request_count(
         sqlx::query_scalar(
             r#"
             SELECT COUNT(*)::BIGINT
-            FROM runtime_captures
-            WHERE workspace_id = $1
-              AND occurred_at >= NOW() - make_interval(mins => $2::int)
+            FROM runtime_captures rc
+            WHERE (rc.workspace_id = $1 OR (rc.workspace_id IS NULL AND EXISTS (
+                SELECT 1 FROM hosted_mocks hm WHERE hm.id = rc.deployment_id AND hm.workspace_id = $1
+            )))
+              AND rc.occurred_at >= NOW() - make_interval(mins => $2::int)
             "#,
         )
         .bind(ws)
@@ -658,11 +659,13 @@ async fn run_request_count_by_status(
     let rows: Vec<(Option<i32>, i64)> = if let Some(ws) = workspace_id {
         sqlx::query_as(
             r#"
-            SELECT COALESCE(response_status_code, status_code) AS status,
+            SELECT COALESCE(rc.response_status_code, rc.status_code) AS status,
                    COUNT(*)::BIGINT
-            FROM runtime_captures
-            WHERE workspace_id = $1
-              AND occurred_at >= NOW() - make_interval(mins => $2::int)
+            FROM runtime_captures rc
+            WHERE (rc.workspace_id = $1 OR (rc.workspace_id IS NULL AND EXISTS (
+                SELECT 1 FROM hosted_mocks hm WHERE hm.id = rc.deployment_id AND hm.workspace_id = $1
+            )))
+              AND rc.occurred_at >= NOW() - make_interval(mins => $2::int)
             GROUP BY status
             ORDER BY status NULLS LAST
             "#,

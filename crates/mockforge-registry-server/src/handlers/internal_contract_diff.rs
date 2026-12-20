@@ -515,6 +515,7 @@ mod tests {
             redis: None,
             circuit_breakers: CircuitBreakerRegistry::new(),
             platform_signing: None,
+            hosted_capture_tx: crate::hosted_capture::channel().0,
         };
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}/score", listener.local_addr().unwrap());

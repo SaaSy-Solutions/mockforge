@@ -144,6 +144,7 @@ impl MultitenantRouter {
         // `proxy_request`.
         let limits = admission.limits;
         enforce_rps(state.redis.as_ref(), deployment.id, limits.rps).await?;
+        let request_started = std::time::Instant::now();
 
         let path_after_slug = uri
             .path()
@@ -156,9 +157,13 @@ impl MultitenantRouter {
         };
         if super::local_runtime::is_local(&deployment) {
             ensure_local_reservation(&state, &deployment).await?;
+            let request_headers = headers.clone();
+            let (headers, body, request_body) =
+                capture_request_body(&headers, body, limits.max_body_bytes).await?;
+            let request_method = method.clone();
             let response = super::local_runtime::serve(
                 &deployment,
-                method,
+                request_method.clone(),
                 path_after_slug,
                 uri.query(),
                 headers,
@@ -166,6 +171,18 @@ impl MultitenantRouter {
                 limits.max_body_bytes,
             )
             .await?;
+            let response = enqueue_capture_with_request(
+                &state,
+                &deployment,
+                request_method.as_str(),
+                path_after_slug,
+                uri.query(),
+                crate::hosted_capture::capture_headers(&request_headers),
+                request_body,
+                request_started.elapsed(),
+                response,
+            )
+            .await;
             bump_proxy_usage(
                 &state,
                 deployment.org_id,
@@ -256,12 +273,17 @@ pub async fn custom_domain_fallback(
     // inside `proxy_request`, RPS check fires here.
     let limits = admission.limits;
     enforce_rps(state.redis.as_ref(), deployment.id, limits.rps).await?;
+    let request_started = std::time::Instant::now();
 
     if super::local_runtime::is_local(&deployment) {
         ensure_local_reservation(&state, &deployment).await?;
+        let request_headers = headers.clone();
+        let (headers, body, request_body) =
+            capture_request_body(&headers, body, limits.max_body_bytes).await?;
+        let request_method = method.clone();
         let response = super::local_runtime::serve(
             &deployment,
-            method,
+            request_method.clone(),
             uri.path(),
             uri.query(),
             headers,
@@ -269,6 +291,18 @@ pub async fn custom_domain_fallback(
             limits.max_body_bytes,
         )
         .await?;
+        let response = enqueue_capture_with_request(
+            &state,
+            &deployment,
+            request_method.as_str(),
+            uri.path(),
+            uri.query(),
+            crate::hosted_capture::capture_headers(&request_headers),
+            request_body,
+            request_started.elapsed(),
+            response,
+        )
+        .await;
         bump_proxy_usage(&state, deployment.org_id, &response, admission.request_already_counted);
         return Ok(response);
     }
@@ -285,6 +319,56 @@ pub async fn custom_domain_fallback(
     let response = proxy_request(method, headers, body, &target_url, limits.max_body_bytes).await?;
     bump_proxy_usage(&state, deployment.org_id, &response, admission.request_already_counted);
     Ok(response)
+}
+
+async fn capture_request_body(
+    headers: &HeaderMap,
+    body: axum::body::Body,
+    max_body_bytes: usize,
+) -> Result<(HeaderMap, axum::body::Body, Option<String>), StatusCode> {
+    let bytes = axum::body::to_bytes(body, max_body_bytes)
+        .await
+        .map_err(|_| StatusCode::PAYLOAD_TOO_LARGE)?;
+    let captured = crate::hosted_capture::capture_body(headers, &bytes);
+    Ok((headers.clone(), axum::body::Body::from(bytes), captured))
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn enqueue_capture_with_request(
+    state: &AppState,
+    deployment: &HostedMock,
+    method: &str,
+    path: &str,
+    query: Option<&str>,
+    request_headers: String,
+    request_body: Option<String>,
+    latency: std::time::Duration,
+    response: Response,
+) -> Response {
+    let (response, body, response_size_bytes) =
+        crate::hosted_capture::capture_response_body(response).await;
+    let response_headers = crate::hosted_capture::capture_headers(response.headers());
+    crate::hosted_capture::enqueue(
+        &state.hosted_capture_tx,
+        crate::hosted_capture::HostedCaptureEvent {
+            capture_id: Uuid::new_v4().to_string(),
+            deployment_id: deployment.id,
+            workspace_id: deployment.workspace_id,
+            org_id: deployment.org_id,
+            method: method.to_string(),
+            path: path.to_string(),
+            query: query.map(str::to_string),
+            status: response.status().as_u16() as i32,
+            latency_ms: latency.as_millis().min(i64::MAX as u128) as i64,
+            request_headers,
+            response_headers,
+            request_body,
+            response_body: body,
+            response_size_bytes,
+            occurred_at: chrono::Utc::now(),
+        },
+    );
+    response
 }
 
 /// Build the full target URL from base, path, and optional query string
