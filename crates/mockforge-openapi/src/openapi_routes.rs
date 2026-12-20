@@ -2743,7 +2743,7 @@ fn parse_enforce_auth(value: Option<&str>) -> bool {
 }
 
 fn missing_security_credential(
-    route: &crate::OpenApiRoute,
+    route: &OpenApiRoute,
     headers: &HeaderMap,
     raw_query: Option<&str>,
 ) -> Option<(String, Option<String>)> {
@@ -2818,7 +2818,7 @@ fn missing_security_credential(
     first_missing
 }
 
-fn unauthorized_body(route: &crate::OpenApiRoute, scheme: &str) -> Value {
+fn unauthorized_body(route: &OpenApiRoute, scheme: &str) -> Value {
     if let Some(response) = route
         .operation
         .responses
@@ -3910,7 +3910,7 @@ mod tests {
 
     #[test]
     fn hosted_security_uses_bearer_and_or_of_and_requirements() {
-        fn route(security: Value, global: Option<Value>) -> crate::OpenApiRoute {
+        fn route(security: Value, global: Option<Value>) -> OpenApiRoute {
             let mut doc = json!({
                 "openapi":"3.0.0", "info":{"title":"auth","version":"1"},
                 "paths":{"/secure":{"get":{"security":security,"responses":{"200":{"description":"ok"}}}}},
