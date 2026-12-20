@@ -2,6 +2,7 @@ import { logger } from '@/utils/logger';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { fixturesApi, smokeTestsApi, importApi, filesApi } from '../../services/api';
 import { queryKeys } from './queryKeys';
+import { isCloudMode } from '../../utils/cloudMode';
 
 /**
  * Files hooks
@@ -185,10 +186,20 @@ export function usePreviewImport() {
   });
 }
 
-export function useImportHistory() {
+export function useImportHistory(workspaceId?: string) {
+  const cloud = isCloudMode();
   return useQuery({
-    queryKey: queryKeys.importHistory,
-    queryFn: importApi.getImportHistory,
+    queryKey: [...queryKeys.importHistory, cloud ? workspaceId ?? 'none' : 'local'],
+    queryFn: () => {
+      if (cloud) {
+        if (!workspaceId) {
+          throw new Error('Select an active workspace before reading cloud import history');
+        }
+        return importApi.getCloudImportHistory(workspaceId);
+      }
+      return importApi.getImportHistory();
+    },
+    enabled: !cloud || !!workspaceId,
     staleTime: 30000, // Import history doesn't change often
   });
 }

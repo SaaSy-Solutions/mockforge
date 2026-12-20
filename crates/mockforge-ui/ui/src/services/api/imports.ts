@@ -22,6 +22,24 @@ function asImportResponse(result: unknown): ImportResponse {
   return result as ImportResponse;
 }
 
+interface CloudImportHistoryRow {
+  id: string;
+  org_id: string;
+  workspace_id?: string | null;
+  service_id?: string | null;
+  source_format: string;
+  filename?: string | null;
+  routes_imported: number;
+  routes_skipped: number;
+  created_by?: string | null;
+  created_at: string;
+}
+
+interface CloudImportHistoryPayload {
+  imports?: CloudImportHistoryRow[];
+  total?: number;
+}
+
 class ImportApiService {
   async importPostman(request: ImportRequest): Promise<ImportResponse> {
     return asImportResponse(
@@ -73,6 +91,27 @@ class ImportApiService {
 
   async getImportHistory(): Promise<ImportHistoryResponse> {
     return fetchJson('/__mockforge/import/history') as Promise<ImportHistoryResponse>;
+  }
+
+  async getCloudImportHistory(workspaceId: string): Promise<ImportHistoryResponse> {
+    const payload = (await fetchJson(
+      `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/import-history`,
+    )) as CloudImportHistoryPayload;
+    const rows = Array.isArray(payload?.imports) ? payload.imports : [];
+    return {
+      total: typeof payload?.total === 'number' ? payload.total : rows.length,
+      imports: rows.map((row) => ({
+        id: row.id,
+        format: row.source_format,
+        filename: row.filename ?? undefined,
+        timestamp: row.created_at,
+        success: true,
+        routeCount: row.routes_imported,
+        routes_count: row.routes_imported,
+        routes_skipped: row.routes_skipped,
+        service_id: row.service_id ?? undefined,
+      })),
+    };
   }
 
   async clearImportHistory(): Promise<void> {

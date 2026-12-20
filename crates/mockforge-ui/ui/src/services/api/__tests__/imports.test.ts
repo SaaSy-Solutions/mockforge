@@ -71,6 +71,46 @@ describe('Import API service', () => {
     }
   });
 
+  it('reads cloud import history from the workspace registry endpoint', async () => {
+    vi.mocked(fetchJson).mockResolvedValue({
+      total: 1,
+      imports: [
+        {
+          id: 'hist-1',
+          org_id: 'org-1',
+          workspace_id: 'ws-1',
+          service_id: 'svc-1',
+          source_format: 'openapi',
+          filename: 'claims-api.yaml',
+          routes_imported: 2,
+          routes_skipped: 1,
+          created_by: 'user-1',
+          created_at: '2024-01-03T10:00:00Z',
+        },
+      ],
+    });
+
+    const result = await new ImportApiService().getCloudImportHistory('ws-1');
+
+    expect(fetchJson).toHaveBeenCalledWith('/api/v1/workspaces/ws-1/import-history');
+    expect(result).toEqual({
+      total: 1,
+      imports: [
+        expect.objectContaining({
+          id: 'hist-1',
+          format: 'openapi',
+          filename: 'claims-api.yaml',
+          timestamp: '2024-01-03T10:00:00Z',
+          success: true,
+          routeCount: 2,
+          routes_count: 2,
+          routes_skipped: 1,
+          service_id: 'svc-1',
+        }),
+      ],
+    });
+  });
+
   it('names the format of the document when previewing', async () => {
     vi.mocked(fetchJson).mockResolvedValue({ success: true, routes: [], warnings: [] });
 
