@@ -499,6 +499,18 @@ describe('Hosted mock deploy workspace', () => {
     expect((await deploy(secondDialog)).enforce_auth).toBe(false);
   });
 
+  it('sends stateful off by default and on when the CRUD state box is ticked', async () => {
+    const { dialog } = await openDeployDialogIn();
+    expect((await deploy(dialog)).stateful).toBe(false);
+
+    await userEvent.click(await screen.findByRole('button', { name: 'Deploy Mock' }));
+    const secondDialog = screen.getByRole('dialog');
+    await userEvent.click(within(secondDialog).getByRole('checkbox', {
+      name: 'Keep state between requests (CRUD)',
+    }));
+    expect((await deploy(secondDialog)).stateful).toBe(true);
+  });
+
   it('keeps "No workspace" when that is what was chosen', async () => {
     const { dialog, picker } = await openDeployDialogIn();
 

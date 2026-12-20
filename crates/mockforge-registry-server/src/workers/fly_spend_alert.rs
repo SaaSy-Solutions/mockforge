@@ -297,6 +297,7 @@ mod tests {
             slug: "t".to_string(),
             description: None,
             config_json: serde_json::Value::Null,
+            stateful: false,
             openapi_spec_url: None,
             enforce_auth: true,
             status: status.to_string(),

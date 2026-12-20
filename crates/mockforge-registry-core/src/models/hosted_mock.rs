@@ -20,6 +20,7 @@ pub struct HostedMockCreation<'a> {
     pub openapi_spec_url: Option<&'a str>,
     pub region: Option<&'a str>,
     pub enforce_auth: bool,
+    pub stateful: bool,
 }
 
 /// Hosted mock deployment status
@@ -317,6 +318,7 @@ pub struct HostedMock {
     pub slug: String,
     pub description: Option<String>,
     pub config_json: serde_json::Value,
+    pub stateful: bool,
     pub openapi_spec_url: Option<String>,
     pub enforce_auth: bool,
     pub status: String, // Stored as VARCHAR, converted via methods
@@ -417,6 +419,7 @@ impl HostedMock {
                 config_json,
                 openapi_spec_url,
                 region,
+                stateful: false,
             },
         )
         .await
@@ -431,8 +434,8 @@ impl HostedMock {
         sqlx::query_as::<_, Self>(
             r#"INSERT INTO hosted_mocks (
                 org_id, project_id, name, slug, description, config_json,
-                openapi_spec_url, region, workspace_id, status, health_status, enforce_auth
-            ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,'pending','unknown',$10) RETURNING *"#,
+                openapi_spec_url, region, workspace_id, status, health_status, enforce_auth, stateful
+            ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,'pending','unknown',$10,$11) RETURNING *"#,
         )
         .bind(input.org_id)
         .bind(input.project_id)
@@ -444,6 +447,7 @@ impl HostedMock {
         .bind(input.region.unwrap_or("iad"))
         .bind(input.workspace_id)
         .bind(input.enforce_auth)
+        .bind(input.stateful)
         .fetch_one(executor)
         .await
     }

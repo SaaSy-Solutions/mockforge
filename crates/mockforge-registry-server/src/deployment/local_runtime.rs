@@ -4,11 +4,12 @@ use crate::models::HostedMock;
 use axum::{
     body::{to_bytes, Body},
     http::{HeaderMap, Method, Request, StatusCode},
-    response::Response,
+    response::{IntoResponse, Response},
     routing::get,
     Json, Router,
 };
 use chrono::{DateTime, Utc};
+use sqlx::PgPool;
 use std::{
     collections::HashMap,
     sync::{LazyLock, Mutex},
@@ -200,6 +201,7 @@ fn cache_router(
 }
 
 pub(crate) async fn serve(
+    pool: &PgPool,
     deployment: &HostedMock,
     method: Method,
     path: &str,
@@ -217,6 +219,20 @@ pub(crate) async fn serve(
         let body = to_bytes(body, max_body_bytes)
             .await
             .map_err(|_| StatusCode::PAYLOAD_TOO_LARGE)?;
+        if deployment.stateful {
+            if let Some(spec) =
+                snapshot_spec(deployment).map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
+            {
+                let spec = std::sync::Arc::new(spec);
+                if let Some(target) = infer_stateful_target(&spec, &method, path) {
+                    let mut response =
+                        stateful_or_unauthorized(pool, deployment, target, &headers, query, &body)
+                            .await?;
+                    harden_response_headers(response.headers_mut());
+                    return Ok(response);
+                }
+            }
+        }
         let uri = match query {
             Some(query) => format!("{path}?{query}"),
             None => path.to_string(),
@@ -235,6 +251,319 @@ pub(crate) async fn serve(
     tokio::time::timeout(std::time::Duration::from_secs(30), dispatch)
         .await
         .map_err(|_| StatusCode::GATEWAY_TIMEOUT)?
+}
+
+/// A request the stateful CRUD layer answers: the collection, the item id from
+/// the path (if any), the lowercase method, and the spec route it matched.
+struct StatefulTarget {
+    collection: String,
+    item_id: Option<String>,
+    method: String,
+    route: mockforge_openapi::OpenApiRoute,
+}
+
+fn infer_stateful_target(
+    spec: &std::sync::Arc<mockforge_openapi::OpenApiSpec>,
+    method: &Method,
+    path: &str,
+) -> Option<StatefulTarget> {
+    let parts: Vec<_> = path.trim_matches('/').split('/').collect();
+    if parts.is_empty() || parts[0].is_empty() || parts.len() > 2 {
+        return None;
+    }
+    let collection = parts[0].to_string();
+    let operation_method = method.as_str().to_ascii_lowercase();
+    if !matches!(operation_method.as_str(), "get" | "post" | "put" | "patch" | "delete") {
+        return None;
+    }
+    let paths = spec.all_paths_and_operations();
+    let (template, operation) = paths.into_iter().find_map(|(template, mut ops)| {
+        let template_parts: Vec<_> = template.trim_matches('/').split('/').collect();
+        let fits = template_parts.len() == parts.len()
+            && template_parts[0] == collection
+            && (parts.len() == 1 || template_parts[1].starts_with('{'));
+        if !fits {
+            return None;
+        }
+        ops.remove(&operation_method.to_ascii_uppercase())
+            .map(|operation| (template, operation))
+    })?;
+    Some(StatefulTarget {
+        collection,
+        item_id: parts.get(1).map(|id| id.to_string()),
+        route: mockforge_openapi::OpenApiRoute::new(
+            operation_method.to_ascii_uppercase(),
+            template,
+            operation,
+            spec.clone(),
+        ),
+        method: operation_method,
+    })
+}
+
+/// Stateful requests skip the generated router, so they enforce the declared
+/// credentials themselves (#1921) before touching any stored state.
+async fn stateful_or_unauthorized(
+    pool: &PgPool,
+    deployment: &HostedMock,
+    target: StatefulTarget,
+    headers: &HeaderMap,
+    query: Option<&str>,
+    body: &[u8],
+) -> Result<Response, StatusCode> {
+    if deployment.enforce_auth {
+        if let Some(response) = mockforge_openapi::openapi_routes::missing_credentials_response(
+            &target.route,
+            headers,
+            query,
+        ) {
+            return Ok(response);
+        }
+    }
+    let payload = serde_json::from_slice(body).unwrap_or(serde_json::Value::Null);
+    if matches!(target.method.as_str(), "post" | "put" | "patch") && !payload.is_object() {
+        return Ok((
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({"error": "request body must be a JSON object"})),
+        )
+            .into_response());
+    }
+    stateful_response(
+        pool,
+        deployment,
+        &target.collection,
+        target.item_id.as_deref(),
+        target.method,
+        payload,
+    )
+    .await
+}
+
+fn merge_patch(stored: &mut serde_json::Value, patch: &serde_json::Value) {
+    if let (Some(base), Some(changes)) = (stored.as_object_mut(), patch.as_object()) {
+        for (key, value) in changes {
+            base.insert(key.clone(), value.clone());
+        }
+    }
+}
+
+async fn stateful_response(
+    pool: &PgPool,
+    deployment: &HostedMock,
+    collection: &str,
+    path_id: Option<&str>,
+    method: String,
+    mut body: serde_json::Value,
+) -> Result<Response, StatusCode> {
+    let org_id = deployment.org_id;
+    let deployment_id = deployment.id;
+    let result = crate::store::with_org_context(pool, org_id, move |tx| Box::pin(async move {
+        let plan: String = sqlx::query_scalar("SELECT plan FROM organizations WHERE id=$1")
+            .bind(org_id).fetch_one(&mut **tx).await?;
+        let limit = match plan.as_str() { "team" => 10_000_i64, "pro" => 1_000_i64, _ => 100_i64 };
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1))").bind(deployment_id.to_string()).execute(&mut **tx).await?;
+        let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM hosted_mock_state WHERE deployment_id=$1").bind(deployment_id).fetch_one(&mut **tx).await?;
+        let id = path_id.map(str::to_owned).or_else(|| body.get("id").and_then(serde_json::Value::as_str).map(str::to_owned)).unwrap_or_else(|| Uuid::new_v4().to_string());
+        match method.as_str() {
+            "get" if path_id.is_none() => {
+                let rows: Vec<serde_json::Value> = sqlx::query_scalar("SELECT body FROM hosted_mock_state WHERE deployment_id=$1 AND collection=$2 ORDER BY created_at").bind(deployment_id).bind(collection).fetch_all(&mut **tx).await?;
+                Ok((200, serde_json::Value::Array(rows)))
+            }
+            "get" => {
+                let row = sqlx::query_scalar("SELECT body FROM hosted_mock_state WHERE deployment_id=$1 AND collection=$2 AND item_id=$3").bind(deployment_id).bind(collection).bind(&id).fetch_optional(&mut **tx).await?;
+                Ok(row.map(|v| (200, v)).unwrap_or((404, serde_json::json!({"error":"not found"}))))
+            }
+            "post" => {
+                if count >= limit { return Ok((507, serde_json::json!({"error":"state row limit exceeded"}))); }
+                let exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM hosted_mock_state WHERE deployment_id=$1 AND collection=$2 AND item_id=$3)").bind(deployment_id).bind(collection).bind(&id).fetch_one(&mut **tx).await?;
+                if exists { return Ok((409, serde_json::json!({"error":"duplicate id"}))); }
+                if let Some(object) = body.as_object_mut() { object.insert("id".to_string(), id.clone().into()); }
+                sqlx::query("INSERT INTO hosted_mock_state(deployment_id,org_id,collection,item_id,body) VALUES($1,$2,$3,$4,$5)").bind(deployment_id).bind(org_id).bind(collection).bind(&id).bind(&body).execute(&mut **tx).await?;
+                Ok((201, body))
+            }
+            "put" | "patch" => {
+                let existing: Option<serde_json::Value> = sqlx::query_scalar("SELECT body FROM hosted_mock_state WHERE deployment_id=$1 AND collection=$2 AND item_id=$3 FOR UPDATE").bind(deployment_id).bind(collection).bind(&id).fetch_optional(&mut **tx).await?;
+                let Some(mut stored) = existing else { return Ok((404, serde_json::json!({"error":"not found"}))); };
+                if method == "patch" { merge_patch(&mut stored, &body); } else { stored = body; }
+                if let Some(object) = stored.as_object_mut() { object.insert("id".to_string(), id.clone().into()); }
+                sqlx::query("UPDATE hosted_mock_state SET body=$4, updated_at=NOW() WHERE deployment_id=$1 AND collection=$2 AND item_id=$3").bind(deployment_id).bind(collection).bind(&id).bind(&stored).execute(&mut **tx).await?;
+                Ok((200, stored))
+            }
+            "delete" => {
+                let deleted = sqlx::query("DELETE FROM hosted_mock_state WHERE deployment_id=$1 AND collection=$2 AND item_id=$3").bind(deployment_id).bind(collection).bind(&id).execute(&mut **tx).await?.rows_affected() > 0;
+                Ok(if deleted { (204, serde_json::Value::Null) } else { (404, serde_json::json!({"error":"not found"})) })
+            }
+            _ => Ok((405, serde_json::json!({"error":"method not allowed"}))),
+        }
+    })).await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let (status, value) = result;
+    let mut response = if status == 204 {
+        StatusCode::NO_CONTENT.into_response()
+    } else {
+        (
+            StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
+            Json(value),
+        )
+            .into_response()
+    };
+    if status == 201 {
+        *response.status_mut() = StatusCode::CREATED;
+    }
+    Ok(response)
+}
+
+#[cfg(test)]
+mod stateful_tests {
+    use super::*;
+
+    #[test]
+    fn infers_only_collection_and_item_paths_from_spec() {
+        let spec = std::sync::Arc::new(mockforge_openapi::OpenApiSpec::from_json(serde_json::json!({
+            "openapi":"3.0.0", "info":{"title":"test","version":"1"}, "paths":{
+                "/claims":{"get":{"responses":{"200":{"description":"ok"}}},"post":{"responses":{"201":{"description":"created"}}}},
+                "/claims/{claimId}":{"get":{"responses":{"200":{"description":"ok"}}}}
+            }
+        })).unwrap());
+        let create = infer_stateful_target(&spec, &Method::POST, "/claims").unwrap();
+        assert_eq!(
+            (create.collection.as_str(), create.item_id, create.method.as_str()),
+            ("claims", None, "post")
+        );
+        let read = infer_stateful_target(&spec, &Method::GET, "/claims/c-1").unwrap();
+        assert_eq!(
+            (read.collection.as_str(), read.item_id.as_deref(), read.route.path.as_str()),
+            ("claims", Some("c-1"), "/claims/{claimId}")
+        );
+        assert!(infer_stateful_target(&spec, &Method::DELETE, "/claims/c-1").is_none());
+        assert!(infer_stateful_target(&spec, &Method::GET, "/claims/c-1/extra").is_none());
+        assert!(infer_stateful_target(&spec, &Method::GET, "/other").is_none());
+    }
+
+    fn secured_claims_spec() -> std::sync::Arc<mockforge_openapi::OpenApiSpec> {
+        std::sync::Arc::new(
+            mockforge_openapi::OpenApiSpec::from_json(serde_json::json!({
+                "openapi":"3.0.0", "info":{"title":"test","version":"1"},
+                "components":{"securitySchemes":{"bearer":{"type":"http","scheme":"bearer"}}},
+                "security":[{"bearer":[]}],
+                "paths":{"/claims":{"post":{"responses":{"201":{"description":"created"}}}}}
+            }))
+            .unwrap(),
+        )
+    }
+
+    // The pool is lazy and points nowhere: any query would fail with 500, so a
+    // 401 proves the credential check runs before stored state is touched.
+    fn unreachable_pool() -> PgPool {
+        PgPool::connect_lazy("postgres://nobody@127.0.0.1:1/none").unwrap()
+    }
+
+    #[tokio::test]
+    async fn stateful_writes_require_declared_credentials_when_enforced() {
+        let mut deployment =
+            crate::deployment::cloudflare::tests::deployment(&["http"], serde_json::json!({}));
+        deployment.stateful = true;
+        deployment.enforce_auth = true;
+        let spec = secured_claims_spec();
+        let target = infer_stateful_target(&spec, &Method::POST, "/claims").unwrap();
+        let response = stateful_or_unauthorized(
+            &unreachable_pool(),
+            &deployment,
+            target,
+            &HeaderMap::new(),
+            None,
+            br#"{"id":"c1"}"#,
+        )
+        .await
+        .unwrap();
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn stateful_writes_reject_non_object_bodies() {
+        let mut deployment =
+            crate::deployment::cloudflare::tests::deployment(&["http"], serde_json::json!({}));
+        deployment.stateful = true;
+        deployment.enforce_auth = false;
+        let spec = secured_claims_spec();
+        let target = infer_stateful_target(&spec, &Method::POST, "/claims").unwrap();
+        let response = stateful_or_unauthorized(
+            &unreachable_pool(),
+            &deployment,
+            target,
+            &HeaderMap::new(),
+            None,
+            b"[1,2]",
+        )
+        .await
+        .unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test]
+    #[ignore = "requires isolated PostgreSQL with NOBYPASSRLS runtime role"]
+    async fn stateful_crud_round_trip_duplicate_and_cap() {
+        let db = crate::database::Database::connect(
+            &std::env::var("TEST_DATABASE_URL").expect("owned DB required"),
+        )
+        .await
+        .unwrap();
+        db.migrate().await.unwrap();
+        let tag = Uuid::new_v4().simple().to_string();
+        let owner = Uuid::new_v4();
+        let org = Uuid::new_v4();
+        sqlx::query("INSERT INTO users(id,username,email,password_hash) VALUES($1,$2,$3,'disabled-test-login')")
+            .bind(owner).bind(&tag).bind(format!("{tag}@example.invalid")).execute(db.pool()).await.unwrap();
+        sqlx::query("INSERT INTO organizations(id,name,slug,owner_id,plan) VALUES($1,'State fixture',$2,$3,'free')")
+            .bind(org).bind(&tag).bind(owner).execute(db.pool()).await.unwrap();
+        let mut deployment =
+            crate::deployment::cloudflare::tests::deployment(&["http"], serde_json::json!({}));
+        deployment.org_id = org;
+        deployment.stateful = true;
+        sqlx::query("INSERT INTO hosted_mocks(id,org_id,name,slug,config_json,status,stateful) VALUES($1,$2,'State fixture',$3,'{}','active',true)")
+            .bind(deployment.id).bind(org).bind(&tag).execute(db.pool()).await.unwrap();
+        let pool = db.runtime_pool();
+        let call = |method: &str, id: Option<&'static str>, body: serde_json::Value| {
+            stateful_response(pool, &deployment, "claims", id, method.to_string(), body)
+        };
+        let status = |r: Response| r.status().as_u16();
+
+        assert_eq!(
+            status(call("post", None, serde_json::json!({"id":"c1","title":"a"})).await.unwrap()),
+            201
+        );
+        assert_eq!(status(call("post", None, serde_json::json!({"id":"c1"})).await.unwrap()), 409);
+        assert_eq!(status(call("get", Some("c1"), serde_json::Value::Null).await.unwrap()), 200);
+        assert_eq!(
+            status(call("patch", Some("c1"), serde_json::json!({"title":"b"})).await.unwrap()),
+            200
+        );
+        let stored: serde_json::Value = sqlx::query_scalar(
+            "SELECT body FROM hosted_mock_state WHERE deployment_id=$1 AND item_id='c1'",
+        )
+        .bind(deployment.id)
+        .fetch_one(db.pool())
+        .await
+        .unwrap();
+        assert_eq!(stored, serde_json::json!({"id":"c1","title":"b"}));
+        assert_eq!(status(call("delete", Some("c1"), serde_json::Value::Null).await.unwrap()), 204);
+        assert_eq!(status(call("get", Some("c1"), serde_json::Value::Null).await.unwrap()), 404);
+
+        for i in 0..100 {
+            sqlx::query("INSERT INTO hosted_mock_state(deployment_id,org_id,collection,item_id,body) VALUES($1,$2,'claims',$3,'{}')")
+                .bind(deployment.id).bind(org).bind(format!("fill-{i}")).execute(db.pool()).await.unwrap();
+        }
+        assert_eq!(
+            status(call("post", None, serde_json::json!({"id":"over"})).await.unwrap()),
+            507
+        );
+    }
+
+    #[test]
+    fn patch_shallow_merges_json_objects() {
+        let mut stored = serde_json::json!({"id":"c1","nested":{"old":true},"title":"old"});
+        merge_patch(&mut stored, &serde_json::json!({"title":"new","nested":{"new":true}}));
+        assert_eq!(stored, serde_json::json!({"id":"c1","nested":{"new":true},"title":"new"}));
+    }
 }
 
 /// The path gateway shares the registry origin. Customer-controlled content

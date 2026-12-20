@@ -41,6 +41,7 @@ import {
   Grid,
   Typography,
   Button,
+  Checkbox,
   Chip,
   IconButton,
   Dialog,
@@ -66,11 +67,10 @@ import {
   Tooltip,
   CircularProgress,
   FormControl,
+  FormControlLabel,
   InputLabel,
   Select,
   MenuItem,
-  Checkbox,
-  FormControlLabel,
 } from '@mui/material';
 import {
   Add as AddIcon,
@@ -149,6 +149,7 @@ interface Deployment {
   error_message?: string;
   enabled_protocols?: DeploymentProtocol[];
   upstream_url?: string;
+  stateful?: boolean;
   created_at: string;
   updated_at: string;
 }
@@ -220,6 +221,7 @@ export const HostedMocksPage: React.FC = () => {
     upstream_url: '',
     region: 'iad',
     project_id: '',
+    stateful: false,
   });
 
   // The workspace a new hosted mock is deployed into (#1905). The dialog used
@@ -706,6 +708,7 @@ export const HostedMocksPage: React.FC = () => {
         workspace_id: deployWorkspaceId || undefined,
         enabled_protocols: enabledProtocols,
         enforce_auth: enforceAuth,
+        stateful: formData.stateful,
       };
 
       const response = await fetch('/api/v1/hosted-mocks', { credentials: 'include', method: 'POST',
@@ -741,6 +744,7 @@ export const HostedMocksPage: React.FC = () => {
         upstream_url: '',
         region: 'iad',
         project_id: '',
+        stateful: false,
       });
       // The next deploy starts in the current workspace again.
       setPickedWorkspaceId(null);
@@ -780,6 +784,21 @@ export const HostedMocksPage: React.FC = () => {
       loadDeployments();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to delete deployment');
+    }
+  };
+
+  const handleResetState = async (id: string) => {
+    if (!await confirmAction('Clear all saved CRUD state for this deployment?')) return;
+    try {
+      const token = getAuthToken();
+      if (!token) throw new Error('Not authenticated');
+      const response = await fetch(`/api/v1/hosted-mocks/${encodeURIComponent(id)}/state/reset`, {
+        credentials: 'include', method: 'POST', headers: { Authorization: `Bearer ${token}` },
+      });
+      if (!response.ok) throw new Error(`Failed to reset state (HTTP ${response.status})`);
+      setError(null);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to reset state');
     }
   };
 
@@ -1297,6 +1316,13 @@ export const HostedMocksPage: React.FC = () => {
                           </span>
                         </Tooltip>
                       )}
+                      {deployment.stateful && (
+                        <Tooltip title="Reset state">
+                          <IconButton size="small" aria-label={`Reset state for ${deployment.name}`} onClick={() => handleResetState(deployment.id)}>
+                            <RefreshIcon />
+                          </IconButton>
+                        </Tooltip>
+                      )}
                       <Tooltip title="Delete">
                         <IconButton
                           size="small"
@@ -1464,6 +1490,11 @@ export const HostedMocksPage: React.FC = () => {
               placeholder="https://api.production.example.com"
               helperText="When set, the reality slider on the deployment will probabilistically forward requests to this URL. Leave blank for always-mock behavior."
               sx={{ mb: 2 }}
+            />
+
+            <FormControlLabel
+              control={<Checkbox checked={formData.stateful} onChange={(event) => setFormData({ ...formData, stateful: event.target.checked })} />}
+              label="Keep state between requests (CRUD)"
             />
 
             <Box sx={{ mb: 2 }}>
