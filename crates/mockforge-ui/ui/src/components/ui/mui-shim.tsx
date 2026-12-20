@@ -1241,6 +1241,7 @@ interface ChipProps extends Omit<React.HTMLAttributes<HTMLDivElement>, 'color' |
 }
 
 export function Chip({ label, variant = 'filled', color = 'default', size = 'medium', icon, avatar, deleteIcon, onDelete, onClick, className, children, sx, style, ...rest }: ChipProps) {
+  const disabled = rest.disabled === true;
   const filled: Record<string, string> = {
     default: 'bg-muted text-foreground',
     primary: 'bg-primary text-primary-foreground',
@@ -1261,19 +1262,31 @@ export function Chip({ label, variant = 'filled', color = 'default', size = 'med
   };
   const variants = variant === 'outlined' ? outlined : filled;
   const sizeCls = size === 'small' ? 'px-2 py-0.5 text-xs h-6' : 'px-2.5 py-1 text-sm h-7';
+  const handleKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
+    rest.onKeyDown?.(event);
+    if (event.defaultPrevented || disabled || !onClick) return;
+    if (event.key === 'Enter' || event.key === ' ') {
+      event.preventDefault();
+      event.currentTarget.click();
+    }
+  };
   return (
     <div
+      {...rest}
       role={onClick ? 'button' : undefined}
-      onClick={onClick}
+      aria-disabled={disabled || undefined}
+      tabIndex={onClick && !disabled ? (rest.tabIndex ?? 0) : rest.tabIndex}
+      onClick={disabled ? undefined : onClick}
+      onKeyDown={handleKeyDown}
       className={cn(
         'inline-flex items-center gap-1 rounded-full font-medium transition-colors',
         variants[color],
         sizeCls,
-        onClick && 'cursor-pointer hover:opacity-90',
+        onClick && !disabled && 'cursor-pointer hover:opacity-90',
+        disabled && 'border-border bg-muted text-muted-foreground cursor-not-allowed',
         className,
       )}
       style={{ ...sxToStyle(sx), ...style }}
-      {...rest}
     >
       {avatar}
       {icon}
