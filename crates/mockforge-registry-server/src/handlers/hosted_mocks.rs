@@ -326,6 +326,46 @@ pub async fn get_deployment(
     Ok(Json(workspace::response(&state, org_ctx.org_id, deployment).await?))
 }
 
+/// Clear all persisted CRUD rows for a stateful deployment.
+pub async fn reset_state(
+    State(state): State<AppState>,
+    AuthUser(user_id): AuthUser,
+    headers: HeaderMap,
+    Path(deployment_id): Path<Uuid>,
+) -> ApiResult<Json<serde_json::Value>> {
+    let org_ctx = resolve_org_context(&state, user_id, &headers, None)
+        .await
+        .map_err(|_| ApiError::InvalidRequest("Organization not found".to_string()))?;
+    PermissionChecker::new(&state)
+        .require_permission(user_id, org_ctx.org_id, Permission::HostedMockUpdate)
+        .await?;
+    let deployment = state
+        .store
+        .find_hosted_mock_by_id(deployment_id)
+        .await?
+        .ok_or_else(|| ApiError::InvalidRequest("Deployment not found".to_string()))?;
+    if deployment.org_id != org_ctx.org_id {
+        return Err(ApiError::InvalidRequest(
+            "You don't have access to this deployment".to_string(),
+        ));
+    }
+    if !deployment.stateful {
+        return Err(ApiError::InvalidRequest("Deployment is not stateful".to_string()));
+    }
+    crate::store::with_org_context(state.db.runtime_pool(), org_ctx.org_id, move |tx| {
+        Box::pin(async move {
+            sqlx::query("DELETE FROM hosted_mock_state WHERE deployment_id=$1 AND org_id=$2")
+                .bind(deployment_id)
+                .bind(org_ctx.org_id)
+                .execute(&mut **tx)
+                .await?;
+            Ok(())
+        })
+    })
+    .await?;
+    Ok(Json(serde_json::json!({"reset": true})))
+}
+
 /// Update deployment status (internal/admin use)
 pub async fn update_deployment_status(
     State(state): State<AppState>,
@@ -2691,6 +2731,9 @@ pub struct CreateDeploymentRequest {
     /// `config_json["upstream_url"]`.
     #[serde(default)]
     pub upstream_url: Option<String>,
+    /// Persist successful CRUD mutations across hosted runtime requests.
+    #[serde(default)]
+    pub stateful: Option<bool>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -2722,6 +2765,7 @@ pub struct DeploymentResponse {
     /// Persisted inside `config_json["upstream_url"]`; surfaced here so the
     /// UI can display and (eventually) edit it without reparsing config_json.
     pub upstream_url: Option<String>,
+    pub stateful: bool,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
@@ -2732,6 +2776,7 @@ impl From<HostedMock> for DeploymentResponse {
         let health_status = mock.health_status().to_string();
         let enabled_protocols = mock.enabled_protocols();
         let upstream_url = mock.upstream_url();
+        let stateful = mock.stateful;
         Self {
             workspace_id: None,
             id: mock.id,
@@ -2749,6 +2794,7 @@ impl From<HostedMock> for DeploymentResponse {
             error_message: mock.error_message,
             enabled_protocols,
             upstream_url,
+            stateful,
             created_at: mock.created_at,
             updated_at: mock.updated_at,
         }
@@ -3226,6 +3272,7 @@ mod smoke_trigger_tests {
             slug: "test".to_string(),
             description: None,
             config_json: serde_json::json!({}),
+            stateful: false,
             openapi_spec_url: spec_url.map(String::from),
             enforce_auth: true,
             status: status.to_string(),

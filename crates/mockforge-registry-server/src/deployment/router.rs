@@ -162,6 +162,7 @@ impl MultitenantRouter {
                 capture_request_body(&headers, body, limits.max_body_bytes).await?;
             let request_method = method.clone();
             let response = super::local_runtime::serve(
+                state.db.runtime_pool(),
                 &deployment,
                 request_method.clone(),
                 path_after_slug,
@@ -282,6 +283,7 @@ pub async fn custom_domain_fallback(
             capture_request_body(&headers, body, limits.max_body_bytes).await?;
         let request_method = method.clone();
         let response = super::local_runtime::serve(
+            state.db.runtime_pool(),
             &deployment,
             request_method.clone(),
             uri.path(),

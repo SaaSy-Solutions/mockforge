@@ -340,6 +340,7 @@ pub fn create_router(state: AppState) -> Router<AppState> {
         .route("/api/v1/hosted-mocks/{deployment_id}/workspace", patch(handlers::hosted_mocks::workspace::update))
         .route("/api/v1/hosted-mocks/{deployment_id}", delete(handlers::hosted_mocks::delete_deployment))
         .route("/api/v1/hosted-mocks/{deployment_id}/redeploy", post(handlers::hosted_mocks::redeploy_deployment))
+        .route("/api/v1/hosted-mocks/{deployment_id}/state/reset", post(handlers::hosted_mocks::reset_state))
         // Smoke test against the deployment's declared routes (#392).
         // Reuses test_runs with kind='smoke'; the runner-side
         // SmokeTestExecutor (mockforge-test-runner) does the probing.

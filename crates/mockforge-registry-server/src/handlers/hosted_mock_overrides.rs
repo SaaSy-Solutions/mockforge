@@ -178,6 +178,7 @@ mod tests {
             slug: "demo".into(),
             description: None,
             config_json: json!({}),
+            stateful: false,
             openapi_spec_url: None,
             enforce_auth: true,
             status: "active".into(),

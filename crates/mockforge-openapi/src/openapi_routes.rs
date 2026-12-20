@@ -579,19 +579,9 @@ impl OpenApiRouteRegistry {
                 tracing::debug!("Handling OpenAPI request: {} {}", method, path_template);
 
                 if enforce_auth {
-                    if let Some((scheme, http_auth)) =
-                        missing_security_credential(&route_clone, &headers, raw_query.as_deref())
+                    if let Some(response) =
+                        missing_credentials_response(&route_clone, &headers, raw_query.as_deref())
                     {
-                        let body = unauthorized_body(&route_clone, &scheme);
-                        let mut response =
-                            (axum::http::StatusCode::UNAUTHORIZED, Json(body)).into_response();
-                        if let Some(auth) = http_auth {
-                            if let Ok(value) = axum::http::HeaderValue::from_str(&auth) {
-                                response
-                                    .headers_mut()
-                                    .insert(axum::http::header::WWW_AUTHENTICATE, value);
-                            }
-                        }
                         return response;
                     }
                 }
@@ -2740,6 +2730,25 @@ fn enforce_auth_from_env() -> bool {
 
 fn parse_enforce_auth(value: Option<&str>) -> bool {
     value.is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+}
+
+/// The 401 a hosted route sends when the request lacks the operation's
+/// declared credentials (#1921). Public so hosted handlers that answer outside
+/// the generated router, such as stateful CRUD (#1924), enforce the same rule.
+pub fn missing_credentials_response(
+    route: &OpenApiRoute,
+    headers: &HeaderMap,
+    raw_query: Option<&str>,
+) -> Option<axum::response::Response> {
+    let (scheme, http_auth) = missing_security_credential(route, headers, raw_query)?;
+    let body = unauthorized_body(route, &scheme);
+    let mut response = (axum::http::StatusCode::UNAUTHORIZED, Json(body)).into_response();
+    if let Some(auth) = http_auth {
+        if let Ok(value) = axum::http::HeaderValue::from_str(&auth) {
+            response.headers_mut().insert(axum::http::header::WWW_AUTHENTICATE, value);
+        }
+    }
+    Some(response)
 }
 
 fn missing_security_credential(

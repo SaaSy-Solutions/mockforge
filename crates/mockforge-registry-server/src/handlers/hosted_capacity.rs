@@ -102,6 +102,7 @@ pub(super) async fn create(
                     config_json: config,
                     openapi_spec_url: request.openapi_spec_url.as_deref(),
                     region: request.region.as_deref(),
+                    stateful: request.stateful.unwrap_or(false),
                 },
             )
             .await

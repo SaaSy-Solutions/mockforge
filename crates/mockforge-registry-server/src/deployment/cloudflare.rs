@@ -146,6 +146,7 @@ pub(crate) mod tests {
             slug: "shop".into(),
             description: None,
             config_json: json!({ "enabled_protocols": protocols }),
+            stateful: false,
             openapi_spec_url: None,
             enforce_auth: true,
             status: "active".into(),
