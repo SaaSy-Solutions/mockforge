@@ -20,6 +20,9 @@ pub fn hosted_mock_runtime_env(
     env.insert("MOCKFORGE_ORG_ID".to_string(), deployment.org_id.to_string());
     env.insert("MOCKFORGE_CONFIG".to_string(), serde_json::to_string(&deployment.config_json)?);
     env.insert("PORT".to_string(), "3000".to_string());
+    // The served mock requires the spec's declared credentials (presence
+    // only) when the deployment asks for it (#1921).
+    env.insert("MOCKFORGE_ENFORCE_AUTH".to_string(), deployment.enforce_auth.to_string());
     // Admin server hosts `/api/resilience/*` (#468 Phase 2) and other
     // internal endpoints the registry proxies over Fly 6PN. It binds on
     // 0.0.0.0:9080 inside the container (Docker default for AdminConfig)
@@ -156,5 +159,23 @@ pub(crate) fn apply_sentry_env(env: &mut HashMap<String, String>) {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::deployment::cloudflare::tests::deployment;
+
+    #[test]
+    fn runtime_env_carries_the_deployment_auth_setting() {
+        let mut hosted = deployment(&["http"], serde_json::json!({}));
+        hosted.enforce_auth = true;
+        let env = hosted_mock_runtime_env(&hosted, None).unwrap();
+        assert_eq!(env.get("MOCKFORGE_ENFORCE_AUTH").map(String::as_str), Some("true"));
+
+        hosted.enforce_auth = false;
+        let env = hosted_mock_runtime_env(&hosted, None).unwrap();
+        assert_eq!(env.get("MOCKFORGE_ENFORCE_AUTH").map(String::as_str), Some("false"));
     }
 }

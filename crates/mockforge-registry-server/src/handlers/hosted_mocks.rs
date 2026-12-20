@@ -2674,6 +2674,8 @@ pub struct CreateDeploymentRequest {
     pub project_id: Option<Uuid>,
     /// Explicit tenant-owned attribution; omitted means unassigned.
     pub workspace_id: Option<Uuid>,
+    #[serde(default)]
+    pub enforce_auth: Option<bool>,
     pub config_json: serde_json::Value,
     pub openapi_spec_url: Option<String>,
     pub region: Option<String>,
@@ -3225,6 +3227,7 @@ mod smoke_trigger_tests {
             description: None,
             config_json: serde_json::json!({}),
             openapi_spec_url: spec_url.map(String::from),
+            enforce_auth: true,
             status: status.to_string(),
             deployment_url: deployment_url.map(String::from),
             internal_url: None,

@@ -95,6 +95,7 @@ pub(super) async fn create(
                     org_id,
                     project_id: request.project_id,
                     workspace_id: request.workspace_id,
+                    enforce_auth: request.enforce_auth.unwrap_or(true),
                     name: &request.name,
                     slug,
                     description: request.description.as_deref(),
