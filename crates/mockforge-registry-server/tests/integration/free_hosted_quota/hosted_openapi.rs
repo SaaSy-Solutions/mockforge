@@ -16,7 +16,7 @@ async fn hosted_openapi_ignores_process_and_constructor_validation_overrides() {
                 "schema":{"type":"object","required":["name"],"properties":{"name":{"type":"string"}}}
             }}},
             "responses":{"201":{"description":"created","content":{"application/json":{
-                "schema":{"type":"object","required":["created"],"properties":{"created":{"type":"boolean"},"literal":{"type":"string"}}},"example":{"created":true,"literal":"{{uuid}}"}
+                "schema":{"type":"object","required":["created"],"properties":{"created":{"type":"boolean"},"literal":{"type":"string"},"untouched":{"type":"string"}}},"example":{"created":true,"literal":"{{uuid}}","untouched":"{{env.HOME}}"}
             }}}}
         }}}
     })).unwrap();
@@ -46,10 +46,16 @@ async fn hosted_openapi_ignores_process_and_constructor_validation_overrides() {
         .await
         .unwrap();
     assert_eq!(response.status(), 201);
-    assert_eq!(
-        response.json::<Value>().await.unwrap(),
-        json!({"created":true,"literal":"{{uuid}}"})
+    let body = response.json::<Value>().await.unwrap();
+    assert_eq!(body["created"], json!(true));
+    // Hosted mocks expand only the safe allowlist (uuid, now; #1923). Any
+    // other token, such as an env lookup, stays verbatim.
+    let literal = body["literal"].as_str().unwrap();
+    assert!(
+        uuid::Uuid::parse_str(literal).is_ok(),
+        "{{{{uuid}}}} should expand, got {literal}"
     );
+    assert_eq!(body["untouched"], json!("{{env.HOME}}"));
     for path in [
         "/ai/generate-spec",
         "/api/ai/generate-spec",
