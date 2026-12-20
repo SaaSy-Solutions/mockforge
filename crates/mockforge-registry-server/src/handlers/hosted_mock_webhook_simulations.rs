@@ -468,7 +468,10 @@ impl InFlightGuard {
 
 impl Drop for InFlightGuard {
     fn drop(&mut self) {
-        IN_FLIGHT.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(&self.0);
+        IN_FLIGHT
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(&self.0);
     }
 }
 
@@ -671,9 +674,7 @@ mod tests {
         assert!(strict.result.status.is_none());
         assert!(strict.result.error.is_some());
         assert!(
-            tokio::time::timeout(Duration::from_millis(100), seen_rx.recv())
-                .await
-                .is_err(),
+            tokio::time::timeout(Duration::from_millis(100), seen_rx.recv()).await.is_err(),
             "the strict policy delivered to loopback"
         );
 
@@ -682,11 +683,10 @@ mod tests {
                 .await;
         assert_eq!(delivered.result.status, Some(201));
         assert_eq!(delivered.result.error, None);
-        let (headers, body) =
-            tokio::time::timeout(Duration::from_secs(2), seen_rx.recv())
-                .await
-                .unwrap()
-                .unwrap();
+        let (headers, body) = tokio::time::timeout(Duration::from_secs(2), seen_rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
         assert!(headers.contains_key(Provider::Github.header()));
         assert_eq!(body.as_ref(), serde_json::to_vec(&payload).unwrap());
 
@@ -721,9 +721,7 @@ mod tests {
         .await;
         assert_eq!(redirected.result.status, Some(307));
         assert!(
-            tokio::time::timeout(Duration::from_millis(100), seen_rx.recv())
-                .await
-                .is_err(),
+            tokio::time::timeout(Duration::from_millis(100), seen_rx.recv()).await.is_err(),
             "a redirect was followed"
         );
         server.abort();
