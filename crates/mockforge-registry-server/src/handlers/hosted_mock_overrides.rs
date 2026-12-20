@@ -174,6 +174,8 @@ mod tests {
             org_id: Uuid::new_v4(),
             project_id: None,
             workspace_id: None,
+            service_id: None,
+            service_revision: None,
             name: "demo".into(),
             slug: "demo".into(),
             description: None,

@@ -487,6 +487,24 @@ describe('Hosted mock deploy workspace', () => {
     expect((await deploy(dialog)).workspace_id).toBe(ORDERS.id);
   });
 
+  it('opens preselected from a service and sends its service id', async () => {
+    respondWith(() => ({ body: [] }));
+    render(
+      <MemoryRouter initialEntries={['/hosted-mocks?service_id=service-1&service_name=User%20API']}>
+        <I18nProvider><HostedMocksPage /></I18nProvider>
+      </MemoryRouter>,
+    );
+
+    const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).getByText(/built from service User API/)).toBeVisible();
+    expect(within(dialog).getByLabelText(/^Name/)).toHaveValue('User API');
+
+    const before = deployRequests().length;
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Deploy' }));
+    await waitFor(() => expect(deployRequests()).toHaveLength(before + 1));
+    expect(deployRequests().at(-1)).toMatchObject({ service_id: 'service-1', name: 'User API' });
+  });
+
   it('sends auth enforcement enabled by default and respects opting out', async () => {
     const { dialog } = await openDeployDialogIn();
     expect((await deploy(dialog)).enforce_auth).toBe(true);
@@ -766,5 +784,46 @@ describe('Hosted mock deploy and pop-up blockers', () => {
     const row = screen.getByText('Petstore').closest('tr')!;
     expect(within(row).getByText(ADDRESS)).toBeVisible();
     expect(within(row).getByRole('button', { name: 'Copy mock URL for Petstore' })).toBeEnabled();
+  });
+});
+
+
+// A hosted mock created from a service keeps a visible link back to that
+// service. When the service's routes have changed since the deploy, the row
+// says so and offers the service-backed redeploy (#1926).
+describe('Hosted mock service link', () => {
+  const LINKED = {
+    id: 'dep-service',
+    org_id: 'org-1',
+    name: 'Users hosted',
+    slug: 'users-hosted',
+    status: 'active',
+    health_status: 'healthy',
+    deployment_url: 'https://users.mocks.example.test',
+    region: 'iad',
+    instance_type: 'shared-cpu-1x',
+    enabled_protocols: ['http'],
+    service_id: 'service-1',
+    service_name: 'User API',
+    service_out_of_date: true,
+    created_at: '2026-12-17T12:00:00Z',
+    updated_at: '2026-12-17T12:00:00Z',
+  };
+
+  beforeEach(() => {
+    vi.stubGlobal('fetch', vi.fn());
+    respondWith((url) => ({ body: url === '/api/v1/hosted-mocks' ? [LINKED] : [] }));
+  });
+
+  it('links back to the service and shows the out-of-date badge', async () => {
+    render(<MemoryRouter><I18nProvider><HostedMocksPage /></I18nProvider></MemoryRouter>);
+    const row = (await screen.findByText('Users hosted')).closest('tr')!;
+
+    expect(within(row).getByRole('link', { name: 'From service User API' })).toHaveAttribute(
+      'href',
+      '/services#service-service-1',
+    );
+    expect(within(row).getByText('Out of date')).toBeVisible();
+    expect(within(row).getByRole('button', { name: 'Redeploy from service' })).toBeEnabled();
   });
 });

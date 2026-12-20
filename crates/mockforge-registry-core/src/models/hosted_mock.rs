@@ -13,6 +13,8 @@ pub struct HostedMockCreation<'a> {
     pub org_id: Uuid,
     pub project_id: Option<Uuid>,
     pub workspace_id: Option<Uuid>,
+    pub service_id: Option<Uuid>,
+    pub service_revision: Option<&'a str>,
     pub name: &'a str,
     pub slug: &'a str,
     pub description: Option<&'a str>,
@@ -314,6 +316,8 @@ pub struct HostedMock {
     pub org_id: Uuid,
     pub project_id: Option<Uuid>,
     pub workspace_id: Option<Uuid>,
+    pub service_id: Option<Uuid>,
+    pub service_revision: Option<String>,
     pub name: String,
     pub slug: String,
     pub description: Option<String>,
@@ -412,6 +416,8 @@ impl HostedMock {
                 org_id,
                 project_id,
                 workspace_id: None,
+                service_id: None,
+                service_revision: None,
                 enforce_auth: true,
                 name,
                 slug,
@@ -434,8 +440,9 @@ impl HostedMock {
         sqlx::query_as::<_, Self>(
             r#"INSERT INTO hosted_mocks (
                 org_id, project_id, name, slug, description, config_json,
-                openapi_spec_url, region, workspace_id, status, health_status, enforce_auth, stateful
-            ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,'pending','unknown',$10,$11) RETURNING *"#,
+                openapi_spec_url, region, workspace_id, status, health_status, enforce_auth, stateful,
+                service_id, service_revision
+            ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,'pending','unknown',$10,$11,$12,$13) RETURNING *"#,
         )
         .bind(input.org_id)
         .bind(input.project_id)
@@ -448,6 +455,8 @@ impl HostedMock {
         .bind(input.workspace_id)
         .bind(input.enforce_auth)
         .bind(input.stateful)
+        .bind(input.service_id)
+        .bind(input.service_revision)
         .fetch_one(executor)
         .await
     }

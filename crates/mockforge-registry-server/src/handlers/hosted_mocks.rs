@@ -2,6 +2,7 @@
 //!
 //! Provides endpoints for deploying, managing, and monitoring cloud-hosted mock services
 
+pub mod service_deployment;
 pub mod workspace;
 
 use axum::{
@@ -51,6 +52,30 @@ pub async fn create_deployment(
         .await?;
 
     workspace::validate(&state, org_ctx.org_id, request.workspace_id).await?;
+
+    // A service-linked deploy is a snapshot of that service at this moment.
+    // Verify tenant ownership before the service influences either validation
+    // or the stored configuration.
+    let service = if let Some(service_id) = request.service_id {
+        let service = state
+            .store
+            .find_cloud_service_by_id(service_id)
+            .await?
+            .ok_or_else(|| ApiError::InvalidRequest("Service not found".to_string()))?;
+        if service.org_id != org_ctx.org_id {
+            return Err(ApiError::InvalidRequest(
+                "Service does not belong to this organization".to_string(),
+            ));
+        }
+        Some(service)
+    } else {
+        None
+    };
+    let service_revision = service
+        .as_ref()
+        .map(|service| service_deployment::service_routes_revision(&service.routes))
+        .transpose()
+        .map_err(ApiError::InvalidRequest)?;
 
     // Block deployment for past_due subscriptions whose payment has been
     // outstanding for >24h — per #449 acceptance criterion. The earlier
@@ -194,6 +219,10 @@ pub async fn create_deployment(
             }
         }
     }
+    if let Some(service) = service.as_ref() {
+        config_json = service_deployment::service_config_from_routes(config_json, &service.routes)
+            .map_err(ApiError::InvalidRequest)?;
+    }
 
     let capabilities = crate::deployment::orchestrator::HostedMockCapabilities::from_env();
     check_hosted_mock_capabilities(
@@ -205,8 +234,15 @@ pub async fn create_deployment(
     )?;
     // Count and insert under one tenant-scoped organization lock. Pending
     // rows reserve capacity immediately, before the deployer starts work.
-    let deployment =
-        super::hosted_capacity::create(&state, org_ctx.org_id, &request, slug, config_json).await?;
+    let deployment = super::hosted_capacity::create(
+        &state,
+        org_ctx.org_id,
+        &request,
+        slug,
+        config_json,
+        service_revision,
+    )
+    .await?;
 
     // Log deployment creation
     log_deployment_event(
@@ -576,6 +612,10 @@ pub struct RedeployRequest {
     pub config_json: Option<serde_json::Value>,
     /// Updated spec URL
     pub openapi_spec_url: Option<String>,
+    /// Service route hash written when the redeploy was rebuilt from a
+    /// service. Internal only: clients cannot supply it in the request body.
+    #[serde(skip)]
+    pub service_revision: Option<String>,
 }
 
 /// Redeploy an existing hosted mock deployment
@@ -674,7 +714,10 @@ pub async fn redeploy_deployment(
     }
 
     // Update spec if provided
-    if request.config_json.is_some() || request.openapi_spec_url.is_some() {
+    if request.config_json.is_some()
+        || request.openapi_spec_url.is_some()
+        || request.service_revision.is_some()
+    {
         let mut query = String::from("UPDATE hosted_mocks SET updated_at = NOW()");
         let mut param_count = 0;
 
@@ -686,6 +729,10 @@ pub async fn redeploy_deployment(
             param_count += 1;
             query.push_str(&format!(", openapi_spec_url = ${}", param_count));
         }
+        if request.service_revision.is_some() {
+            param_count += 1;
+            query.push_str(&format!(", service_revision = ${}", param_count));
+        }
         param_count += 1;
         query.push_str(&format!(" WHERE id = ${}", param_count));
 
@@ -694,6 +741,7 @@ pub async fn redeploy_deployment(
         // org_id. Clone the bound values so the closure owns them.
         let config_json = request.config_json.clone();
         let openapi_spec_url = request.openapi_spec_url.clone();
+        let service_revision = request.service_revision.clone();
         crate::store::with_org_context(state.db.runtime_pool(), org_ctx.org_id, move |tx| {
             Box::pin(async move {
                 let mut q = sqlx::query(&query);
@@ -702,6 +750,9 @@ pub async fn redeploy_deployment(
                 }
                 if let Some(ref spec_url) = openapi_spec_url {
                     q = q.bind(spec_url);
+                }
+                if let Some(ref revision) = service_revision {
+                    q = q.bind(revision);
                 }
                 q = q.bind(deployment_id);
                 q.execute(&mut **tx).await.map(|_| ()).map_err(Into::into)
@@ -823,6 +874,65 @@ pub async fn redeploy_deployment(
         "status": "deploying",
         "message": "Redeployment initiated"
     })))
+}
+
+/// Rebuild a service-linked deployment from the service's current routes and
+/// redeploy it through the ordinary redeploy path.
+pub async fn redeploy_deployment_from_service(
+    State(state): State<AppState>,
+    AuthUser(user_id): AuthUser,
+    headers: HeaderMap,
+    Path(deployment_id): Path<Uuid>,
+) -> ApiResult<Json<serde_json::Value>> {
+    let org_ctx = resolve_org_context(&state, user_id, &headers, None)
+        .await
+        .map_err(|_| ApiError::InvalidRequest("Organization not found".to_string()))?;
+    PermissionChecker::new(&state)
+        .require_permission(user_id, org_ctx.org_id, Permission::HostedMockCreate)
+        .await?;
+
+    let deployment = state
+        .store
+        .find_hosted_mock_by_id(deployment_id)
+        .await?
+        .ok_or_else(|| ApiError::InvalidRequest("Deployment not found".to_string()))?;
+    if deployment.org_id != org_ctx.org_id {
+        return Err(ApiError::InvalidRequest("Deployment not found".to_string()));
+    }
+    let service_id = deployment.service_id.ok_or_else(|| {
+        ApiError::InvalidRequest("Deployment is not linked to a service".to_string())
+    })?;
+    let service = state
+        .store
+        .find_cloud_service_by_id(service_id)
+        .await?
+        .ok_or_else(|| ApiError::InvalidRequest("Service not found".to_string()))?;
+    if service.org_id != org_ctx.org_id {
+        return Err(ApiError::InvalidRequest(
+            "Service does not belong to this organization".to_string(),
+        ));
+    }
+
+    let config_json = service_deployment::service_config_from_routes(
+        deployment.config_json.clone(),
+        &service.routes,
+    )
+    .map_err(ApiError::InvalidRequest)?;
+    let service_revision = service_deployment::service_routes_revision(&service.routes)
+        .map_err(ApiError::InvalidRequest)?;
+
+    redeploy_deployment(
+        State(state),
+        AuthUser(user_id),
+        headers,
+        Path(deployment_id),
+        Some(Json(RedeployRequest {
+            config_json: Some(config_json),
+            openapi_spec_url: None,
+            service_revision: Some(service_revision),
+        })),
+    )
+    .await
 }
 
 #[derive(Serialize)]
@@ -2714,6 +2824,9 @@ pub struct CreateDeploymentRequest {
     pub project_id: Option<Uuid>,
     /// Explicit tenant-owned attribution; omitted means unassigned.
     pub workspace_id: Option<Uuid>,
+    /// Snapshot this service's routes into the hosted configuration.
+    #[serde(default)]
+    pub service_id: Option<Uuid>,
     #[serde(default)]
     pub enforce_auth: Option<bool>,
     pub config_json: serde_json::Value,
@@ -2747,6 +2860,10 @@ pub struct UpdateStatusRequest {
 #[derive(Debug, Serialize)]
 pub struct DeploymentResponse {
     pub workspace_id: Option<Uuid>,
+    pub service_id: Option<Uuid>,
+    pub service_revision: Option<String>,
+    pub service_name: Option<String>,
+    pub service_out_of_date: bool,
     pub id: Uuid,
     pub org_id: Uuid,
     pub project_id: Option<Uuid>,
@@ -2779,6 +2896,10 @@ impl From<HostedMock> for DeploymentResponse {
         let stateful = mock.stateful;
         Self {
             workspace_id: None,
+            service_id: mock.service_id,
+            service_revision: mock.service_revision,
+            service_name: None,
+            service_out_of_date: false,
             id: mock.id,
             org_id: mock.org_id,
             project_id: mock.project_id,
@@ -3268,6 +3389,8 @@ mod smoke_trigger_tests {
             org_id: Uuid::new_v4(),
             project_id: None,
             workspace_id: None,
+            service_id: None,
+            service_revision: None,
             name: "test".to_string(),
             slug: "test".to_string(),
             description: None,

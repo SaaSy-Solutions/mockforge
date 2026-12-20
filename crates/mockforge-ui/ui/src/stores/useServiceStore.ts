@@ -292,8 +292,16 @@ const mapCloudService = (svc: CloudService): ServiceInfo => {
     createdAt: svc.created_at,
     updatedAt: svc.updated_at,
     workspace_id: svc.workspace_id ?? null,
+    ...(svc.deployments !== undefined ? { deployments: svc.deployments } : {}),
   };
 };
+
+/** Mutations return the service without its deployment join. Keep the join
+ * already listed rather than making it disappear after a toggle or edit. */
+const withExistingDeployments = (existing: ServiceInfo | undefined, mapped: ServiceInfo): ServiceInfo => ({
+  ...mapped,
+  deployments: mapped.deployments ?? existing?.deployments,
+});
 
 export const useServiceStore = create<ServiceStore>((set, get) => ({
   services: SHOULD_USE_MOCK_FALLBACK ? mockServices : [],
@@ -421,10 +429,10 @@ export const useServiceStore = create<ServiceStore>((set, get) => ({
       const mapped = mapCloudService(updated);
       set((state) => ({
         services: state.services.map((service) =>
-          service.id === serviceId ? mapped : service
+          service.id === serviceId ? withExistingDeployments(service, mapped) : service
         ),
         filteredRoutes: filterRoutes(
-          state.services.map((service) => (service.id === serviceId ? mapped : service))
+          state.services.map((service) => (service.id === serviceId ? withExistingDeployments(service, mapped) : service))
         ),
       }));
     } catch (error) {
@@ -461,7 +469,7 @@ export const useServiceStore = create<ServiceStore>((set, get) => ({
       }
       set((state) => {
         const services = state.services.map((service) =>
-          service.id === serviceId ? mapped : service
+          service.id === serviceId ? withExistingDeployments(service, mapped) : service
         );
         return { services, filteredRoutes: filterRoutes(services) };
       });
@@ -501,7 +509,7 @@ export const useServiceStore = create<ServiceStore>((set, get) => ({
       const mapped = mapCloudService(updated);
       set((state) => {
         const services = state.services.map((service) =>
-          service.id === serviceId ? mapped : service
+          service.id === serviceId ? withExistingDeployments(service, mapped) : service
         );
         return { services, filteredRoutes: filterRoutes(services) };
       });
@@ -544,7 +552,7 @@ export const useServiceStore = create<ServiceStore>((set, get) => ({
       });
       const mapped = mapCloudService(updated);
       set((state) => {
-        const services = state.services.map((s) => (s.id === serviceId ? mapped : s));
+        const services = state.services.map((s) => (s.id === serviceId ? withExistingDeployments(s, mapped) : s));
         return { services, filteredRoutes: filterRoutes(services) };
       });
       return mapped.routes.find((r) => routeKey(r) === routeKey(key)) ?? newRoute;

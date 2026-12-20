@@ -1,11 +1,12 @@
 import { logger } from '@/utils/logger';
 import React, { useState } from 'react';
-import { Pencil, Plus, Trash2 } from 'lucide-react';
+import { CloudUpload, Pencil, Plus, Trash2 } from 'lucide-react';
 import { Switch } from '../ui/switch';
 import { Button } from '../ui/button';
 import { ContextMenuWithItems, type ContextMenuItem } from '../ui/ContextMenu';
 import type { ServiceInfo } from '../../types';
 import { cn } from '../../utils/cn';
+import { Badge } from '../ui/Badge';
 import { generateCurlCommand, copyToClipboard } from '../../utils/curlGenerator';
 
 interface ServiceToggleCardProps {
@@ -79,8 +80,10 @@ export function ServiceToggleCard({
     }
   ];
 
+  const deployHref = `/hosted-mocks?service_id=${encodeURIComponent(service.id)}&service_name=${encodeURIComponent(service.name)}`;
+
   return (
-    <div className="rounded-lg border bg-card">
+    <div id={`service-${service.id}`} className="rounded-lg border bg-card">
       <div className="p-4">
         <div className="flex items-center justify-between">
           <div className="flex items-center space-x-3">
@@ -104,6 +107,14 @@ export function ServiceToggleCard({
                 {tag}
               </span>
             ))}
+            {showManagementActions && (
+              <Button asChild variant="outline" size="sm" className="gap-1">
+                <a href={deployHref} aria-label={`Deploy ${service.name} as a hosted mock`}>
+                  <CloudUpload className="h-4 w-4" />
+                  Deploy as hosted mock
+                </a>
+              </Button>
+            )}
             {showManagementActions && onEditService && (
               <Button
                 variant="ghost"
@@ -217,6 +228,31 @@ export function ServiceToggleCard({
               )}
             </div>
           ))}
+          {service.deployments && service.deployments.length > 0 && (
+            <div className="mt-4 border-t pt-3">
+              <h4 className="font-medium text-sm mb-2">Hosted deployments</h4>
+              <div className="space-y-2">
+                {service.deployments.map((deployment) => (
+                  <div key={deployment.id} className="flex flex-wrap items-center gap-2 text-sm">
+                    <span className="font-medium">{deployment.name}</span>
+                    {deployment.url ? (
+                      <a
+                        className="font-mono text-xs text-primary hover:underline"
+                        href={deployment.url}
+                        target="_blank"
+                        rel="noreferrer"
+                      >
+                        {deployment.url}
+                      </a>
+                    ) : (
+                      <span className="text-xs text-muted-foreground">No URL yet</span>
+                    )}
+                    {deployment.out_of_date && <Badge variant="warning">Out of date</Badge>}
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
         </div>
       )}
 

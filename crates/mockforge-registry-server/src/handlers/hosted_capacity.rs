@@ -77,6 +77,7 @@ pub(super) async fn create(
     request: &CreateDeploymentRequest,
     slug: &str,
     config: Value,
+    service_revision: Option<String>,
 ) -> ApiResult<HostedMock> {
     let org = with_org_context(state.db.runtime_pool(), org_id, |tx| {
         Box::pin(async move { Ok(Organization::find_by_id(&mut **tx, org_id).await?) })
@@ -95,6 +96,8 @@ pub(super) async fn create(
                     org_id,
                     project_id: request.project_id,
                     workspace_id: request.workspace_id,
+                    service_id: request.service_id,
+                    service_revision: service_revision.as_deref(),
                     enforce_auth: request.enforce_auth.unwrap_or(true),
                     name: &request.name,
                     slug,

@@ -287,6 +287,55 @@ function useServiceStoreMock(overrides: Record<string, unknown> = {}) {
   return state;
 }
 
+
+// A service can be deployed as a hosted mock (#1926). The Services row is the
+// entry point: it hands the service id to the hosted-mock deploy flow, and
+// once deployed it lists the URLs that came from it.
+describe('ServicesPage hosted deployments', () => {
+  beforeEach(() => {
+    gate.answer = { status: 'undetermined' };
+    const services = mockServices.map((service) => service.id === 'service-1'
+      ? {
+          ...service,
+          deployments: [
+            {
+              id: 'dep-1',
+              name: 'User API mock',
+              url: 'https://users.mocks.example.test',
+              out_of_date: true,
+            },
+          ],
+        }
+      : service);
+    useServiceStoreMock({ services });
+  });
+
+  it('links the deploy action to the hosted-mock flow with the service preselected', () => {
+    render(<ServicesPage />);
+    const card = screen.getByText('User API').closest('.rounded-lg') as HTMLElement;
+
+    const action = within(card).getByRole('link', { name: 'Deploy User API as a hosted mock' });
+    expect(action).toHaveAttribute(
+      'href',
+      '/hosted-mocks?service_id=service-1&service_name=User%20API',
+    );
+  });
+
+  it('lists the service deployments and their URLs', async () => {
+    render(<ServicesPage />);
+    const card = screen.getByText('User API').closest('.rounded-lg') as HTMLElement;
+    await userEvent.click(within(card).getByRole('button', { name: '↓' }));
+
+    expect(within(card).getByText('Hosted deployments')).toBeVisible();
+    expect(within(card).getByText('User API mock')).toBeVisible();
+    expect(within(card).getByRole('link', { name: 'https://users.mocks.example.test' })).toHaveAttribute(
+      'href',
+      'https://users.mocks.example.test',
+    );
+    expect(within(card).getByText('Out of date')).toBeVisible();
+  });
+});
+
 // The registry's verified-owner gate (handlers/entitlements.rs) refuses a
 // Free-plan hosted deploy until the organization owner's email is verified
 // (#1900). Services is where a new user starts, so the warning is shown there
