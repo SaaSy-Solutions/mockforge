@@ -827,3 +827,72 @@ describe('Hosted mock service link', () => {
     expect(within(row).getByRole('button', { name: 'Redeploy from service' })).toBeEnabled();
   });
 });
+
+
+// Inbound webhook signing secrets are managed per hosted mock (#1925). The
+// list only ever exposes their names; a value is written with a password
+// input and never read back.
+describe('Hosted mock webhook secrets', () => {
+  const DEPLOYMENT = {
+    id: 'dep-1',
+    org_id: 'org-1',
+    name: 'Petstore',
+    slug: 'petstore',
+    status: 'active',
+    health_status: 'healthy',
+    deployment_url: 'https://petstore.mocks.example.test',
+    region: 'iad',
+    instance_type: 'shared-cpu-1x',
+    enabled_protocols: ['http'],
+    created_at: '2026-12-17T12:00:00Z',
+    updated_at: '2026-12-17T12:00:00Z',
+  };
+  const secretsUrl = `/api/v1/hosted-mocks/${DEPLOYMENT.id}/webhook-secrets`;
+
+  beforeEach(() => {
+    vi.stubGlobal('fetch', vi.fn());
+    vi.stubGlobal('EventSource', class {
+      onopen: (() => void) | null = null;
+      onerror: ((event: Event) => void) | null = null;
+      addEventListener = vi.fn();
+      close = vi.fn();
+    });
+    respondWith((url, init) => {
+      if (url === '/api/v1/hosted-mocks') return { body: [DEPLOYMENT] };
+      if (url === secretsUrl && init?.method === 'PUT') {
+        return { body: { name: 'github', updated_at: '2026-12-20T12:00:00Z' } };
+      }
+      if (url === secretsUrl) {
+        return { body: [{ name: 'github', updated_at: '2026-12-20T12:00:00Z' }] };
+      }
+      return { body: [] };
+    });
+  });
+
+  it('sets a secret from a password input without offering its value back', async () => {
+    render(<MemoryRouter><I18nProvider><HostedMocksPage /></I18nProvider></MemoryRouter>);
+    await userEvent.click(await screen.findByRole('button', { name: 'View details for Petstore' }));
+    const dialog = await screen.findByRole('dialog');
+
+    expect(await within(dialog).findByText('Webhook secrets')).toBeVisible();
+    expect(within(dialog).getByText('github')).toBeVisible();
+    const name = within(dialog).getByLabelText('Secret name');
+    const value = within(dialog).getByLabelText('Secret value');
+    expect(value).toHaveAttribute('type', 'password');
+
+    await userEvent.clear(name);
+    await userEvent.type(name, 'github');
+    await userEvent.type(value, 'whsec_test_value');
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Set' }));
+
+    const write = await waitFor(() => {
+      const call = vi.mocked(fetch).mock.calls.find(([url, init]) =>
+        url === `${secretsUrl}/github` && init?.method === 'PUT',
+      );
+      expect(call).toBeDefined();
+      return call!;
+    });
+    expect(JSON.parse(String(write[1]?.body))).toEqual({ secret: 'whsec_test_value' });
+    expect(within(dialog).queryByDisplayValue('whsec_test_value')).not.toBeInTheDocument();
+  });
+});

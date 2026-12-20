@@ -175,6 +175,11 @@ interface DeploymentMetrics {
   period_start: string;
 }
 
+interface WebhookSecretMetadata {
+  name: string;
+  updated_at: string;
+}
+
 interface ProjectOption {
   id: string;
   name: string;
@@ -440,6 +445,13 @@ export const HostedMocksPage: React.FC = () => {
   const [activeCustomDomain, setActiveCustomDomain] = useState<string | null>(null);
   const [activeCustomDomainLoading, setActiveCustomDomainLoading] = useState(false);
   const [removingDomain, setRemovingDomain] = useState(false);
+  const [webhookSecrets, setWebhookSecrets] = useState<WebhookSecretMetadata[]>([]);
+  const [webhookSecretsLoading, setWebhookSecretsLoading] = useState(false);
+  const [webhookSecretsError, setWebhookSecretsError] = useState<string | null>(null);
+  const [webhookSecretName, setWebhookSecretName] = useState('');
+  const [webhookSecretValue, setWebhookSecretValue] = useState('');
+  const [settingWebhookSecret, setSettingWebhookSecret] = useState(false);
+  const [removingWebhookSecret, setRemovingWebhookSecret] = useState<string | null>(null);
   const refreshCustomDomain = useCallback(async (deploymentId: string) => {
     setActiveCustomDomainLoading(true);
     const token = getAuthToken();
@@ -465,6 +477,112 @@ export const HostedMocksPage: React.FC = () => {
       setActiveCustomDomain(null);
     }
   }, [detailsOpen, detailsTab, selectedDeployment, refreshCustomDomain]);
+
+  const refreshWebhookSecrets = useCallback(async (deploymentId: string) => {
+    setWebhookSecretsLoading(true);
+    setWebhookSecretsError(null);
+    const token = getAuthToken();
+    if (!token) {
+      setWebhookSecrets([]);
+      setWebhookSecretsLoading(false);
+      return;
+    }
+    try {
+      const response = await fetch(`/api/v1/hosted-mocks/${encodeURIComponent(deploymentId)}/webhook-secrets`, {
+        credentials: 'include',
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      const data = await response.json();
+      setWebhookSecrets(Array.isArray(data) ? data : []);
+    } catch {
+      setWebhookSecrets([]);
+      setWebhookSecretsError('Webhook secrets could not be loaded.');
+    } finally {
+      setWebhookSecretsLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (detailsOpen && detailsTab === 0 && selectedDeployment) {
+      void refreshWebhookSecrets(selectedDeployment.id);
+    } else if (!detailsOpen) {
+      setWebhookSecrets([]);
+      setWebhookSecretsError(null);
+      setWebhookSecretName('');
+      setWebhookSecretValue('');
+    }
+  }, [detailsOpen, detailsTab, selectedDeployment, refreshWebhookSecrets]);
+
+  const responseError = async (response: Response, fallback: string): Promise<Error> => {
+    const errorData = await response.json().catch(() => ({ error: fallback }));
+    const raw = errorData?.error ?? errorData?.message;
+    const message = typeof raw === 'string'
+      ? raw
+      : raw
+        ? JSON.stringify(raw)
+        : `${fallback} (HTTP ${response.status})`;
+    return new Error(message);
+  };
+
+  const handleSetWebhookSecret = async () => {
+    if (!selectedDeployment) return;
+    const name = webhookSecretName.trim();
+    if (!name || !webhookSecretValue) return;
+    setSettingWebhookSecret(true);
+    setWebhookSecretsError(null);
+    try {
+      const token = getAuthToken();
+      if (!token) throw new Error('Not authenticated');
+      const response = await fetch(
+        `/api/v1/hosted-mocks/${encodeURIComponent(selectedDeployment.id)}/webhook-secrets/${encodeURIComponent(name)}`,
+        {
+          credentials: 'include',
+          method: 'PUT',
+          headers: {
+            Authorization: `Bearer ${token}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({ secret: webhookSecretValue }),
+        },
+      );
+      if (!response.ok) throw await responseError(response, 'Webhook secret could not be stored');
+      setWebhookSecretValue('');
+      await refreshWebhookSecrets(selectedDeployment.id);
+    } catch (err) {
+      setWebhookSecretsError(err instanceof Error ? err.message : 'Webhook secret could not be stored');
+    } finally {
+      setSettingWebhookSecret(false);
+    }
+  };
+
+  const handleRemoveWebhookSecret = async (name: string) => {
+    if (!selectedDeployment) return;
+    if (!await confirmAction(`Remove webhook secret "${name}"? Signed deliveries that use it will be refused.`)) {
+      return;
+    }
+    setRemovingWebhookSecret(name);
+    setWebhookSecretsError(null);
+    try {
+      const token = getAuthToken();
+      if (!token) throw new Error('Not authenticated');
+      const response = await fetch(
+        `/api/v1/hosted-mocks/${encodeURIComponent(selectedDeployment.id)}/webhook-secrets/${encodeURIComponent(name)}`,
+        {
+          credentials: 'include',
+          method: 'DELETE',
+          headers: { Authorization: `Bearer ${token}` },
+        },
+      );
+      if (!response.ok) throw await responseError(response, 'Webhook secret could not be removed');
+      if (webhookSecretName === name) setWebhookSecretName('');
+      await refreshWebhookSecrets(selectedDeployment.id);
+    } catch (err) {
+      setWebhookSecretsError(err instanceof Error ? err.message : 'Webhook secret could not be removed');
+    } finally {
+      setRemovingWebhookSecret(null);
+    }
+  };
 
   // Recorder enable state (null = unknown, true/false = known). Lets the
   // Captures tab render the Enable/Disable buttons as a real read+write
@@ -1075,6 +1193,9 @@ export const HostedMocksPage: React.FC = () => {
     setLogs([]);
     setMetrics(null);
     setCustomDomain('');
+    setWebhookSecretName('');
+    setWebhookSecretValue('');
+    setWebhookSecretsError(null);
 
     // Load logs and metrics
     await Promise.all([
@@ -1936,6 +2057,88 @@ export const HostedMocksPage: React.FC = () => {
                         sx={{ whiteSpace: 'nowrap' }}
                       >
                         {settingDomain ? 'Applying…' : 'Set Domain'}
+                      </Button>
+                    </Box>
+                  </Box>
+
+                  <Divider sx={{ my: 3 }} />
+
+                  <Box>
+                    <Typography variant="subtitle2" gutterBottom>
+                      Webhook secrets
+                    </Typography>
+                    <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mb: 1 }}>
+                      Names match the secret reference in the spec's webhook verification extension.
+                      Secret values are write-only and are never shown again.
+                    </Typography>
+                    {webhookSecretsError && (
+                      <Alert severity="error" sx={{ mb: 1 }}>{webhookSecretsError}</Alert>
+                    )}
+                    {webhookSecretsLoading ? (
+                      <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, mb: 1 }}>
+                        <CircularProgress size={14} />
+                        <Typography variant="caption" color="text.secondary">
+                          Loading webhook secrets…
+                        </Typography>
+                      </Box>
+                    ) : webhookSecrets.length > 0 ? (
+                      <List dense sx={{ py: 0, mb: 1 }}>
+                        {webhookSecrets.map((secret) => (
+                          <ListItem
+                            key={secret.name}
+                            secondaryAction={
+                              <IconButton
+                                edge="end"
+                                size="small"
+                                aria-label={`Remove webhook secret ${secret.name}`}
+                                onClick={() => void handleRemoveWebhookSecret(secret.name)}
+                                disabled={removingWebhookSecret === secret.name}
+                              >
+                                {removingWebhookSecret === secret.name
+                                  ? <CircularProgress size={14} />
+                                  : <DeleteIcon />}
+                              </IconButton>
+                            }
+                          >
+                            <ListItemText
+                              primary={secret.name}
+                              secondary={`Updated ${new Date(secret.updated_at).toLocaleString()}`}
+                            />
+                          </ListItem>
+                        ))}
+                      </List>
+                    ) : (
+                      <Typography variant="body2" color="text.secondary" sx={{ mb: 1 }}>
+                        No webhook secrets set.
+                      </Typography>
+                    )}
+                    <Box sx={{ display: 'flex', gap: 1, alignItems: 'flex-start', flexWrap: 'wrap' }}>
+                      <TextField
+                        size="small"
+                        label="Secret name"
+                        value={webhookSecretName}
+                        onChange={(event) => setWebhookSecretName(event.target.value)}
+                        disabled={settingWebhookSecret}
+                        sx={{ minWidth: 180 }}
+                      />
+                      <TextField
+                        size="small"
+                        label="Secret value"
+                        type="password"
+                        value={webhookSecretValue}
+                        onChange={(event) => setWebhookSecretValue(event.target.value)}
+                        disabled={settingWebhookSecret}
+                        sx={{ minWidth: 240, flexGrow: 1 }}
+                        autoComplete="new-password"
+                      />
+                      <Button
+                        variant="contained"
+                        onClick={() => void handleSetWebhookSecret()}
+                        disabled={settingWebhookSecret || !webhookSecretName.trim() || !webhookSecretValue}
+                        startIcon={settingWebhookSecret ? <CircularProgress size={16} /> : undefined}
+                        sx={{ whiteSpace: 'nowrap' }}
+                      >
+                        {settingWebhookSecret ? 'Setting…' : 'Set'}
                       </Button>
                     </Box>
                   </Box>

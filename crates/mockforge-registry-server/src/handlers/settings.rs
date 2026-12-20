@@ -17,44 +17,7 @@ use crate::{
     AppState,
 };
 
-/// Encryption key salt for BYOK API keys (stable across restarts)
-const BYOK_KEY_SALT: &[u8] = b"mockforge-byok-api-key-encryption";
-
-/// Derive an encryption key for BYOK secrets from the BYOK_ENCRYPTION_KEY
-/// environment variable (falls back to a derived key from JWT_SECRET).
-fn get_byok_encryption_key() -> Result<mockforge_core::encryption::EncryptionKey, ApiError> {
-    let secret = std::env::var("MOCKFORGE_BYOK_ENCRYPTION_KEY")
-        .or_else(|_| std::env::var("JWT_SECRET"))
-        .or_else(|_| std::env::var("MOCKFORGE_JWT_SECRET"))
-        .unwrap_or_else(|_| "mockforge-default-key-change-me".to_string());
-
-    mockforge_core::encryption::EncryptionKey::from_password_pbkdf2(
-        &secret,
-        Some(BYOK_KEY_SALT),
-        mockforge_core::encryption::EncryptionAlgorithm::Aes256Gcm,
-    )
-    .map_err(|e| ApiError::Internal(anyhow::anyhow!("Failed to derive encryption key: {}", e)))
-}
-
-/// Encrypt a BYOK API key before storing
-pub(crate) fn encrypt_api_key(api_key: &str) -> Result<String, ApiError> {
-    if api_key.is_empty() {
-        return Ok(String::new());
-    }
-    let key = get_byok_encryption_key()?;
-    key.encrypt(api_key, None)
-        .map_err(|e| ApiError::Internal(anyhow::anyhow!("Failed to encrypt API key: {}", e)))
-}
-
-/// Decrypt a stored BYOK API key
-pub(crate) fn decrypt_api_key(encrypted: &str) -> Result<String, ApiError> {
-    if encrypted.is_empty() {
-        return Ok(String::new());
-    }
-    let key = get_byok_encryption_key()?;
-    key.decrypt(encrypted, None)
-        .map_err(|e| ApiError::Internal(anyhow::anyhow!("Failed to decrypt API key: {}", e)))
-}
+pub(crate) use crate::secret_crypto::{decrypt_api_key, encrypt_api_key};
 
 /// Query parameters for BYOK config retrieval
 #[derive(Debug, Deserialize)]

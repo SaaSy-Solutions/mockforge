@@ -1217,8 +1217,7 @@ pub async fn start_deployment(
         )
         .await
         .map_err(|error| ApiError::InvalidRequest(error.to_string()))?;
-        let _router = crate::deployment::local_runtime::prepare(&refreshed)
-            .map_err(ApiError::InvalidRequest)?;
+        crate::deployment::local_runtime::validate(&refreshed).map_err(ApiError::InvalidRequest)?;
     } else if crate::deployment::cloudflare::is_cloudflare(&deployment) {
         crate::deployment::cloudflare::require_paid_plan(state.db.pool(), deployment.org_id)
             .await?;

@@ -963,7 +963,7 @@ impl DeploymentOrchestrator {
         let deployment = &refreshed;
 
         // Invalid configuration cannot be reported as an active deployment.
-        let _router = super::local_runtime::prepare(deployment).map_err(anyhow::Error::msg)?;
+        super::local_runtime::validate(deployment).map_err(anyhow::Error::msg)?;
 
         // For multitenant router, we just need to set the deployment URL
         // The router will handle routing based on org/project/env
