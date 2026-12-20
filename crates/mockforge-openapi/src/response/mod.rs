@@ -48,6 +48,84 @@ fn inject_response_violations_enabled() -> bool {
         .unwrap_or(false)
 }
 
+/// The template tokens a generated response may expand.
+///
+/// Hosted mocks serve untrusted tenant specs on shared infrastructure, so they
+/// expand only the hosted-safe allowlist. Tokens that read files, environment
+/// variables, the network, or spawn processes are never expanded there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TokenExpansion {
+    /// Leave every `{{...}}` token as written.
+    Off,
+    /// Expand every token the ordinary response generator understands.
+    All,
+    /// Expand only the hosted-safe allowlist.
+    HostedSafe,
+}
+
+/// Tokens a hosted mock may expand. Keep this list deliberately small: adding
+/// a token here grants every tenant-hosted mock the ability to use it.
+const HOSTED_SAFE_TOKENS: &[&str] = &["uuid", "now"];
+
+/// Tokens the ordinary (non-hosted) response generator understands. Kept as an
+/// explicit allowlist so a new token cannot reach hosted mocks by accident.
+const RESPONSE_TOKENS: &[&str] = &["uuid", "now"];
+
+impl TokenExpansion {
+    fn from_enabled(enabled: bool) -> Self {
+        if enabled {
+            Self::All
+        } else {
+            Self::Off
+        }
+    }
+
+    /// Expand this policy's allowlisted tokens in a JSON value.
+    fn expand(self, value: &Value) -> Value {
+        let allowlist = match self {
+            Self::Off => return value.clone(),
+            Self::All => RESPONSE_TOKENS,
+            Self::HostedSafe => HOSTED_SAFE_TOKENS,
+        };
+        Self::expand_with_allowlist(value, allowlist)
+    }
+
+    /// Recursively replace only the named tokens. Any other `{{...}}` token is
+    /// left verbatim, so an env/file/network/process token cannot expand here.
+    fn expand_with_allowlist(value: &Value, allowlist: &[&str]) -> Value {
+        match value {
+            Value::String(s) => {
+                let mut expanded = s.clone();
+                for token in allowlist {
+                    match *token {
+                        "uuid" => {
+                            expanded =
+                                expanded.replace("{{uuid}}", &uuid::Uuid::new_v4().to_string());
+                        }
+                        "now" => {
+                            expanded =
+                                expanded.replace("{{now}}", &chrono::Utc::now().to_rfc3339());
+                        }
+                        _ => {}
+                    }
+                }
+                Value::String(expanded)
+            }
+            Value::Object(map) => {
+                let mut new_map = serde_json::Map::new();
+                for (key, val) in map {
+                    new_map.insert(key.clone(), Self::expand_with_allowlist(val, allowlist));
+                }
+                Value::Object(new_map)
+            }
+            Value::Array(arr) => Value::Array(
+                arr.iter().map(|item| Self::expand_with_allowlist(item, allowlist)).collect(),
+            ),
+            _ => value.clone(),
+        }
+    }
+}
+
 /// Response generator for creating mock responses
 pub struct ResponseGenerator;
 
@@ -216,7 +294,7 @@ impl ResponseGenerator {
             operation,
             status_code,
             content_type,
-            expand_tokens,
+            TokenExpansion::from_enabled(expand_tokens),
             scenario,
             selection_mode,
             selector,
@@ -224,7 +302,10 @@ impl ResponseGenerator {
         )
     }
 
-    /// Tenant response generation without process-wide fault injection or token expansion.
+    /// Tenant response generation without process-wide fault injection.
+    ///
+    /// Safe template tokens (`{{uuid}}`, `{{now}}`) expand per call, while
+    /// file, environment, network and process tokens stay literal.
     pub(crate) fn generate_hosted_response(
         spec: &OpenApiSpec,
         operation: &Operation,
@@ -238,7 +319,7 @@ impl ResponseGenerator {
             operation,
             status_code,
             None,
-            false,
+            TokenExpansion::HostedSafe,
             scenario,
             Some(selection_mode),
             Some(selector),
@@ -252,7 +333,7 @@ impl ResponseGenerator {
         operation: &Operation,
         status_code: u16,
         content_type: Option<&str>,
-        expand_tokens: bool,
+        expansion: TokenExpansion,
         scenario: Option<&str>,
         selection_mode: Option<crate::response_selection::ResponseSelectionMode>,
         selector: Option<&crate::response_selection::ResponseSelector>,
@@ -282,7 +363,7 @@ impl ResponseGenerator {
                         spec,
                         response,
                         content_type,
-                        expand_tokens,
+                        expansion,
                         scenario,
                         selection_mode,
                         selector,
@@ -299,7 +380,7 @@ impl ResponseGenerator {
                             spec,
                             resolved_response,
                             content_type,
-                            expand_tokens,
+                            expansion,
                             scenario,
                             selection_mode,
                             selector,
@@ -423,14 +504,14 @@ impl ResponseGenerator {
         spec: &OpenApiSpec,
         response: &Response,
         content_type: Option<&str>,
-        expand_tokens: bool,
+        expansion: TokenExpansion,
         scenario: Option<&str>,
     ) -> Result<Value> {
         Self::generate_from_response_with_scenario_and_mode(
             spec,
             response,
             content_type,
-            expand_tokens,
+            expansion,
             scenario,
             None,
             None,
@@ -442,7 +523,7 @@ impl ResponseGenerator {
         spec: &OpenApiSpec,
         response: &Response,
         content_type: Option<&str>,
-        expand_tokens: bool,
+        expansion: TokenExpansion,
         scenario: Option<&str>,
         selection_mode: Option<crate::response_selection::ResponseSelectionMode>,
         selector: Option<&crate::response_selection::ResponseSelector>,
@@ -451,7 +532,7 @@ impl ResponseGenerator {
             spec,
             response,
             content_type,
-            expand_tokens,
+            expansion,
             scenario,
             selection_mode,
             selector,
@@ -466,7 +547,7 @@ impl ResponseGenerator {
         spec: &OpenApiSpec,
         response: &Response,
         content_type: Option<&str>,
-        expand_tokens: bool,
+        expansion: TokenExpansion,
         scenario: Option<&str>,
         selection_mode: Option<crate::response_selection::ResponseSelectionMode>,
         selector: Option<&crate::response_selection::ResponseSelector>,
@@ -478,7 +559,7 @@ impl ResponseGenerator {
                 return Self::generate_from_media_type_with_scenario_and_mode_and_persona(
                     spec,
                     media_type,
-                    expand_tokens,
+                    expansion,
                     scenario,
                     selection_mode,
                     selector,
@@ -495,7 +576,7 @@ impl ResponseGenerator {
                 return Self::generate_from_media_type_with_scenario_and_mode_and_persona(
                     spec,
                     media_type,
-                    expand_tokens,
+                    expansion,
                     scenario,
                     selection_mode,
                     selector,
@@ -509,7 +590,7 @@ impl ResponseGenerator {
             return Self::generate_from_media_type_with_scenario_and_mode_and_persona(
                 spec,
                 media_type,
-                expand_tokens,
+                expansion,
                 scenario,
                 selection_mode,
                 selector,
@@ -526,7 +607,7 @@ impl ResponseGenerator {
     fn generate_from_media_type_with_scenario_and_mode(
         spec: &OpenApiSpec,
         media_type: &openapiv3::MediaType,
-        expand_tokens: bool,
+        expansion: TokenExpansion,
         scenario: Option<&str>,
         selection_mode: Option<crate::response_selection::ResponseSelectionMode>,
         selector: Option<&crate::response_selection::ResponseSelector>,
@@ -534,7 +615,7 @@ impl ResponseGenerator {
         Self::generate_from_media_type_with_scenario_and_mode_and_persona(
             spec,
             media_type,
-            expand_tokens,
+            expansion,
             scenario,
             selection_mode,
             selector,
@@ -546,7 +627,7 @@ impl ResponseGenerator {
     fn generate_from_media_type_with_scenario_and_mode_and_persona(
         spec: &OpenApiSpec,
         media_type: &openapiv3::MediaType,
-        expand_tokens: bool,
+        expansion: TokenExpansion,
         scenario: Option<&str>,
         selection_mode: Option<crate::response_selection::ResponseSelectionMode>,
         selector: Option<&crate::response_selection::ResponseSelector>,
@@ -557,13 +638,8 @@ impl ResponseGenerator {
         // This ensures GET requests use the correct response format from OpenAPI examples
         if let Some(example) = &media_type.example {
             tracing::debug!("Using explicit example from media type: {:?}", example);
-            // Expand templates in the example if enabled
-            if expand_tokens {
-                let expanded_example = Self::expand_templates(example);
-                return Ok(expanded_example);
-            } else {
-                return Ok(example.clone());
-            }
+            // Expand the allowlisted tokens in the example, if enabled.
+            return Ok(expansion.expand(example));
         }
 
         // Then check examples map - with scenario support and selection modes
@@ -585,7 +661,7 @@ impl ResponseGenerator {
                     match Self::extract_example_value_with_persona(
                         spec,
                         example_ref,
-                        expand_tokens,
+                        expansion,
                         persona,
                         media_type.schema.as_ref(),
                     ) {
@@ -639,7 +715,7 @@ impl ResponseGenerator {
                         match Self::extract_example_value_with_persona(
                             spec,
                             example_ref,
-                            expand_tokens,
+                            expansion,
                             persona,
                             media_type.schema.as_ref(),
                         ) {
@@ -666,7 +742,7 @@ impl ResponseGenerator {
                 match Self::extract_example_value_with_persona(
                     spec,
                     example_ref,
-                    expand_tokens,
+                    expansion,
                     persona,
                     media_type.schema.as_ref(),
                 ) {
@@ -704,7 +780,7 @@ impl ResponseGenerator {
     fn extract_example_value_with_persona(
         spec: &OpenApiSpec,
         example_ref: &ReferenceOr<openapiv3::Example>,
-        expand_tokens: bool,
+        expansion: TokenExpansion,
         persona: Option<&Persona>,
         schema_ref: Option<&ReferenceOr<Schema>>,
     ) -> Result<Value> {
@@ -712,11 +788,7 @@ impl ResponseGenerator {
             ReferenceOr::Item(example) => {
                 if let Some(v) = &example.value {
                     tracing::debug!("Using example from examples map: {:?}", v);
-                    if expand_tokens {
-                        Self::expand_templates(v)
-                    } else {
-                        v.clone()
-                    }
+                    expansion.expand(v)
                 } else {
                     return Ok(Value::Object(serde_json::Map::new()));
                 }
@@ -726,11 +798,7 @@ impl ResponseGenerator {
                 if let Some(example) = spec.get_example(reference) {
                     if let Some(v) = &example.value {
                         tracing::debug!("Using resolved example reference: {:?}", v);
-                        if expand_tokens {
-                            Self::expand_templates(v)
-                        } else {
-                            v.clone()
-                        }
+                        expansion.expand(v)
                     } else {
                         return Ok(Value::Object(serde_json::Map::new()));
                     }
@@ -877,30 +945,6 @@ impl ResponseGenerator {
         }
 
         Ok(None)
-    }
-
-    /// Expand templates like {{now}} and {{uuid}} in JSON values
-    fn expand_templates(value: &Value) -> Value {
-        match value {
-            Value::String(s) => {
-                let expanded = s
-                    .replace("{{now}}", &chrono::Utc::now().to_rfc3339())
-                    .replace("{{uuid}}", &uuid::Uuid::new_v4().to_string());
-                Value::String(expanded)
-            }
-            Value::Object(map) => {
-                let mut new_map = serde_json::Map::new();
-                for (key, val) in map {
-                    new_map.insert(key.clone(), Self::expand_templates(val));
-                }
-                Value::Object(new_map)
-            }
-            Value::Array(arr) => {
-                let new_arr: Vec<Value> = arr.iter().map(Self::expand_templates).collect();
-                Value::Array(new_arr)
-            }
-            _ => value.clone(),
-        }
     }
 }
 
@@ -1340,6 +1384,154 @@ paths:
         .unwrap();
 
         assert!(response.is_object());
+    }
+
+    fn hosted_body(spec: &OpenApiSpec) -> Value {
+        let operation = spec
+            .spec
+            .paths
+            .paths
+            .get("/items")
+            .and_then(|p| p.as_item())
+            .and_then(|p| p.get.as_ref())
+            .unwrap();
+        let mode = crate::response_selection::ResponseSelectionMode::First;
+        let selector = crate::response_selection::ResponseSelector::new(mode);
+        ResponseGenerator::generate_hosted_response(spec, operation, 200, None, mode, &selector)
+            .unwrap()
+    }
+
+    #[test]
+    fn hosted_uuid_field_is_fresh_per_call() {
+        let spec = OpenApiSpec::from_string(
+            r#"openapi: 3.0.0
+info:
+  title: Hosted API
+  version: 1.0.0
+paths:
+  /items:
+    get:
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  id:
+                    type: string
+                    format: uuid
+"#,
+            Some("yaml"),
+        )
+        .unwrap();
+
+        let first = hosted_body(&spec);
+        let second = hosted_body(&spec);
+        let first_id = first["id"].as_str().expect("uuid string");
+        let second_id = second["id"].as_str().expect("uuid string");
+        assert!(uuid::Uuid::parse_str(first_id).is_ok(), "{first_id}");
+        assert!(uuid::Uuid::parse_str(second_id).is_ok(), "{second_id}");
+        assert_ne!(first_id, second_id, "hosted uuid must be fresh per call");
+    }
+
+    #[test]
+    fn hosted_date_time_field_is_current_utc() {
+        let spec = OpenApiSpec::from_string(
+            r#"openapi: 3.0.0
+info:
+  title: Hosted API
+  version: 1.0.0
+paths:
+  /items:
+    get:
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  created_at:
+                    type: string
+                    format: date-time
+"#,
+            Some("yaml"),
+        )
+        .unwrap();
+
+        let body = hosted_body(&spec);
+        let text = body["created_at"].as_str().expect("date-time string");
+        let parsed = chrono::DateTime::parse_from_rfc3339(text)
+            .unwrap_or_else(|e| panic!("{text} is not RFC 3339: {e}"));
+        let delta = (chrono::Utc::now() - parsed.with_timezone(&chrono::Utc)).num_seconds().abs();
+        assert!(delta <= 60, "{text} is {delta}s from now");
+    }
+
+    #[test]
+    fn hosted_example_expands_uuid_and_now_tokens() {
+        let spec = OpenApiSpec::from_string(
+            r#"openapi: 3.0.0
+info:
+  title: Hosted API
+  version: 1.0.0
+paths:
+  /items:
+    get:
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              example:
+                id: "{{uuid}}"
+                when: "{{now}}"
+"#,
+            Some("yaml"),
+        )
+        .unwrap();
+
+        let body = hosted_body(&spec);
+        let id = body["id"].as_str().expect("uuid string");
+        assert_ne!(id, "{{uuid}}");
+        assert!(uuid::Uuid::parse_str(id).is_ok(), "{id}");
+        assert_ne!(body["when"], "{{now}}");
+        assert!(chrono::DateTime::parse_from_rfc3339(body["when"].as_str().unwrap()).is_ok());
+    }
+
+    #[test]
+    fn hosted_example_does_not_expand_env_or_file_tokens() {
+        let spec = OpenApiSpec::from_string(
+            r#"openapi: 3.0.0
+info:
+  title: Hosted API
+  version: 1.0.0
+paths:
+  /items:
+    get:
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              example:
+                id: "{{uuid}}"
+                env: "{{HOME}}"
+                file: '{{fs.readFile "/etc/passwd"}}'
+"#,
+            Some("yaml"),
+        )
+        .unwrap();
+
+        let body = hosted_body(&spec);
+        // The safe token proves expansion is on for this example.
+        let id = body["id"].as_str().expect("uuid string");
+        assert!(uuid::Uuid::parse_str(id).is_ok(), "{id}");
+        // Env and file tokens are not on the hosted allowlist.
+        assert_eq!(body["env"], "{{HOME}}");
+        assert_eq!(body["file"], r#"{{fs.readFile "/etc/passwd"}}"#);
     }
 
     #[test]

@@ -217,7 +217,10 @@ pub(super) fn validate(
         .map_err(|message| (value.clone(), format!("Validation error: {message}")))?;
     let validator = build(schema, spec)
         .map_err(|message| (coerced.clone(), format!("Validation error: {message}")))?;
-    let errors: Vec<_> = validator.iter_errors(&coerced).map(|e| e.to_string()).collect();
+    let errors: Vec<_> = validator
+        .iter_errors(&coerced)
+        .map(|error| super::jsonschema_error_message(&error))
+        .collect();
     if errors.is_empty() {
         Ok(coerced)
     } else {
@@ -253,8 +256,10 @@ pub(super) fn validate_parameter_value(
         if let Some(schema) = schema {
             let validator = build(schema, spec)
                 .map_err(|message| (decoded.clone(), format!("Validation error: {message}")))?;
-            let errors: Vec<_> =
-                validator.iter_errors(&decoded).map(|error| error.to_string()).collect();
+            let errors: Vec<_> = validator
+                .iter_errors(&decoded)
+                .map(|error| super::jsonschema_error_message(&error))
+                .collect();
             if !errors.is_empty() {
                 return Err((decoded, format!("Validation error: {}", errors.join("; "))));
             }
