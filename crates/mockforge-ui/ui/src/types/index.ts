@@ -425,6 +425,13 @@ export interface UIBehaviorPreferences {
 
 // ==================== SERVICE TYPES ====================
 
+export interface ServiceDeploymentInfo {
+  id: string;
+  name: string;
+  url?: string | null;
+  out_of_date: boolean;
+}
+
 export interface ServiceInfo {
   id: string;
   name: string;
@@ -436,6 +443,7 @@ export interface ServiceInfo {
   createdAt: string;
   updatedAt: string;
   workspace_id?: string | null;
+  deployments?: ServiceDeploymentInfo[];
 }
 
 export interface RouteInfo {

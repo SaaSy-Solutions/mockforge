@@ -5,7 +5,7 @@ use axum::{
     http::HeaderMap,
     Json,
 };
-use serde::{de::Deserializer, Deserialize};
+use serde::{de::Deserializer, Deserialize, Serialize};
 use uuid::Uuid;
 
 /// Custom deserializer that distinguishes a missing field from an explicit
@@ -22,6 +22,7 @@ where
 
 use crate::{
     error::{ApiError, ApiResult},
+    handlers::hosted_mocks::service_deployment::service_routes_revision,
     middleware::{resolve_org_context, AuthUser},
     models::{cloud_service::CloudService, AuditEventType, FeatureType},
     AppState,
@@ -45,6 +46,87 @@ async fn ensure_workspace_in_org(
     Ok(())
 }
 
+#[derive(Debug, Serialize)]
+pub struct ServiceDeploymentSummary {
+    pub id: Uuid,
+    pub name: String,
+    pub url: Option<String>,
+    pub out_of_date: bool,
+}
+
+#[derive(Debug, Serialize)]
+pub struct CloudServiceResponse {
+    #[serde(flatten)]
+    pub service: CloudService,
+    pub deployments: Vec<ServiceDeploymentSummary>,
+}
+
+type DeploymentRow = (Uuid, String, Option<String>, Option<Uuid>, Option<String>);
+
+async fn with_deployments(
+    state: &AppState,
+    org_id: Uuid,
+    services: Vec<CloudService>,
+) -> ApiResult<Vec<CloudServiceResponse>> {
+    if services.is_empty() {
+        return Ok(Vec::new());
+    }
+    let service_ids: Vec<Uuid> = services.iter().map(|service| service.id).collect();
+    let rows: Vec<DeploymentRow> =
+        crate::store::with_org_context(state.db.runtime_pool(), org_id, move |tx| {
+            Box::pin(async move {
+                Ok(sqlx::query_as::<_, DeploymentRow>(
+                    "SELECT id,name,deployment_url,service_id,service_revision
+                     FROM hosted_mocks
+                     WHERE org_id=$1 AND service_id = ANY($2::uuid[]) AND deleted_at IS NULL
+                     ORDER BY created_at DESC",
+                )
+                .bind(org_id)
+                .bind(service_ids)
+                .fetch_all(&mut **tx)
+                .await?)
+            })
+        })
+        .await?;
+
+    let current_revisions: std::collections::HashMap<Uuid, String> = services
+        .iter()
+        .filter_map(|service| {
+            service_routes_revision(&service.routes)
+                .ok()
+                .map(|revision| (service.id, revision))
+        })
+        .collect();
+    let mut grouped: std::collections::HashMap<Uuid, Vec<ServiceDeploymentSummary>> =
+        std::collections::HashMap::new();
+    for (id, name, url, service_id, service_revision) in rows {
+        let Some(service_id) = service_id else {
+            continue;
+        };
+        let out_of_date = match (service_revision, current_revisions.get(&service_id)) {
+            (Some(deployed), Some(current)) => deployed.as_str() != current.as_str(),
+            _ => false,
+        };
+        grouped.entry(service_id).or_default().push(ServiceDeploymentSummary {
+            id,
+            name,
+            url,
+            out_of_date,
+        });
+    }
+
+    Ok(services
+        .into_iter()
+        .map(|service| {
+            let deployments = grouped.remove(&service.id).unwrap_or_default();
+            CloudServiceResponse {
+                service,
+                deployments,
+            }
+        })
+        .collect())
+}
+
 #[derive(Debug, Deserialize, Default)]
 pub struct ListServicesQuery {
     #[serde(default)]
@@ -56,7 +138,7 @@ pub async fn list_services(
     AuthUser(user_id): AuthUser,
     headers: HeaderMap,
     Query(params): Query<ListServicesQuery>,
-) -> ApiResult<Json<Vec<CloudService>>> {
+) -> ApiResult<Json<Vec<CloudServiceResponse>>> {
     let org_ctx = resolve_org_context(&state, user_id, &headers, None)
         .await
         .map_err(|_| ApiError::InvalidRequest("Organization not found".to_string()))?;
@@ -71,7 +153,7 @@ pub async fn list_services(
         state.store.list_cloud_services_by_org(org_ctx.org_id).await?
     };
 
-    Ok(Json(services))
+    Ok(Json(with_deployments(&state, org_ctx.org_id, services).await?))
 }
 
 pub async fn get_service(
@@ -79,7 +161,7 @@ pub async fn get_service(
     AuthUser(user_id): AuthUser,
     headers: HeaderMap,
     Path(id): Path<Uuid>,
-) -> ApiResult<Json<CloudService>> {
+) -> ApiResult<Json<CloudServiceResponse>> {
     let org_ctx = resolve_org_context(&state, user_id, &headers, None)
         .await
         .map_err(|_| ApiError::InvalidRequest("Organization not found".to_string()))?;
@@ -96,7 +178,8 @@ pub async fn get_service(
         ));
     }
 
-    Ok(Json(service))
+    let mut responses = with_deployments(&state, org_ctx.org_id, vec![service]).await?;
+    Ok(Json(responses.remove(0)))
 }
 
 #[derive(Debug, Deserialize)]

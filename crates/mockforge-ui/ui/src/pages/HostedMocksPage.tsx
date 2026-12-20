@@ -6,7 +6,7 @@ import { confirmAction } from '../components/ui/ConfirmationDialog';
  */
 
 import React, { useState, useEffect, useCallback, useRef } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { Link as RouterLink, useNavigate, useSearchParams } from 'react-router-dom';
 import { PageHeader, EmptyState as DSEmptyState } from '@/components/ui/DesignSystem';
 import { useHostedMockStream } from '@/hooks/useHostedMockStream';
 import { managementDocsUrl, useManagementToken } from '@/hooks/useManagementToken';
@@ -135,6 +135,9 @@ type DeploymentProtocol =
 interface Deployment {
   id: string;
   org_id: string;
+  service_id?: string | null;
+  service_name?: string | null;
+  service_out_of_date?: boolean;
   project_id?: string;
   workspace_id?: string | null;
   name: string;
@@ -181,6 +184,7 @@ interface ProjectOption {
 export const HostedMocksPage: React.FC = () => {
   const { t } = useI18n();
   const routerNavigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
   const specUploadInput = useRef<HTMLInputElement>(null);
 
   const navigateToExplorer = useCallback((deployment: Deployment) => {
@@ -223,6 +227,23 @@ export const HostedMocksPage: React.FC = () => {
     project_id: '',
     stateful: false,
   });
+  const [deployService, setDeployService] = useState<{ id: string; name: string } | null>(null);
+
+  // Services links here with a service id in the query. Consume the query once
+  // so cancelling the dialog does not immediately reopen it.
+  const serviceIdParam = searchParams.get('service_id');
+  const serviceNameParam = searchParams.get('service_name');
+  useEffect(() => {
+    if (!serviceIdParam) return;
+    const service = { id: serviceIdParam, name: serviceNameParam || 'Selected service' };
+    setDeployService(service);
+    setFormData((previous) => previous.name ? previous : { ...previous, name: service.name });
+    setCreateModalOpen(true);
+    const next = new URLSearchParams(searchParams);
+    next.delete('service_id');
+    next.delete('service_name');
+    setSearchParams(next, { replace: true });
+  }, [serviceIdParam, serviceNameParam, searchParams, setSearchParams]);
 
   // The workspace a new hosted mock is deployed into (#1905). The dialog used
   // to open on "No workspace" whatever workspace was current in the app, so a
@@ -659,6 +680,7 @@ export const HostedMocksPage: React.FC = () => {
   const closeCreateDialog = () => {
     setCreateModalOpen(false);
     setDeployError(null);
+    setDeployService(null);
   };
 
   // A refusal makes the Deploy control's area taller. The user pressed Deploy
@@ -709,6 +731,7 @@ export const HostedMocksPage: React.FC = () => {
         enabled_protocols: enabledProtocols,
         enforce_auth: enforceAuth,
         stateful: formData.stateful,
+        service_id: deployService?.id,
       };
 
       const response = await fetch('/api/v1/hosted-mocks', { credentials: 'include', method: 'POST',
@@ -922,6 +945,45 @@ export const HostedMocksPage: React.FC = () => {
       loadDeployments();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to redeploy');
+    } finally {
+      setRedeployingId(null);
+    }
+  };
+
+  const handleRedeployFromService = async (id: string) => {
+    if (!await confirmAction('Rebuild this mock from its service and redeploy it? Active traffic may be briefly interrupted.')) {
+      return;
+    }
+    setRedeployingId(id);
+    setError(null);
+    try {
+      const token = getAuthToken();
+      if (!token) {
+        throw new Error('Not authenticated');
+      }
+
+      const response = await fetch(`/api/v1/hosted-mocks/${id}/redeploy-from-service`, { credentials: 'include', method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({}), });
+
+      if (!response.ok) {
+        const errorData = await response.json().catch(() => ({ error: 'Redeploy from service failed' }));
+        const raw = errorData?.error ?? errorData?.message;
+        const message =
+          typeof raw === 'string'
+            ? raw
+            : raw
+              ? JSON.stringify(raw)
+              : `Redeploy from service failed (HTTP ${response.status})`;
+        throw new Error(message);
+      }
+
+      loadDeployments();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to redeploy from service');
     } finally {
       setRedeployingId(null);
     }
@@ -1191,6 +1253,31 @@ export const HostedMocksPage: React.FC = () => {
                             {deployment.description}
                           </Typography>
                         )}
+                        {deployment.service_id && deployment.service_name && (
+                          <Box sx={{ mt: 0.75, display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: 0.75 }}>
+                            <RouterLink
+                              to={`/services#service-${deployment.service_id}`}
+                              className="text-xs text-primary hover:underline"
+                            >
+                              From service {deployment.service_name}
+                            </RouterLink>
+                            <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.75, flexWrap: 'wrap' }}>
+                              {deployment.service_out_of_date && (
+                                <Chip label="Out of date" color="warning" size="small" />
+                              )}
+                              {(deployment.status === 'active' || deployment.status === 'failed') && (
+                                <Button
+                                  size="small"
+                                  variant="outlined"
+                                  onClick={() => handleRedeployFromService(deployment.id)}
+                                  disabled={redeployingId === deployment.id}
+                                >
+                                  Redeploy from service
+                                </Button>
+                              )}
+                            </Box>
+                          </Box>
+                        )}
                       </Box>
                     </TableCell>
                     <TableCell>
@@ -1349,6 +1436,11 @@ export const HostedMocksPage: React.FC = () => {
           {/* The form is long, so the warning is repeated where the user starts
               filling it in. Same state as the one on the page behind. */}
           <DeployVerificationNoticeView verification={deployVerification} className="mb-2" />
+          {deployService && (
+            <Alert severity="info" sx={{ mb: 2 }}>
+              Routes for this hosted mock will be built from service {deployService.name}.
+            </Alert>
+          )}
           {error && (
             <Alert severity="error" sx={{ mb: 2 }}>
               {error}

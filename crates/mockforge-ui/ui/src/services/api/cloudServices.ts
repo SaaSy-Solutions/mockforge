@@ -9,6 +9,13 @@ import { fetchJson } from './client';
 
 export const CLOUD_SERVICES_BASE = '/api/v1/services';
 
+export interface CloudServiceDeployment {
+  id: string;
+  name: string;
+  url?: string | null;
+  out_of_date: boolean;
+}
+
 export interface CloudService {
   id: string;
   org_id: string;
@@ -22,6 +29,7 @@ export interface CloudService {
   created_by: string;
   created_at: string;
   updated_at: string;
+  deployments?: CloudServiceDeployment[];
 }
 
 export interface CloudServiceCreatePayload {
