@@ -100,6 +100,7 @@ async fn state() -> AppState {
         redis: None,
         circuit_breakers: CircuitBreakerRegistry::new(),
         platform_signing: None,
+        hosted_capture_tx: mockforge_registry_server::hosted_capture::channel().0,
     }
 }
 
