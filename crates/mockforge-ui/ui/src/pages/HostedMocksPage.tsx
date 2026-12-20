@@ -239,26 +239,25 @@ export const HostedMocksPage: React.FC = () => {
     if (createModalOpen && isCloudMode() && workspaces.length === 0) void loadWorkspaces();
   }, [createModalOpen, workspaces.length, loadWorkspaces]);
 
-  // Optional protocols beyond HTTP. HTTP is implicit (always present);
-  // WebSocket and GraphQL ride on the HTTP listener so toggling them is a
-  // no-op — they're available unconditionally on Pro+ and don't show in the
-  // picker. The picker covers protocols that need their own Fly service.
-  type OptionalProtocol = 'grpc' | 'smtp' | 'mqtt' | 'kafka' | 'amqp' | 'tcp';
-  const [enabledOptionalProtocols, setEnabledOptionalProtocols] = useState<OptionalProtocol[]>([]);
+  // Hosted deployments serve HTTP only today. Non-HTTP protocols stay visible
+  // as coming-soon options, but cannot be selected or sent (#1925).
+  const [selectedProtocol, setSelectedProtocol] = useState<DeploymentProtocol>('http');
 
-  const protocolOptions: Array<{ id: OptionalProtocol; label: string; minPlan: 'pro' | 'team'; hint: string }> = [
-    { id: 'grpc', label: 'gRPC', minPlan: 'pro', hint: 'HTTP/2 service on port 50051' },
-    { id: 'smtp', label: 'SMTP', minPlan: 'team', hint: 'Mock SMTP server on port 2525' },
-    { id: 'mqtt', label: 'MQTT', minPlan: 'team', hint: 'MQTT broker on port 1883' },
-    { id: 'kafka', label: 'Kafka', minPlan: 'team', hint: 'Kafka broker on port 9092' },
-    { id: 'amqp', label: 'AMQP', minPlan: 'team', hint: 'AMQP broker on port 5672' },
-    { id: 'tcp', label: 'Raw TCP', minPlan: 'team', hint: 'Custom TCP server on port 9999' },
+  const protocolOptions: Array<{ id: DeploymentProtocol; label: string; hint: string }> = [
+    { id: 'http', label: 'HTTP', hint: 'HTTP service on port 3000' },
+    { id: 'grpc', label: 'gRPC', hint: 'HTTP/2 service on port 50051' },
+    { id: 'smtp', label: 'SMTP', hint: 'Mock SMTP server on port 2525' },
+    { id: 'mqtt', label: 'MQTT', hint: 'MQTT broker on port 1883' },
+    { id: 'kafka', label: 'Kafka', hint: 'Kafka broker on port 9092' },
+    { id: 'amqp', label: 'AMQP', hint: 'AMQP broker on port 5672' },
+    { id: 'tcp', label: 'Raw TCP', hint: 'Custom TCP server on port 9999' },
   ];
 
-  const toggleOptionalProtocol = (id: OptionalProtocol) => {
-    setEnabledOptionalProtocols((prev) =>
-      prev.includes(id) ? prev.filter((p) => p !== id) : [...prev, id],
-    );
+  const hostedProtocolAvailable = (id: DeploymentProtocol) => id === 'http';
+
+  const selectProtocol = (id: DeploymentProtocol) => {
+    if (!hostedProtocolAvailable(id)) return;
+    setSelectedProtocol(id);
   };
   const [creating, setCreating] = useState(false);
   const [uploadingSpec, setUploadingSpec] = useState(false);
@@ -688,10 +687,9 @@ export const HostedMocksPage: React.FC = () => {
         throw new Error('Not authenticated');
       }
 
-      // HTTP is always implicit. The picker only adds protocols that need
-      // their own Fly service entry; the backend rejects with a clear error
-      // if the org's plan can't accommodate the request.
-      const enabledProtocols = ['http', ...enabledOptionalProtocols];
+      // The picker cannot select a protocol the hosted runtime does not serve,
+      // so this is HTTP until those backends exist.
+      const enabledProtocols = [selectedProtocol];
 
       const request = {
         name: formData.name,
@@ -742,7 +740,7 @@ export const HostedMocksPage: React.FC = () => {
       });
       // The next deploy starts in the current workspace again.
       setPickedWorkspaceId(null);
-      setEnabledOptionalProtocols([]);
+      setSelectedProtocol('http');
       loadDeployments();
     } catch (err) {
       // The registry names its verified-owner gate in one line. Say it in
@@ -1470,37 +1468,40 @@ export const HostedMocksPage: React.FC = () => {
                 Protocols
               </Typography>
               <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mb: 1 }}>
-                HTTP, WebSocket, and GraphQL are always available on port 3000. Enable additional
-                protocols below to expose them on dedicated Fly ports. Plan-gated — the backend
-                will reject the request if your plan doesn't cover what you select.
+                HTTP is available on port 3000. Additional protocols are not served by hosted
+                mocks yet.
               </Typography>
               <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 1 }}>
                 {protocolOptions.map((opt) => {
-                  const checked = enabledOptionalProtocols.includes(opt.id);
+                  const available = hostedProtocolAvailable(opt.id);
+                  const checked = selectedProtocol === opt.id;
                   return (
                     <Chip
                       key={opt.id}
                       label={
                         <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5 }}>
                           <span>{opt.label}</span>
-                          <Box
-                            component="span"
-                            sx={{
-                              fontSize: 10,
-                              px: 0.75,
-                              py: 0.1,
-                              borderRadius: 1,
-                              bgcolor: opt.minPlan === 'team' ? 'secondary.main' : 'primary.main',
-                              color: opt.minPlan === 'team' ? 'background.default' : 'primary.contrastText',
-                              textTransform: 'uppercase',
-                            }}
-                          >
-                            {opt.minPlan}
-                          </Box>
+                          {!available && (
+                            <Box
+                              component="span"
+                              sx={{
+                                fontSize: 10,
+                                px: 0.75,
+                                py: 0.1,
+                                borderRadius: 1,
+                                bgcolor: 'secondary.main',
+                                color: 'background.default',
+                                textTransform: 'uppercase',
+                              }}
+                            >
+                              {t('hostedMocks.protocols.comingSoon')}
+                            </Box>
+                          )}
                         </Box>
                       }
-                      onClick={() => toggleOptionalProtocol(opt.id)}
-                      disabled={!capabilities.protocols_beyond_http}
+                      onClick={() => selectProtocol(opt.id)}
+                      disabled={!available}
+                      aria-pressed={checked}
                       color={checked ? 'primary' : 'default'}
                       variant={checked ? 'filled' : 'outlined'}
                       title={opt.hint}

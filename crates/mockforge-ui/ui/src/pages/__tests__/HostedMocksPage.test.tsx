@@ -34,6 +34,44 @@ describe('Hosted mock deployment form', () => {
     expect(within(dialog).getByRole('button', { name: /gRPC/ })).toHaveAttribute('disabled');
   });
 
+  it('selects HTTP and keeps non-HTTP protocols unselectable even when the capability claims support', async () => {
+    vi.mocked(fetch).mockImplementation(async (url) => new Response(JSON.stringify(
+      url === '/api/v1/hosted-mocks/capabilities'
+        ? { paid: true, plugins: true, protocols_beyond_http: true }
+        : url === '/api/v1/billing/subscription'
+          ? { plan: 'team' }
+          : []
+    ), { status: 200 }));
+    const dialog = await openDeployDialog();
+
+    const http = within(dialog).getByRole('button', { name: 'HTTP' });
+    expect(http).toHaveAttribute('aria-pressed', 'true');
+
+    for (const label of ['gRPC', 'SMTP', 'MQTT', 'Kafka', 'AMQP', 'Raw TCP']) {
+      const option = within(dialog).getByRole('button', { name: new RegExp(label) });
+      expect(option).toHaveAttribute('disabled');
+      expect(option).toHaveAttribute('aria-disabled', 'true');
+      expect(option).toHaveAttribute('aria-pressed', 'false');
+      expect(option).toHaveTextContent('Coming soon');
+    }
+
+    const grpc = within(dialog).getByRole('button', { name: /gRPC/ });
+    await userEvent.click(grpc);
+    expect(grpc).toHaveAttribute('aria-pressed', 'false');
+    expect(http).toHaveAttribute('aria-pressed', 'true');
+
+    await userEvent.type(within(dialog).getByLabelText(/^Name/), 'Petstore');
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Deploy' }));
+    await waitFor(() => expect(fetch).toHaveBeenCalledWith(
+      '/api/v1/hosted-mocks',
+      expect.objectContaining({ method: 'POST' }),
+    ));
+    const create = vi.mocked(fetch).mock.calls.find(([url, init]) =>
+      url === '/api/v1/hosted-mocks' && init?.method === 'POST',
+    );
+    expect(JSON.parse(String(create?.[1]?.body)).enabled_protocols).toEqual(['http']);
+  });
+
   it('does not show a paid capability banner when only Fly protocols are unavailable', async () => {
     vi.mocked(fetch).mockImplementation(async (url) => new Response(JSON.stringify(
       url === '/api/v1/hosted-mocks/capabilities'
