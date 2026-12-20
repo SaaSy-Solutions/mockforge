@@ -92,6 +92,7 @@ import {
   InfoOutlined as InfoOutlinedIcon,
   Timeline as TimelineIcon,
   FiberManualRecord as FiberManualRecordIcon,
+  Send as SendIcon,
 } from '@mui/icons-material';
 
 const FLY_REGIONS: { code: string; label: string }[] = [
@@ -179,6 +180,34 @@ interface WebhookSecretMetadata {
   name: string;
   updated_at: string;
 }
+
+interface WebhookSimulationEventDraft {
+  event_type: string;
+  payload: string;
+  delay_ms: string;
+}
+
+interface WebhookSimulationResult {
+  event_type: string;
+  status: number | null;
+  error: string | null;
+  duration_ms: number;
+}
+
+const WEBHOOK_PROVIDERS = [
+  'clerk',
+  'discord',
+  'github',
+  'lemon-squeezy',
+  'paddle',
+  'resend',
+  'sendgrid',
+  'shopify',
+  'slack',
+  'stripe',
+  'svix',
+  'twilio',
+];
 
 type ValidationOverlayScalar = string | number | boolean;
 
@@ -484,6 +513,15 @@ export const HostedMocksPage: React.FC = () => {
   const [webhookSecretValue, setWebhookSecretValue] = useState('');
   const [settingWebhookSecret, setSettingWebhookSecret] = useState(false);
   const [removingWebhookSecret, setRemovingWebhookSecret] = useState<string | null>(null);
+  const emptySimulationEvent = (): WebhookSimulationEventDraft => ({ event_type: '', payload: '{}', delay_ms: '' });
+  const [webhookSimulationOpen, setWebhookSimulationOpen] = useState(false);
+  const [simulationTargetUrl, setSimulationTargetUrl] = useState('');
+  const [simulationProvider, setSimulationProvider] = useState('github');
+  const [simulationSecretName, setSimulationSecretName] = useState('');
+  const [simulationEvents, setSimulationEvents] = useState<WebhookSimulationEventDraft[]>([emptySimulationEvent()]);
+  const [simulationResults, setSimulationResults] = useState<WebhookSimulationResult[]>([]);
+  const [simulationError, setSimulationError] = useState<string | null>(null);
+  const [sendingSimulation, setSendingSimulation] = useState(false);
   const [validationOverlayEntries, setValidationOverlayEntries] = useState<ValidationOverlayEntry[]>([]);
   const [validationOverlayLoading, setValidationOverlayLoading] = useState(false);
   const [validationOverlayError, setValidationOverlayError] = useState<string | null>(null);
@@ -656,6 +694,83 @@ export const HostedMocksPage: React.FC = () => {
     setRemovingValidationOverlay(index);
     await saveValidationOverlay(validationOverlayEntries.filter((_, entryIndex) => entryIndex !== index));
     setRemovingValidationOverlay(null);
+  };
+
+  const openWebhookSimulation = () => {
+    setSimulationTargetUrl('');
+    setSimulationProvider('github');
+    setSimulationSecretName('');
+    setSimulationEvents([emptySimulationEvent()]);
+    setSimulationResults([]);
+    setSimulationError(null);
+    setWebhookSimulationOpen(true);
+  };
+
+  const updateSimulationEvent = (index: number, patch: Partial<WebhookSimulationEventDraft>) => {
+    setSimulationEvents((previous) => previous.map((event, eventIndex) =>
+      eventIndex === index ? { ...event, ...patch } : event,
+    ));
+  };
+
+  const handleSendWebhookSimulation = async () => {
+    if (!selectedDeployment) return;
+    const events = [];
+    for (const [index, event] of simulationEvents.entries()) {
+      let payload: unknown;
+      try {
+        payload = JSON.parse(event.payload);
+      } catch {
+        setSimulationError(`Event ${index + 1} payload is not valid JSON.`);
+        return;
+      }
+      const delay = event.delay_ms.trim();
+      const delayMs = delay ? Number(delay) : undefined;
+      if (delayMs !== undefined && (!Number.isInteger(delayMs) || delayMs < 0)) {
+        setSimulationError(`Event ${index + 1} delay must be a whole number of milliseconds.`);
+        return;
+      }
+      events.push({
+        event_type: event.event_type.trim(),
+        payload,
+        ...(delayMs !== undefined ? { delay_ms: delayMs } : {}),
+      });
+    }
+    setSendingSimulation(true);
+    setSimulationError(null);
+    setSimulationResults([]);
+    try {
+      const token = getAuthToken();
+      if (!token) throw new Error('Not authenticated');
+      const response = await fetch(
+        `/api/v1/hosted-mocks/${encodeURIComponent(selectedDeployment.id)}/webhook-simulations`,
+        {
+          credentials: 'include',
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${token}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            target_url: simulationTargetUrl.trim(),
+            provider: simulationProvider,
+            ...(simulationSecretName ? { secret_name: simulationSecretName } : {}),
+            events,
+          }),
+        },
+      );
+      if (!response.ok) throw await responseError(response, 'Webhook simulation failed');
+      const data: unknown = await response.json();
+      const results = Array.isArray(data)
+        ? data
+        : data && typeof data === 'object' && Array.isArray((data as { results?: unknown[] }).results)
+          ? (data as { results: unknown[] }).results
+          : [];
+      setSimulationResults(results as WebhookSimulationResult[]);
+    } catch (err) {
+      setSimulationError(err instanceof Error ? err.message : 'Webhook simulation failed');
+    } finally {
+      setSendingSimulation(false);
+    }
   };
 
   const handleSetWebhookSecret = async () => {
@@ -2274,6 +2389,15 @@ export const HostedMocksPage: React.FC = () => {
                         {settingWebhookSecret ? 'Setting…' : 'Set'}
                       </Button>
                     </Box>
+                    <Box sx={{ mt: 1.5 }}>
+                      <Button
+                        variant="outlined"
+                        startIcon={<SendIcon />}
+                        onClick={openWebhookSimulation}
+                      >
+                        Send test webhooks
+                      </Button>
+                    </Box>
                   </Box>
 
                   <Divider sx={{ my: 3 }} />
@@ -3398,6 +3522,163 @@ export const HostedMocksPage: React.FC = () => {
             </DialogActions>
           </>
         )}
+      </Dialog>
+
+      {/* Webhook simulation dialog. It is a sibling of the details dialog so
+          focus handling stays simple. */}
+      <Dialog
+        open={webhookSimulationOpen}
+        onClose={() => !sendingSimulation && setWebhookSimulationOpen(false)}
+        maxWidth="md"
+        fullWidth
+      >
+        <DialogTitle>Send test webhooks</DialogTitle>
+        <DialogContent>
+          <Box sx={{ display: 'flex', flexDirection: 'column', gap: 2, mt: 1 }}>
+            <Typography variant="body2" color="text.secondary">
+              Send up to 10 signed events from this hosted mock to a public HTTP or HTTPS endpoint.
+            </Typography>
+            {simulationError && <Alert severity="error">{simulationError}</Alert>}
+            <TextField
+              label="Target URL"
+              required
+              fullWidth
+              value={simulationTargetUrl}
+              onChange={(event) => setSimulationTargetUrl(event.target.value)}
+              placeholder="https://example.com/webhooks/provider"
+              disabled={sendingSimulation}
+            />
+            <Box sx={{ display: 'flex', gap: 1, flexWrap: 'wrap' }}>
+              <FormControl sx={{ minWidth: 180 }}>
+                <InputLabel id="webhook-simulation-provider-label">Provider</InputLabel>
+                <Select
+                  aria-labelledby="webhook-simulation-provider-label"
+                  label="Provider"
+                  value={simulationProvider}
+                  onChange={(event) => setSimulationProvider(event.target.value as string)}
+                  disabled={sendingSimulation}
+                >
+                  {WEBHOOK_PROVIDERS.map((provider) => (
+                    <MenuItem key={provider} value={provider}>{provider}</MenuItem>
+                  ))}
+                </Select>
+              </FormControl>
+              <FormControl sx={{ minWidth: 220 }}>
+                <InputLabel id="webhook-simulation-secret-label">Secret (optional)</InputLabel>
+                <Select
+                  aria-labelledby="webhook-simulation-secret-label"
+                  label="Secret (optional)"
+                  value={simulationSecretName}
+                  onChange={(event) => setSimulationSecretName(event.target.value as string)}
+                  disabled={sendingSimulation}
+                  displayEmpty
+                >
+                  <MenuItem value=""><em>Unsigned</em></MenuItem>
+                  {webhookSecrets.map((secret) => (
+                    <MenuItem key={secret.name} value={secret.name}>{secret.name}</MenuItem>
+                  ))}
+                </Select>
+              </FormControl>
+            </Box>
+
+            <Box>
+              <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', mb: 1 }}>
+                <Typography variant="subtitle2">Events</Typography>
+                <Button
+                  size="small"
+                  onClick={() => setSimulationEvents((previous) => [...previous, emptySimulationEvent()])}
+                  disabled={sendingSimulation || simulationEvents.length >= 10}
+                >
+                  Add event
+                </Button>
+              </Box>
+              {simulationEvents.map((event, index) => (
+                <Paper key={index} variant="outlined" sx={{ p: 1.5, mb: 1 }}>
+                  <Box sx={{ display: 'flex', gap: 1, alignItems: 'flex-start', flexWrap: 'wrap' }}>
+                    <TextField
+                      size="small"
+                      label="Event type"
+                      value={event.event_type}
+                      onChange={(change) => updateSimulationEvent(index, { event_type: change.target.value })}
+                      disabled={sendingSimulation}
+                      sx={{ minWidth: 180 }}
+                    />
+                    <TextField
+                      size="small"
+                      label="Delay (ms)"
+                      type="number"
+                      value={event.delay_ms}
+                      onChange={(change) => updateSimulationEvent(index, { delay_ms: change.target.value })}
+                      disabled={sendingSimulation}
+                      inputProps={{ min: 0 }}
+                      sx={{ width: 120 }}
+                    />
+                    <IconButton
+                      size="small"
+                      aria-label={`Remove event ${index + 1}`}
+                      onClick={() => setSimulationEvents((previous) => previous.filter((_, eventIndex) => eventIndex !== index))}
+                      disabled={sendingSimulation || simulationEvents.length === 1}
+                    >
+                      <DeleteIcon />
+                    </IconButton>
+                  </Box>
+                  <TextField
+                    label="Payload (JSON)"
+                    fullWidth
+                    multiline
+                    minRows={3}
+                    value={event.payload}
+                    onChange={(change) => updateSimulationEvent(index, { payload: change.target.value })}
+                    disabled={sendingSimulation}
+                    sx={{ mt: 1, fontFamily: 'monospace' }}
+                  />
+                </Paper>
+              ))}
+            </Box>
+
+            {simulationResults.length > 0 && (
+              <TableContainer component={Paper}>
+                <Table size="small" aria-label="Webhook simulation results">
+                  <TableHead>
+                    <TableRow>
+                      <TableCell>Event</TableCell>
+                      <TableCell align="right">Status</TableCell>
+                      <TableCell>Error</TableCell>
+                      <TableCell align="right">Duration</TableCell>
+                    </TableRow>
+                  </TableHead>
+                  <TableBody>
+                    {simulationResults.map((result, index) => (
+                      <TableRow key={`${result.event_type}-${index}`}>
+                        <TableCell>{result.event_type}</TableCell>
+                        <TableCell align="right" sx={{ fontFamily: 'monospace' }}>{result.status ?? '-'}</TableCell>
+                        <TableCell>{result.error ?? 'Delivered'}</TableCell>
+                        <TableCell align="right" sx={{ fontFamily: 'monospace' }}>{result.duration_ms} ms</TableCell>
+                      </TableRow>
+                    ))}
+                  </TableBody>
+                </Table>
+              </TableContainer>
+            )}
+          </Box>
+        </DialogContent>
+        <DialogActions>
+          <Button onClick={() => setWebhookSimulationOpen(false)} disabled={sendingSimulation}>
+            Close
+          </Button>
+          <Button
+            variant="contained"
+            startIcon={sendingSimulation ? <CircularProgress size={16} /> : <SendIcon />}
+            onClick={() => void handleSendWebhookSimulation()}
+            disabled={
+              sendingSimulation
+              || !simulationTargetUrl.trim()
+              || simulationEvents.some((event) => !event.event_type.trim() || !event.payload.trim())
+            }
+          >
+            {sendingSimulation ? 'Sending…' : 'Send'}
+          </Button>
+        </DialogActions>
       </Dialog>
 
       {/* Capture detail dialog. Sibling to the deployment details dialog so

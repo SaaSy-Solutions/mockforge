@@ -962,3 +962,75 @@ describe('Hosted mock validation overlay', () => {
     ).toBeEnabled();
   });
 });
+
+
+describe('Hosted mock outbound webhook simulation', () => {
+  const DEPLOYMENT = {
+    id: 'dep-sim-1',
+    org_id: 'org-1',
+    name: 'Petstore',
+    slug: 'petstore',
+    status: 'active',
+    health_status: 'healthy',
+    deployment_url: 'https://petstore.mocks.example.test',
+    region: 'iad',
+    instance_type: 'shared-cpu-1x',
+    enabled_protocols: ['http'],
+    created_at: '2026-12-17T12:00:00Z',
+    updated_at: '2026-12-17T12:00:00Z',
+  };
+  const secretsUrl = `/api/v1/hosted-mocks/${DEPLOYMENT.id}/webhook-secrets`;
+  const simulationsUrl = `/api/v1/hosted-mocks/${DEPLOYMENT.id}/webhook-simulations`;
+
+  beforeEach(() => {
+    vi.stubGlobal('fetch', vi.fn());
+    vi.stubGlobal('EventSource', class {
+      onopen: (() => void) | null = null;
+      onerror: ((event: Event) => void) | null = null;
+      addEventListener = vi.fn();
+      close = vi.fn();
+    });
+    respondWith((url, init) => {
+      if (url === '/api/v1/hosted-mocks') return { body: [DEPLOYMENT] };
+      if (url === secretsUrl) return { body: [{ name: 'github', updated_at: '2026-12-20T12:00:00Z' }] };
+      if (url === simulationsUrl && init?.method === 'POST') {
+        return { body: [{ event_type: 'push', status: 202, error: null, duration_ms: 12 }] };
+      }
+      return { body: [] };
+    });
+  });
+
+  it('sends an ordered event sequence and shows the delivery results', async () => {
+    render(<MemoryRouter><I18nProvider><HostedMocksPage /></I18nProvider></MemoryRouter>);
+    await userEvent.click(await screen.findByRole('button', { name: 'View details for Petstore' }));
+    const details = await screen.findByRole('dialog');
+    await userEvent.click(await within(details).findByRole('button', { name: 'Send test webhooks' }));
+    const dialog = (await screen.findAllByRole('dialog')).at(-1)!;
+
+    await userEvent.type(within(dialog).getByRole('textbox', { name: /Target URL/ }), 'https://receiver.example.test/hooks/github');
+    await userEvent.selectOptions(within(dialog).getByRole('combobox', { name: 'Secret (optional)' }), 'github');
+    await userEvent.type(within(dialog).getByRole('textbox', { name: 'Event type' }), 'push');
+    const payload = within(dialog).getByRole('textbox', { name: 'Payload (JSON)' });
+    fireEvent.change(payload, { target: { value: '{"ref":"refs/heads/main"}' } });
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Send' }));
+
+    const write = await waitFor(() => {
+      const call = vi.mocked(fetch).mock.calls.find(([url, init]) =>
+        url === simulationsUrl && init?.method === 'POST',
+      );
+      expect(call).toBeDefined();
+      return call!;
+    });
+    expect(JSON.parse(String(write[1]?.body))).toEqual({
+      target_url: 'https://receiver.example.test/hooks/github',
+      provider: 'github',
+      secret_name: 'github',
+      events: [
+        { event_type: 'push', payload: { ref: 'refs/heads/main' } },
+      ],
+    });
+    expect(await within(dialog).findByRole('table', { name: 'Webhook simulation results' })).toBeVisible();
+    expect(within(dialog).getByText('202')).toBeVisible();
+    expect(within(dialog).getByText('12 ms')).toBeVisible();
+  });
+});

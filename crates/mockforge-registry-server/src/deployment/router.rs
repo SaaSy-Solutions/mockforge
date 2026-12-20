@@ -368,6 +368,7 @@ async fn enqueue_capture_with_request(
             response_body: body,
             response_size_bytes,
             occurred_at: chrono::Utc::now(),
+            source: "hosted".to_string(),
         },
     );
     response
