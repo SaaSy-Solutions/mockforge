@@ -45,6 +45,13 @@ pub(crate) fn validate_spec(
 ) -> Result<(), String> {
     let document = serde_json::to_value(&spec.spec).map_err(|_| "Invalid OpenAPI document")?;
     super::spec_budget::validate_document_resources(&document)?;
+    let overlay_entries = super::validation_overlay::entries_from_config(config)?;
+    if !overlay_entries.is_empty() {
+        let raw_document = spec.raw_document.as_ref().ok_or_else(|| {
+            "validation overlay requires the original OpenAPI document".to_string()
+        })?;
+        super::validation_overlay::validate_entries(&overlay_entries, raw_document)?;
+    }
     let paths = spec.all_paths_and_operations();
     let count: usize = paths.values().map(|ops| ops.len()).sum();
     let configured: mockforge_core::config::ServerConfig =
@@ -79,7 +86,15 @@ pub(crate) fn validate_spec(
 pub(crate) fn validate(deployment: &HostedMock) -> Result<(), String> {
     let spec = snapshot_spec(deployment)?;
     let config = bounded_config(&deployment.config_json)?;
-    let _ = build_router(config, spec, deployment.enforce_auth, &HashMap::new(), usize::MAX)?;
+    let overlay_entries = super::validation_overlay::entries_from_config(&deployment.config_json)?;
+    let _ = build_router_with_validation_overlay(
+        config,
+        spec,
+        deployment.enforce_auth,
+        &HashMap::new(),
+        &overlay_entries,
+        usize::MAX,
+    )?;
     Ok(())
 }
 
@@ -107,8 +122,15 @@ pub(crate) async fn prepare(
         false => HashMap::new(),
     };
     let config = bounded_config(&deployment.config_json)?;
-    let router =
-        build_router(config, spec, deployment.enforce_auth, &webhook_secrets, max_body_bytes)?;
+    let overlay_entries = super::validation_overlay::entries_from_config(&deployment.config_json)?;
+    let router = build_router_with_validation_overlay(
+        config,
+        spec,
+        deployment.enforce_auth,
+        &webhook_secrets,
+        &overlay_entries,
+        max_body_bytes,
+    )?;
     let mut cache =
         ROUTERS.lock().map_err(|_| "Hosted response cache is unavailable".to_string())?;
     cache_router(&mut cache, key, deployment.updated_at, max_body_bytes, router.clone());
@@ -297,6 +319,25 @@ fn build_router(
     webhook_secrets: &HashMap<String, String>,
     webhook_body_limit: usize,
 ) -> Result<Router, String> {
+    build_router_with_validation_overlay(
+        config,
+        spec,
+        enforce_auth,
+        webhook_secrets,
+        &[],
+        webhook_body_limit,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_router_with_validation_overlay(
+    config: mockforge_core::config::ServerConfig,
+    spec: Option<mockforge_openapi::OpenApiSpec>,
+    enforce_auth: bool,
+    webhook_secrets: &HashMap<String, String>,
+    validation_overlay: &[super::validation_overlay::ValidationOverlayEntry],
+    webhook_body_limit: usize,
+) -> Result<Router, String> {
     let routes_empty = config.routes.is_empty() && spec.is_none();
     let has_health = config.routes.iter().any(|r| r.path == "/health/live")
         || spec
@@ -305,6 +346,9 @@ fn build_router(
     let mut router =
         mockforge_http::configured_routes::build_configured_routes_router(config.routes, false)?;
     if let Some(spec) = spec {
+        let spec =
+            super::validation_overlay::spec_with_validation_overlay(&spec, validation_overlay)?
+                .unwrap_or(spec);
         let receiver_spec = spec_with_webhook_secrets(&spec, webhook_secrets)?;
         let served_spec = receiver_spec.unwrap_or_else(|| spec.clone());
         let receivers = mockforge_http::webhook_receiver::Receivers::from_spec(&served_spec)?;
@@ -664,6 +708,136 @@ mod webhook_tests {
         );
     }
 }
+#[cfg(test)]
+mod validation_overlay_tests {
+    use super::*;
+    use axum::http::Request as HttpRequest;
+    use mockforge_core::config::ServerConfig;
+
+    fn vendor_spec() -> mockforge_openapi::OpenApiSpec {
+        mockforge_openapi::OpenApiSpec::from_json(serde_json::json!({
+            "openapi": "3.0.3",
+            "info": { "title": "Vendor errata", "version": "1" },
+            "components": {
+                "schemas": {
+                    "Claim": {
+                        "type": "object",
+                        "required": ["status", "created"],
+                        "properties": {
+                            "status": {
+                                "type": "string",
+                                "enum": ["open", "closed"]
+                            },
+                            "created": {
+                                "type": "string",
+                                "format": "date-time"
+                            }
+                        }
+                    }
+                }
+            },
+            "paths": {
+                "/claims": {
+                    "post": {
+                        "requestBody": {
+                            "required": true,
+                            "content": {
+                                "application/json": {
+                                    "schema": {"$ref": "#/components/schemas/Claim"}
+                                }
+                            }
+                        },
+                        "responses": {
+                            "200": {
+                                "description": "accepted",
+                                "content": {
+                                    "application/json": {
+                                        "example": {"accepted": true}
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }))
+        .unwrap()
+    }
+
+    fn entries(
+        value: serde_json::Value,
+    ) -> Vec<super::super::validation_overlay::ValidationOverlayEntry> {
+        serde_json::from_value(value).unwrap()
+    }
+
+    async fn post_claim(router: &Router, body: serde_json::Value) -> StatusCode {
+        router
+            .clone()
+            .oneshot(
+                HttpRequest::builder()
+                    .method("POST")
+                    .uri("/claims")
+                    .header("content-type", "application/json")
+                    .body(Body::from(body.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap()
+            .status()
+    }
+
+    #[tokio::test]
+    async fn validation_overlay_accepts_a_vendor_enum_value_without_disabling_validation() {
+        let spec = vendor_spec();
+        let plain_router =
+            build_router(ServerConfig::default(), Some(spec.clone()), false, &HashMap::new(), 1024)
+                .unwrap();
+        let errata = serde_json::json!({"status": "delinquent", "created": "2026-01-01T00:00:00Z"});
+        assert!(post_claim(&plain_router, errata.clone()).await.is_client_error());
+
+        let overlay = entries(serde_json::json!([
+            {"schema": "Claim", "property": "status", "add_enum": ["delinquent"]}
+        ]));
+        let overlaid_router = build_router_with_validation_overlay(
+            ServerConfig::default(),
+            Some(spec),
+            false,
+            &HashMap::new(),
+            &overlay,
+            1024,
+        )
+        .unwrap();
+        assert_eq!(post_claim(&overlaid_router, errata).await, StatusCode::OK);
+        let still_invalid =
+            serde_json::json!({"status": "fabricated", "created": "2026-01-01T00:00:00Z"});
+        assert!(post_claim(&overlaid_router, still_invalid).await.is_client_error());
+    }
+
+    #[tokio::test]
+    async fn validation_overlay_relaxes_one_vendor_date_time_format() {
+        let spec = vendor_spec();
+        let plain_router =
+            build_router(ServerConfig::default(), Some(spec.clone()), false, &HashMap::new(), 1024)
+                .unwrap();
+        let errata = serde_json::json!({"status": "open", "created": "2026-01-01"});
+        assert!(post_claim(&plain_router, errata.clone()).await.is_client_error());
+
+        let overlay = entries(serde_json::json!([
+            {"schema": "Claim", "property": "created", "relax_format": true}
+        ]));
+        let overlaid_router = build_router_with_validation_overlay(
+            ServerConfig::default(),
+            Some(spec),
+            false,
+            &HashMap::new(),
+            &overlay,
+            1024,
+        )
+        .unwrap();
+        assert_eq!(post_claim(&overlaid_router, errata).await, StatusCode::OK);
+    }
+}
+
 #[cfg(test)]
 mod stateful_tests {
     use super::*;

@@ -723,7 +723,14 @@ pub async fn redeploy_deployment(
 
         if request.config_json.is_some() {
             param_count += 1;
-            query.push_str(&format!(", config_json = ${}", param_count));
+            // The validation overlay (#1924) is edited on its own endpoint and
+            // lives in config_json. A redeploy with a new config keeps it
+            // unless the new config sets `validation_overlay` itself.
+            query.push_str(&format!(
+                ", config_json = jsonb_strip_nulls(jsonb_build_object('validation_overlay', \
+                 config_json->'validation_overlay')) || ${}::jsonb",
+                param_count
+            ));
         }
         if request.openapi_spec_url.is_some() {
             param_count += 1;

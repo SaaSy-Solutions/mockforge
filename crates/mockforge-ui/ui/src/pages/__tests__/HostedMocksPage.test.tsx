@@ -896,3 +896,69 @@ describe('Hosted mock webhook secrets', () => {
     expect(within(dialog).queryByDisplayValue('whsec_test_value')).not.toBeInTheDocument();
   });
 });
+
+describe('Hosted mock validation overlay', () => {
+  const DEPLOYMENT = {
+    id: 'dep-overlay-1',
+    org_id: 'org-1',
+    name: 'Claims API',
+    slug: 'claims-api',
+    status: 'active',
+    health_status: 'healthy',
+    deployment_url: 'https://claims.mocks.example.test',
+    region: 'iad',
+    instance_type: 'shared-cpu-1x',
+    enabled_protocols: ['http'],
+    created_at: '2026-12-17T12:00:00Z',
+    updated_at: '2026-12-17T12:00:00Z',
+  };
+  const overlayUrl = `/api/v1/hosted-mocks/${DEPLOYMENT.id}/validation-overlay`;
+  const storedEntry = {
+    schema: 'Claim',
+    property: 'status',
+    add_enum: ['delinquent', 'retired'],
+  };
+
+  beforeEach(() => {
+    vi.stubGlobal('fetch', vi.fn());
+    vi.stubGlobal('EventSource', class {
+      onopen: (() => void) | null = null;
+      onerror: ((event: Event) => void) | null = null;
+      addEventListener = vi.fn();
+      close = vi.fn();
+    });
+    respondWith((url, init) => {
+      if (url === '/api/v1/hosted-mocks') return { body: [DEPLOYMENT] };
+      if (url === overlayUrl && init?.method === 'PUT') return { body: [storedEntry] };
+      if (url === overlayUrl) return { body: [] };
+      return { body: [] };
+    });
+  });
+
+  it('adds an entry through the replacement PUT', async () => {
+    render(<MemoryRouter><I18nProvider><HostedMocksPage /></I18nProvider></MemoryRouter>);
+    await userEvent.click(await screen.findByRole('button', { name: 'View details for Claims API' }));
+    const dialog = await screen.findByRole('dialog');
+
+    expect(await within(dialog).findByText('Allowed extra values')).toBeVisible();
+    expect(within(dialog).getByText('No extra values allowed.')).toBeVisible();
+    await userEvent.type(within(dialog).getByLabelText('Schema'), 'Claim');
+    await userEvent.type(within(dialog).getByLabelText('Property'), 'status');
+    await userEvent.type(within(dialog).getByLabelText('Extra enum values'), 'delinquent, retired');
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Add' }));
+
+    const write = await waitFor(() => {
+      const call = vi.mocked(fetch).mock.calls.find(([url, init]) =>
+        url === overlayUrl && init?.method === 'PUT',
+      );
+      expect(call).toBeDefined();
+      return call!;
+    });
+    expect(JSON.parse(String(write[1]?.body))).toEqual([storedEntry]);
+    expect(await within(dialog).findByText('Claim.status')).toBeVisible();
+    expect(within(dialog).getByText('Extra enum values: delinquent, retired')).toBeVisible();
+    expect(
+      within(dialog).getByRole('button', { name: 'Remove allowed extra values for Claim.status' }),
+    ).toBeEnabled();
+  });
+});
