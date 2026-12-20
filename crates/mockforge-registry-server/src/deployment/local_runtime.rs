@@ -24,6 +24,7 @@ const MAX_ROUTES: usize = 256;
 
 struct Cached {
     revision: DateTime<Utc>,
+    body_limit: usize,
     router: Router,
     used: Instant,
 }
@@ -75,19 +76,165 @@ pub(crate) fn validate_spec(
 }
 
 /// Compile persisted configuration before marking a local deployment active.
-pub(crate) fn prepare(deployment: &HostedMock) -> Result<Router, String> {
-    let mut cache =
-        ROUTERS.lock().map_err(|_| "Hosted response cache is unavailable".to_string())?;
-    let key = (deployment.org_id, deployment.id);
-    if let Some(cached) = cache.get_mut(&key).filter(|c| c.revision == deployment.updated_at) {
-        cached.used = Instant::now();
-        return Ok(cached.router.clone());
-    }
+pub(crate) fn validate(deployment: &HostedMock) -> Result<(), String> {
     let spec = snapshot_spec(deployment)?;
     let config = bounded_config(&deployment.config_json)?;
-    let router = build_router(config, spec, deployment.enforce_auth)?;
-    cache_router(&mut cache, key, deployment.updated_at, router.clone());
+    let _ = build_router(config, spec, deployment.enforce_auth, &HashMap::new(), usize::MAX)?;
+    Ok(())
+}
+
+/// The deployment's response router, compiled with its current webhook secrets.
+pub(crate) async fn prepare(
+    pool: &PgPool,
+    deployment: &HostedMock,
+    max_body_bytes: usize,
+) -> Result<Router, String> {
+    let key = (deployment.org_id, deployment.id);
+    {
+        let mut cache =
+            ROUTERS.lock().map_err(|_| "Hosted response cache is unavailable".to_string())?;
+        if let Some(cached) = cache
+            .get_mut(&key)
+            .filter(|c| c.revision == deployment.updated_at && c.body_limit == max_body_bytes)
+        {
+            cached.used = Instant::now();
+            return Ok(cached.router.clone());
+        }
+    }
+    let spec = snapshot_spec(deployment)?;
+    let webhook_secrets = match spec.as_ref().is_some_and(carries_webhook_receiver) {
+        true => load_webhook_secrets(pool, deployment).await?,
+        false => HashMap::new(),
+    };
+    let config = bounded_config(&deployment.config_json)?;
+    let router =
+        build_router(config, spec, deployment.enforce_auth, &webhook_secrets, max_body_bytes)?;
+    let mut cache =
+        ROUTERS.lock().map_err(|_| "Hosted response cache is unavailable".to_string())?;
+    cache_router(&mut cache, key, deployment.updated_at, max_body_bytes, router.clone());
     Ok(router)
+}
+
+/// Drop a compiled router when deployment-scoped input outside `hosted_mocks` changes.
+pub(crate) fn invalidate(org_id: Uuid, deployment_id: Uuid) {
+    let mut cache = ROUTERS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    cache.remove(&(org_id, deployment_id));
+}
+
+/// Whether the specification declares any inbound webhook receiver.
+fn carries_webhook_receiver(spec: &mockforge_openapi::OpenApiSpec) -> bool {
+    spec.raw_document
+        .as_ref()
+        .and_then(|document| document.get("paths"))
+        .and_then(serde_json::Value::as_object)
+        .is_some_and(|paths| {
+            paths.values().filter_map(serde_json::Value::as_object).any(|item| {
+                item.values().any(|operation| {
+                    operation
+                        .get(mockforge_http::webhook_receiver::VERIFY_WEBHOOK_EXTENSION)
+                        .is_some()
+                })
+            })
+        })
+}
+
+/// The deployment's decrypted webhook secrets, keyed by the name the extension uses.
+async fn load_webhook_secrets(
+    pool: &PgPool,
+    deployment: &HostedMock,
+) -> Result<HashMap<String, String>, String> {
+    let org_id = deployment.org_id;
+    let deployment_id = deployment.id;
+    let rows = crate::store::with_org_context(pool, org_id, move |tx| {
+        Box::pin(async move {
+            let rows = sqlx::query_as::<_, (String, String)>(
+                "SELECT name, secret_encrypted FROM hosted_mock_webhook_secrets \
+                 WHERE deployment_id = $1 AND org_id = $2",
+            )
+            .bind(deployment_id)
+            .bind(org_id)
+            .fetch_all(&mut **tx)
+            .await?;
+            Ok(rows)
+        })
+    })
+    .await
+    .map_err(|error| {
+        tracing::warn!(deployment_id = %deployment.id, %error, "Hosted webhook secrets could not be read");
+        "Hosted webhook secrets are unavailable".to_string()
+    })?;
+    let mut secrets = HashMap::new();
+    for (name, encrypted) in rows {
+        match crate::secret_crypto::decrypt_api_key(&encrypted) {
+            Ok(secret) => {
+                secrets.insert(name, secret);
+            }
+            Err(_) => {
+                // A secret that cannot be decrypted is treated as absent, so
+                // verification fails closed without making the rest of the
+                // deployment unavailable. Never log either stored form.
+                tracing::warn!(
+                    deployment_id = %deployment.id,
+                    secret_name = %name,
+                    "Hosted webhook secret could not be decrypted"
+                );
+            }
+        }
+    }
+    Ok(secrets)
+}
+
+/// Rewrite hosted webhook secret references in a runtime copy of the spec.
+///
+/// Locally the extension's `secret` is the value itself. A hosted mock must
+/// not persist signing secrets inside its spec snapshot, so there the field
+/// names a row in `hosted_mock_webhook_secrets`. Missing names get a random
+/// value for this router alone: verification then fails closed rather than
+/// silently accepting deliveries or using a guessable shared fallback.
+fn spec_with_webhook_secrets(
+    spec: &mockforge_openapi::OpenApiSpec,
+    secrets: &HashMap<String, String>,
+) -> Result<Option<mockforge_openapi::OpenApiSpec>, String> {
+    let Some(mut document) = spec.raw_document.clone() else {
+        return Ok(None);
+    };
+    let extension_name = mockforge_http::webhook_receiver::VERIFY_WEBHOOK_EXTENSION;
+    let mut any_receiver = false;
+    if let Some(paths) = document.get_mut("paths").and_then(serde_json::Value::as_object_mut) {
+        for item in paths.values_mut() {
+            let Some(operations) = item.as_object_mut() else {
+                continue;
+            };
+            for operation in operations.values_mut() {
+                if operation.get(extension_name).is_none() {
+                    continue;
+                }
+                any_receiver = true;
+                let reference = operation
+                    .get(extension_name)
+                    .and_then(|extension| extension.get("secret"))
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::to_owned);
+                if let Some(reference) = reference {
+                    let secret = secrets
+                        .get(reference.as_str())
+                        .cloned()
+                        .unwrap_or_else(|| Uuid::new_v4().simple().to_string());
+                    if let Some(extension) =
+                        operation.get_mut(extension_name).and_then(serde_json::Value::as_object_mut)
+                    {
+                        extension.insert("secret".to_string(), serde_json::Value::String(secret));
+                    }
+                }
+            }
+        }
+    }
+    if !any_receiver {
+        return Ok(None);
+    }
+    mockforge_openapi::OpenApiSpec::from_json(document)
+        .map(Some)
+        .map_err(|error| format!("Hosted webhook receiver specification is invalid: {error}"))
 }
 
 /// The deployed OpenAPI snapshot, only if it matches the configured source.
@@ -147,6 +294,8 @@ fn build_router(
     config: mockforge_core::config::ServerConfig,
     spec: Option<mockforge_openapi::OpenApiSpec>,
     enforce_auth: bool,
+    webhook_secrets: &HashMap<String, String>,
+    webhook_body_limit: usize,
 ) -> Result<Router, String> {
     let routes_empty = config.routes.is_empty() && spec.is_none();
     let has_health = config.routes.iter().any(|r| r.path == "/health/live")
@@ -156,13 +305,21 @@ fn build_router(
     let mut router =
         mockforge_http::configured_routes::build_configured_routes_router(config.routes, false)?;
     if let Some(spec) = spec {
-        router = router.merge(
-            mockforge_openapi::openapi_routes::OpenApiRouteRegistry::new_with_options(
-                spec,
-                mockforge_openapi::openapi_routes::ValidationOptions::default(),
-            )
-            .build_hosted_router_with_auth(enforce_auth),
+        let receiver_spec = spec_with_webhook_secrets(&spec, webhook_secrets)?;
+        let served_spec = receiver_spec.unwrap_or_else(|| spec.clone());
+        let receivers = mockforge_http::webhook_receiver::Receivers::from_spec(&served_spec)?;
+        let registry = mockforge_openapi::openapi_routes::OpenApiRouteRegistry::new_with_options(
+            served_spec,
+            mockforge_openapi::openapi_routes::ValidationOptions::default(),
         );
+        let spec_router = registry.build_hosted_router_with_auth(enforce_auth);
+        let spec_router = match receivers {
+            Some(receivers) => {
+                spec_router.layer(receivers.layer_with_body_limit(webhook_body_limit))
+            }
+            None => spec_router,
+        };
+        router = router.merge(spec_router);
     }
     if !has_health {
         router = router
@@ -182,6 +339,7 @@ fn cache_router(
     cache: &mut HashMap<(Uuid, Uuid), Cached>,
     key: (Uuid, Uuid),
     revision: DateTime<Utc>,
+    body_limit: usize,
     router: Router,
 ) {
     if cache.len() >= MAX_CACHED_DEPLOYMENTS && !cache.contains_key(&key) {
@@ -194,12 +352,14 @@ fn cache_router(
         key,
         Cached {
             revision,
+            body_limit,
             router,
             used: Instant::now(),
         },
     );
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn serve(
     pool: &PgPool,
     deployment: &HostedMock,
@@ -211,7 +371,7 @@ pub(crate) async fn serve(
     max_body_bytes: usize,
 ) -> Result<Response, StatusCode> {
     let _permit = IN_FLIGHT.try_acquire().map_err(|_| StatusCode::TOO_MANY_REQUESTS)?;
-    let router = prepare(deployment).map_err(|error| {
+    let router = prepare(pool, deployment, max_body_bytes).await.map_err(|error| {
         tracing::warn!(deployment_id = %deployment.id, %error, "Hosted response configuration is invalid");
         StatusCode::SERVICE_UNAVAILABLE
     })?;
@@ -412,6 +572,98 @@ async fn stateful_response(
     Ok(response)
 }
 
+#[cfg(test)]
+mod webhook_tests {
+    use super::*;
+    use axum::http::Request as HttpRequest;
+    use hmac::{Hmac, Mac};
+    use mockforge_core::config::ServerConfig;
+    use sha2::Sha256;
+
+    const SECRET: &str = "hosted github secret";
+    const EVENT: &str = r#"{"type":"ping"}"#;
+
+    fn github_signature(secret: &str, body: &str) -> String {
+        let mut mac = Hmac::<Sha256>::new_from_slice(secret.as_bytes()).unwrap();
+        mac.update(body.as_bytes());
+        format!("sha256={}", hex::encode(mac.finalize().into_bytes()))
+    }
+
+    fn receiver_spec() -> mockforge_openapi::OpenApiSpec {
+        mockforge_openapi::OpenApiSpec::from_json(serde_json::json!({
+            "openapi": "3.0.3",
+            "info": { "title": "Hosted webhooks", "version": "1" },
+            "paths": {
+                "/webhooks/github": {
+                    "post": {
+                        "requestBody": {
+                            "required": true,
+                            "content": { "application/json": { "schema": { "type": "object" } } }
+                        },
+                        "responses": {
+                            "200": {
+                                "description": "taken",
+                                "content": { "application/json": { "example": { "received": true } } }
+                            }
+                        },
+                        "x-mockforge-verify-webhook": {
+                            "provider": "github",
+                            "secret": "github",
+                            "verify": true
+                        }
+                    }
+                }
+            }
+        }))
+        .unwrap()
+    }
+
+    async fn post_webhook(router: &Router, signature: Option<String>) -> StatusCode {
+        let mut request = HttpRequest::builder()
+            .method("POST")
+            .uri("/webhooks/github")
+            .header("content-type", "application/json");
+        if let Some(signature) = signature {
+            request = request.header("X-Hub-Signature-256", signature);
+        }
+        router
+            .clone()
+            .oneshot(request.body(Body::from(EVENT)).unwrap())
+            .await
+            .unwrap()
+            .status()
+    }
+
+    #[tokio::test]
+    async fn hosted_router_refuses_a_wrong_webhook_signature_and_accepts_the_providers_hmac() {
+        let secrets = HashMap::from([("github".to_string(), SECRET.to_string())]);
+        let router =
+            build_router(ServerConfig::default(), Some(receiver_spec()), false, &secrets, 1024)
+                .unwrap();
+
+        assert_eq!(
+            post_webhook(&router, Some(github_signature("the wrong secret", EVENT))).await,
+            StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(
+            post_webhook(&router, Some(github_signature(SECRET, EVENT))).await,
+            StatusCode::OK
+        );
+    }
+
+    #[tokio::test]
+    async fn hosted_router_caps_webhook_verification_reads_at_the_deployments_body_limit() {
+        let secrets = HashMap::from([("github".to_string(), SECRET.to_string())]);
+        let router =
+            build_router(ServerConfig::default(), Some(receiver_spec()), false, &secrets, 8)
+                .unwrap();
+
+        assert_eq!(
+            post_webhook(&router, Some(github_signature(SECRET, EVENT))).await,
+            StatusCode::PAYLOAD_TOO_LARGE
+        );
+    }
+}
 #[cfg(test)]
 mod stateful_tests {
     use super::*;

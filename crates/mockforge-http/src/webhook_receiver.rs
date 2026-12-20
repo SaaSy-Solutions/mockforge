@@ -39,6 +39,9 @@ use mockforge_contracts::webhooks::receiver::{Switch, Verify, EXTENSION};
 use mockforge_openapi::OpenApiSpec;
 use serde_json::{json, Value};
 
+/// The OpenAPI extension that declares inbound webhook verification.
+pub const VERIFY_WEBHOOK_EXTENSION: &str = EXTENSION;
+
 /// The methods a path item holds an operation under.
 const METHODS: [&str; 8] = [
     "get", "put", "post", "delete", "options", "head", "patch", "trace",
@@ -61,6 +64,8 @@ pub struct Receivers {
     /// The path of each receiver, to its entry.
     paths: Paths<usize>,
     entries: Vec<Entry>,
+    /// The most of a body this layer reads.
+    body_limit: usize,
 }
 
 /// One operation that receives a provider's events.
@@ -129,11 +134,29 @@ impl Receivers {
                 });
             }
         }
-        Ok((!entries.is_empty()).then_some(Self { paths, entries }))
+        Ok((!entries.is_empty()).then_some(Self {
+            paths,
+            entries,
+            body_limit: BODY_LIMIT,
+        }))
     }
 
     /// The layer, over the routes of the spec.
     pub fn layer(self) -> FromFnLayer<Guard, Arc<Receivers>, Taken> {
+        from_fn_with_state(Arc::new(self), guard)
+    }
+
+    /// The layer, reading no more of a body than `body_limit` bytes.
+    ///
+    /// A hosted deployment has a body limit of its own, already enforced
+    /// before the request reaches this layer. Using it here keeps the two
+    /// answers the same rather than letting a larger body be read only for
+    /// verification.
+    pub fn layer_with_body_limit(
+        mut self,
+        body_limit: usize,
+    ) -> FromFnLayer<Guard, Arc<Receivers>, Taken> {
+        self.body_limit = body_limit;
         from_fn_with_state(Arc::new(self), guard)
     }
 
@@ -184,8 +207,10 @@ fn guard(
     Box::pin(async move {
         let path = request.uri().path().to_string();
         match receivers.meeting(request.method().as_str(), &path) {
-            Meets::Receiver(entry) => receive(entry, request, next).await,
-            Meets::Switched(entries) => switched(&entries, request, next).await,
+            Meets::Receiver(entry) => receive(receivers.body_limit, entry, request, next).await,
+            Meets::Switched(entries) => {
+                switched(receivers.body_limit, &entries, request, next).await
+            }
             Meets::Nothing => next.run(request).await,
         }
     })
@@ -194,12 +219,12 @@ fn guard(
 /// A request to a receiver: checked where the setting says so, refused where
 /// it is not the provider's event, and refused where it is a replay and the
 /// setting says so.
-async fn receive(entry: &Entry, request: Request, next: Next) -> Response {
+async fn receive(body_limit: usize, entry: &Entry, request: Request, next: Next) -> Response {
     if !entry.checking() && entry.verify.replay.is_none() {
         return next.run(request).await;
     }
     let (parts, body) = request.into_parts();
-    let bytes = match read(body).await {
+    let bytes = match read(body, body_limit).await {
         Ok(bytes) => bytes,
         Err(response) => return response,
     };
@@ -271,9 +296,9 @@ async fn receive(entry: &Entry, request: Request, next: Next) -> Response {
 
 /// A request a switch names: read for the setting it carries, and answered
 /// as ever.
-async fn switched(entries: &[&Entry], request: Request, next: Next) -> Response {
+async fn switched(body_limit: usize, entries: &[&Entry], request: Request, next: Next) -> Response {
     let (parts, body) = request.into_parts();
-    let bytes = match read(body).await {
+    let bytes = match read(body, body_limit).await {
         Ok(bytes) => bytes,
         Err(response) => return response,
     };
@@ -306,8 +331,8 @@ async fn switched(entries: &[&Entry], request: Request, next: Next) -> Response 
 }
 
 /// The body of a request, whole.
-async fn read(body: Body) -> Result<Bytes, Response> {
-    to_bytes(body, BODY_LIMIT).await.map_err(|error| {
+async fn read(body: Body, body_limit: usize) -> Result<Bytes, Response> {
+    to_bytes(body, body_limit).await.map_err(|error| {
         tracing::warn!("A webhook could not be read: {error}");
         (StatusCode::PAYLOAD_TOO_LARGE, "the body is too large to be checked").into_response()
     })

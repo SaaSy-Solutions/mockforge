@@ -76,6 +76,7 @@ pub mod platform_signing;
 pub mod redis;
 pub mod routes;
 pub mod run_queue;
+pub mod secret_crypto;
 pub mod sso_domain;
 pub mod storage;
 /// Storage trait + backends now live in `mockforge-registry-core`.
