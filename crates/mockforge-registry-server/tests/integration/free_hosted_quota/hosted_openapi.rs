@@ -51,10 +51,7 @@ async fn hosted_openapi_ignores_process_and_constructor_validation_overrides() {
     // Hosted mocks expand only the safe allowlist (uuid, now; #1923). Any
     // other token, such as an env lookup, stays verbatim.
     let literal = body["literal"].as_str().unwrap();
-    assert!(
-        uuid::Uuid::parse_str(literal).is_ok(),
-        "{{{{uuid}}}} should expand, got {literal}"
-    );
+    assert!(Uuid::parse_str(literal).is_ok(), "{{{{uuid}}}} should expand, got {literal}");
     assert_eq!(body["untouched"], json!("{{env.HOME}}"));
     for path in [
         "/ai/generate-spec",
