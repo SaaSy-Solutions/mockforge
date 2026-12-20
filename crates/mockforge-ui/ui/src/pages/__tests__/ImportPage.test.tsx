@@ -841,6 +841,118 @@ describe('ImportPage', () => {
       );
     });
 
+    const cloudService = {
+      id: 'svc-existing',
+      org_id: 'org-1',
+      workspace_id: 'ws-1',
+      name: 'Existing Claims Service',
+      description: '',
+      base_url: '',
+      enabled: true,
+      tags: [],
+      routes: [],
+      created_by: 'user-1',
+      created_at: '2024-01-01T10:00:00Z',
+      updated_at: '2024-01-01T10:00:00Z',
+    };
+
+    const mockCloudEndpoints = (importResult: unknown) => {
+      vi.mocked(authenticatedFetch).mockImplementation(async (input) => {
+        const url = String(input);
+        if (url.startsWith('/api/v1/services')) {
+          return jsonResponse([cloudService]);
+        }
+        if (url === '/api/v1/import/preview') {
+          return jsonResponse(openApiPreview);
+        }
+        return jsonResponse(importResult);
+      });
+    };
+
+    const cloudImportCall = () => {
+      const call = vi.mocked(authenticatedFetch).mock.calls.find(
+        ([url]) => url === '/api/v1/workspaces/ws-1/import',
+      );
+      expect(call).toBeDefined();
+      const init = call?.[1] as RequestInit;
+      return JSON.parse(String(init.body)) as Record<string, unknown>;
+    };
+
+    it('offers a new service target named after the spec in cloud mode', async () => {
+      vi.stubEnv('VITE_API_BASE_URL', 'https://api.example.com');
+      mockCloudEndpoints({ success: true, imported: 3, warnings: [] });
+      const { useWorkspaceStore } = await import('../../stores/useWorkspaceStore');
+      useWorkspaceStore.setState({ activeWorkspace: { id: 'ws-1', name: 'Dana QA' } as never });
+      render(<ImportPage />, { wrapper: createWrapper() });
+      await openPreview();
+      fireEvent.click(screen.getByText('Preview Routes'));
+
+      await waitFor(() => expect(screen.getByText('Generated Routes (3)')).toBeInTheDocument());
+
+      expect(screen.getByLabelText('Add to service')).toHaveValue('new-service');
+      expect(screen.getByLabelText('New service name')).toHaveValue('Claims Processing API');
+    });
+
+    it('sends an existing service target in cloud mode', async () => {
+      vi.stubEnv('VITE_API_BASE_URL', 'https://api.example.com');
+      mockCloudEndpoints({
+        success: true,
+        imported: 3,
+        warnings: [],
+        service_id: 'svc-existing',
+        routes_added: 3,
+        routes_skipped: 0,
+      });
+      const { useWorkspaceStore } = await import('../../stores/useWorkspaceStore');
+      useWorkspaceStore.setState({ activeWorkspace: { id: 'ws-1', name: 'Dana QA' } as never });
+      render(<ImportPage />, { wrapper: createWrapper() });
+      await openPreview();
+      fireEvent.click(screen.getByText('Preview Routes'));
+      await waitFor(() => expect(screen.getByText(/Import 3 Routes/)).toBeEnabled());
+
+      fireEvent.change(await screen.findByLabelText('Add to service'), {
+        target: { value: 'svc-existing' },
+      });
+      fireEvent.click(screen.getByText(/Import 3 Routes/));
+
+      await waitFor(() => expect(cloudImportCall()).toMatchObject({ service_id: 'svc-existing' }));
+      expect(cloudImportCall()).not.toHaveProperty('new_service_name');
+    });
+
+    it('links the service named in the success message and reports skipped routes', async () => {
+      vi.stubEnv('VITE_API_BASE_URL', 'https://api.example.com');
+      mockCloudEndpoints({
+        success: true,
+        imported: 3,
+        warnings: [],
+        service_id: 'svc-created',
+        routes_added: 2,
+        routes_skipped: 1,
+      });
+      const { useWorkspaceStore } = await import('../../stores/useWorkspaceStore');
+      useWorkspaceStore.setState({ activeWorkspace: { id: 'ws-1', name: 'Dana QA' } as never });
+      render(<ImportPage />, { wrapper: createWrapper() });
+      await openPreview();
+      fireEvent.click(screen.getByText('Preview Routes'));
+      await waitFor(() => expect(screen.getByText(/Import 3 Routes/)).toBeEnabled());
+      fireEvent.click(screen.getByText(/Import 3 Routes/));
+
+      await waitFor(() =>
+        expect(cloudImportCall()).toMatchObject({ new_service_name: 'Claims Processing API' }),
+      );
+      expect(cloudImportCall()).not.toHaveProperty('service_id');
+      const notice = await screen.findByRole('status');
+      expect(notice).toHaveTextContent('2 routes added to service Claims Processing API');
+      expect(notice).toHaveTextContent('1 skipped');
+      expect(screen.getByRole('link', { name: 'Claims Processing API' })).toHaveAttribute(
+        'href',
+        '/services',
+      );
+      expect(toast.success).toHaveBeenCalledWith(
+        '2 routes added to service Claims Processing API (1 skipped).',
+      );
+    });
+
     it('imports into the active workspace in cloud mode', async () => {
       vi.stubEnv('VITE_API_BASE_URL', 'https://api.example.com');
       vi.mocked(authenticatedFetch).mockImplementation(async (url) =>
@@ -871,10 +983,12 @@ describe('ImportPage', () => {
             body: JSON.stringify({
               format: 'openapi',
               data: claimsApiSpec,
+              filename: '',
               base_url: undefined,
               environment: undefined,
               selected_routes: [0, 1, 2],
               create_folders: false,
+              new_service_name: 'Claims Processing API',
             }),
           }),
         ),
@@ -904,17 +1018,38 @@ describe('ImportPage', () => {
       expect(toast.success).toHaveBeenCalledWith('Imported 2 requests into workspace Dana QA.');
     });
 
-    it('explains that import history is unavailable in the hosted app', () => {
+    it('reads import history for the active workspace in cloud mode', async () => {
       vi.stubEnv('VITE_API_BASE_URL', 'https://api.example.com');
+      vi.mocked(useImportHistory).mockReturnValue({
+        data: {
+          total: 1,
+          imports: [
+            {
+              id: 'cloud-1',
+              format: 'openapi',
+              filename: 'claims-api.yaml',
+              timestamp: '2024-01-03T10:00:00Z',
+              success: true,
+              routeCount: 2,
+              routes_count: 2,
+              routes_skipped: 1,
+              service_id: 'svc-created',
+            },
+          ],
+        },
+        isLoading: false,
+        error: null,
+      } as never);
+      const { useWorkspaceStore } = await import('../../stores/useWorkspaceStore');
+      useWorkspaceStore.setState({ activeWorkspace: { id: 'ws-1', name: 'Dana QA' } as never });
       render(<ImportPage />, { wrapper: createWrapper() });
 
       fireEvent.click(screen.getByRole('button', { name: 'History' }));
 
-      expect(screen.getByText('Import History Unavailable')).toBeInTheDocument();
-      expect(
-        screen.getByText(/Import history is not available in the hosted app yet/),
-      ).toBeInTheDocument();
-      expect(vi.mocked(useImportHistory)).not.toHaveBeenCalled();
+      expect(vi.mocked(useImportHistory)).toHaveBeenCalledWith('ws-1');
+      expect(screen.getByText('claims-api.yaml')).toBeInTheDocument();
+      expect(screen.getByText('Skipped: 1')).toBeInTheDocument();
+      expect(screen.queryByText('Clear History')).not.toBeInTheDocument();
     });
   });
 

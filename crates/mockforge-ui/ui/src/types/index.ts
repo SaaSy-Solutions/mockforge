@@ -1039,6 +1039,12 @@ export interface ImportResponse {
   error?: string;
   /** How many workspace requests the server created. */
   imported?: number;
+  /** Service that received routes in cloud mode. */
+  service_id?: string;
+  /** How many service routes the server added in cloud mode. */
+  routes_added?: number;
+  /** How many service routes were already present in cloud mode. */
+  routes_skipped?: number;
   /** What the server says about an import that worked. */
   message?: string;
   spec?: ImportSpecInfo;
@@ -1047,9 +1053,12 @@ export interface ImportResponse {
 export interface ImportToWorkspaceRequest {
   format: string;
   data: string;
+  filename?: string;
   folder_id?: string;
   create_folders?: boolean;
   selected_routes?: number[];
+  service_id?: string;
+  new_service_name?: string;
 }
 
 export interface ImportHistoryEntry {
@@ -1065,6 +1074,10 @@ export interface ImportHistoryEntry {
   environment?: string;
   base_url?: string;
   error_message?: string;
+  /** Cloud-only: service that received the imported routes. */
+  service_id?: string;
+  /** Cloud-only: routes already present on the target service. */
+  routes_skipped?: number;
 }
 
 export interface ImportHistoryResponse {

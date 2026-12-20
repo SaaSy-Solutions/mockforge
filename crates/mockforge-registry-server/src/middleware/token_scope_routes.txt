@@ -308,6 +308,7 @@ POST /api/v1/workspaces/{workspace_id}/requests deploy:mocks
 DELETE /api/v1/workspaces/{workspace_id}/requests/{request_id} deploy:mocks
 POST /api/v1/import/preview deploy:mocks
 POST /api/v1/workspaces/{workspace_id}/import deploy:mocks
+GET /api/v1/workspaces/{workspace_id}/import-history deploy:mocks
 POST /api/v1/workspaces/{workspace_id}/autocomplete deploy:mocks
 POST /api/v1/workspaces/{workspace_id}/requests/{request_id}/execute deploy:mocks
 GET /api/v1/workspaces/{workspace_id}/requests/{request_id}/history deploy:mocks

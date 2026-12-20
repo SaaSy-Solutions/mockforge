@@ -1,5 +1,5 @@
 import { logger } from '@/utils/logger';
-import React, { useState, useCallback } from 'react';
+import React, { useState, useCallback, useEffect } from 'react';
 import { Upload, FileText, FileJson, Code, Globe, CheckCircle, XCircle, Eye, Download, History, Trash2, Clock, File, ClipboardPaste } from 'lucide-react';
 import {
   useImportPostman,
@@ -12,6 +12,7 @@ import {
 } from '../hooks/useApi';
 import { isCloudMode } from '../utils/cloudMode';
 import { useWorkspaceStore } from '../stores/useWorkspaceStore';
+import { cloudServicesApi } from '../services/api/cloudServices';
 import { authenticatedFetch } from '../utils/apiClient';
 import {
   PageHeader,
@@ -21,7 +22,9 @@ import {
   Card,
   Badge,
   EmptyState,
+  Input,
   Label,
+  Select,
   Textarea,
 } from '../components/ui/DesignSystem';
 import {
@@ -30,6 +33,7 @@ import {
   TabsList,
   TabsTrigger,
 } from '../components/ui/Tabs';
+import { useQuery } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import type { ImportRequest, ImportResponse, ImportHistoryEntry } from '../services/api';
 import type { ImportRoute } from '../types';
@@ -104,14 +108,18 @@ async function cloudImport(
   format: ImportFormat,
   request: ImportRequest,
   selectedRoutes: number[] | undefined,
+  serviceTarget: { serviceId?: string; newServiceName?: string },
 ): Promise<CloudImportResult> {
   const body = {
     format,
     data: request.content,
+    filename: request.filename,
     base_url: request.base_url,
     environment: request.environment,
     selected_routes: selectedRoutes,
     create_folders: false,
+    service_id: serviceTarget.serviceId,
+    new_service_name: serviceTarget.newServiceName,
   };
   const resp = await authenticatedFetch(
     `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/import`,
@@ -125,12 +133,22 @@ async function cloudImport(
     const text = await resp.text().catch(() => '');
     throw new Error(`Cloud import failed: ${resp.status} ${text}`);
   }
-  const cloud = (await resp.json()) as { success: boolean; imported: number; warnings: string[] };
+  const cloud = (await resp.json()) as {
+    success: boolean;
+    imported: number;
+    warnings: string[];
+    service_id?: string;
+    routes_added?: number;
+    routes_skipped?: number;
+  };
   return {
     success: cloud.success,
     routes: [],
     warnings: cloud.warnings,
     imported: cloud.imported,
+    service_id: cloud.service_id,
+    routes_added: cloud.routes_added,
+    routes_skipped: cloud.routes_skipped,
   };
 }
 
@@ -373,8 +391,16 @@ function RoutePreview({ routes, onToggleRoute, selectedRoutes }: RoutePreviewPro
   );
 }
 
-function ImportHistory({ onHistoryEntryClick }: { onHistoryEntryClick?: (entry: ImportHistoryEntry) => void }) {
-  const { data: history, isLoading, error } = useImportHistory();
+function ImportHistory({
+  cloud,
+  workspaceId,
+  onHistoryEntryClick,
+}: {
+  cloud: boolean;
+  workspaceId?: string;
+  onHistoryEntryClick?: (entry: ImportHistoryEntry) => void;
+}) {
+  const { data: history, isLoading, error } = useImportHistory(workspaceId);
   const clearHistory = useClearImportHistory();
 
   const formatTimestamp = (timestamp: string) => {
@@ -396,6 +422,16 @@ function ImportHistory({ onHistoryEntryClick }: { onHistoryEntryClick?: (entry: 
         return <File className="h-4 w-4 text-muted-foreground" />;
     }
   };
+
+  if (cloud && !workspaceId) {
+    return (
+      <EmptyState
+        icon={<History className="h-8 w-8" />}
+        title="Select a Workspace"
+        description="Choose an active workspace to read its cloud import history."
+      />
+    );
+  }
 
   if (isLoading) {
     return (
@@ -436,15 +472,17 @@ function ImportHistory({ onHistoryEntryClick }: { onHistoryEntryClick?: (entry: 
     <div className="space-y-4">
       <div className="flex items-center justify-between">
         <h3 className="text-lg font-medium">Import History ({total})</h3>
-        <Button
-          variant="outline"
-          size="sm"
-          onClick={() => clearHistory.mutate()}
-          loading={clearHistory.isPending}
-        >
-          <Trash2 className="h-4 w-4 mr-2" />
-          Clear History
-        </Button>
+        {!cloud && (
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => clearHistory.mutate()}
+            loading={clearHistory.isPending}
+          >
+            <Trash2 className="h-4 w-4 mr-2" />
+            Clear History
+          </Button>
+        )}
       </div>
 
       <div className="space-y-3 max-h-96 overflow-y-auto">
@@ -477,7 +515,10 @@ function ImportHistory({ onHistoryEntryClick }: { onHistoryEntryClick?: (entry: 
                   </div>
 
                   <div className="flex items-center space-x-4 text-sm">
-                    <span>Routes: {entry.routes_count}</span>
+                    <span>Routes: {entry.routes_count ?? entry.routeCount ?? 0}</span>
+                    {(entry.routes_skipped ?? 0) > 0 && (
+                      <span>Skipped: {entry.routes_skipped}</span>
+                    )}
                     {(entry.variables_count ?? 0) > 0 && (
                       <span>Variables: {entry.variables_count}</span>
                     )}
@@ -532,6 +573,12 @@ type SpecSource = 'upload' | 'paste';
 interface ImportNotice {
   type: 'success' | 'error';
   text: string;
+  serviceLink?: {
+    href: string;
+    label: string;
+    before: string;
+    after: string;
+  };
 }
 
 function cloudImportSuccessMessage(
@@ -543,6 +590,20 @@ function cloudImportSuccessMessage(
   const noun = imported === 1 ? 'request' : 'requests';
   return `Imported ${imported} ${noun} into ${destination}.`;
 }
+
+function cloudServiceImportMessage(
+  added: number,
+  serviceName: string,
+  skipped: number,
+): { before: string; after: string; text: string } {
+  const noun = added === 1 ? 'route' : 'routes';
+  const skippedText = skipped > 0 ? ` (${skipped} skipped)` : '';
+  const before = `${added} ${noun} added to service `;
+  const after = `${skippedText}.`;
+  return { before, after, text: `${before}${serviceName}${after}` };
+}
+
+const NEW_SERVICE_TARGET = 'new-service';
 
 interface SpecPasteProps {
   value: string;
@@ -584,6 +645,8 @@ export function ImportPage() {
   const [selectedRoutes, setSelectedRoutes] = useState<Set<number>>(new Set());
   const [specSource, setSpecSource] = useState<SpecSource>('upload');
   const [importNotice, setImportNotice] = useState<ImportNotice | null>(null);
+  const [serviceTarget, setServiceTarget] = useState<string>(NEW_SERVICE_TARGET);
+  const [newServiceName, setNewServiceName] = useState('');
 
   const previewImport = usePreviewImport();
   const importPostman = useImportPostman();
@@ -592,6 +655,20 @@ export function ImportPage() {
   const importOpenApi = useImportOpenApi();
   const activeWorkspace = useWorkspaceStore(state => state.activeWorkspace);
   const cloud = isCloudMode();
+  const servicesQuery = useQuery({
+    queryKey: ['cloud-services', 'import-targets'],
+    queryFn: () => cloudServicesApi.list(),
+    enabled: cloud,
+    staleTime: 30000,
+  });
+  const serviceOptions = Array.isArray(servicesQuery.data) ? servicesQuery.data : [];
+  const specTitle = previewResult?.spec?.title?.trim() ?? '';
+
+  useEffect(() => {
+    if (specTitle) {
+      setNewServiceName(specTitle);
+    }
+  }, [specTitle]);
 
   // The History tab holds no document, so there is nothing to preview or import on it.
   const activeFormat = activeTab === 'history' ? null : activeTab;
@@ -612,6 +689,7 @@ export function ImportPage() {
     setPreviewError(null);
     setSelectedRoutes(new Set());
     setImportNotice(null);
+    setNewServiceName('');
   }, []);
 
   const handleFileSelect = useCallback((content: string, fileName: string) => {
@@ -665,17 +743,37 @@ export function ImportPage() {
     try {
       let result: ImportResponse;
       let cloudResult: CloudImportResult | null = null;
+      let targetServiceName: string | null = null;
 
       if (cloud) {
         if (!activeWorkspace) {
           toast.error('Select an active workspace before importing in cloud mode');
           return;
         }
+        let serviceTargetPayload: { serviceId?: string; newServiceName?: string };
+        if (serviceTarget === NEW_SERVICE_TARGET) {
+          const name = newServiceName.trim();
+          if (!name) {
+            toast.error('Name the new service before importing');
+            return;
+          }
+          serviceTargetPayload = { newServiceName: name };
+          targetServiceName = name;
+        } else {
+          const service = serviceOptions.find((candidate) => candidate.id === serviceTarget);
+          if (!service) {
+            toast.error('Select the service these routes belong to');
+            return;
+          }
+          serviceTargetPayload = { serviceId: service.id };
+          targetServiceName = service.name;
+        }
         cloudResult = await cloudImport(
           activeWorkspace.id,
           activeFormat,
           request,
           Array.from(selectedRoutes),
+          serviceTargetPayload,
         );
         result = cloudResult;
       } else {
@@ -698,9 +796,26 @@ export function ImportPage() {
       }
 
       if (result.success) {
-        const cloudSuccessText = cloudResult
-          ? cloudImportSuccessMessage(cloudResult.imported, activeWorkspace)
-          : null;
+        let cloudSuccessText: string | null = null;
+        let serviceLink: ImportNotice['serviceLink'];
+        if (cloudResult) {
+          if (cloudResult.service_id && targetServiceName) {
+            const message = cloudServiceImportMessage(
+              cloudResult.routes_added ?? 0,
+              targetServiceName,
+              cloudResult.routes_skipped ?? 0,
+            );
+            cloudSuccessText = message.text;
+            serviceLink = {
+              href: '/services',
+              label: targetServiceName,
+              before: message.before,
+              after: message.after,
+            };
+          } else {
+            cloudSuccessText = cloudImportSuccessMessage(cloudResult.imported, activeWorkspace);
+          }
+        }
         toast?.success(
           cloudSuccessText ?? `Successfully imported ${selectedRoutes.size} routes!`,
         );
@@ -714,6 +829,7 @@ export function ImportPage() {
             cloudSuccessText ??
             result.message ??
             `Successfully imported ${selectedRoutes.size} routes into MockForge.`,
+          serviceLink,
         });
       } else {
         toast?.error(`Import failed: ${result.error}`);
@@ -738,7 +854,13 @@ export function ImportPage() {
   };
 
   const isPreviewDisabled = !fileContent || previewImport.isPending;
+  const serviceTargetIncomplete = cloud && (
+    serviceTarget === NEW_SERVICE_TARGET
+      ? newServiceName.trim().length === 0
+      : !serviceOptions.some((service) => service.id === serviceTarget)
+  );
   const isImportDisabled = !previewResult?.success || selectedRoutes.size === 0 ||
+    serviceTargetIncomplete ||
     importPostman.isPending || importInsomnia.isPending || importCurl.isPending ||
     importOpenApi.isPending;
   const isImporting = importPostman.isPending || importInsomnia.isPending ||
@@ -931,6 +1053,64 @@ export function ImportPage() {
             title="Import Routes"
             subtitle="Import the selected routes into MockForge"
           >
+            {cloud && (
+              <div className="mb-4 grid grid-cols-1 gap-4 md:grid-cols-2">
+                <div>
+                  <Label htmlFor="import-service-target" className="text-sm">
+                    Add to service
+                  </Label>
+                  <Select
+                    id="import-service-target"
+                    value={serviceTarget}
+                    onChange={(event) => setServiceTarget(event.target.value)}
+                    aria-describedby="import-service-target-hint"
+                  >
+                    <option value={NEW_SERVICE_TARGET}>New service</option>
+                    {serviceOptions.map((service) => (
+                      <option key={service.id} value={service.id}>{service.name}</option>
+                    ))}
+                  </Select>
+                  <div id="import-service-target-hint" className="mt-1 text-xs text-muted-foreground">
+                    {servicesQuery.isLoading ? (
+                      'Loading services…'
+                    ) : servicesQuery.isError ? (
+                      <span>
+                        Existing services could not be loaded. You can still create a new service.{' '}
+                        <button
+                          type="button"
+                          className="underline underline-offset-2"
+                          onClick={() => void servicesQuery.refetch()}
+                        >
+                          Retry
+                        </button>
+                      </span>
+                    ) : (
+                      'Routes are also saved as workspace requests.'
+                    )}
+                  </div>
+                </div>
+
+                {serviceTarget === NEW_SERVICE_TARGET && (
+                  <div>
+                    <Label htmlFor="new-service-name" className="text-sm">
+                      New service name
+                    </Label>
+                    <Input
+                      id="new-service-name"
+                      value={newServiceName}
+                      onChange={(event) => setNewServiceName(event.target.value)}
+                      aria-describedby="new-service-name-hint"
+                    />
+                    <p id="new-service-name-hint" className="mt-1 text-xs text-muted-foreground">
+                      {newServiceName.trim()
+                        ? 'Created in the active workspace.'
+                        : 'Service name is required.'}
+                    </p>
+                  </div>
+                )}
+              </div>
+            )}
+
             <div className="flex items-center space-x-4">
               <Button
                 onClick={handleImport}
@@ -951,7 +1131,19 @@ export function ImportPage() {
             {importNotice && (
               <div role={importNotice.type === 'error' ? 'alert' : 'status'} className="mt-4">
                 <Alert type={importNotice.type}>
-                  <p className="whitespace-pre-wrap break-words">{importNotice.text}</p>
+                  <p className="whitespace-pre-wrap break-words">
+                    {importNotice.serviceLink ? (
+                      <>
+                        {importNotice.serviceLink.before}
+                        <a href={importNotice.serviceLink.href} className="underline underline-offset-2">
+                          {importNotice.serviceLink.label}
+                        </a>
+                        {importNotice.serviceLink.after}
+                      </>
+                    ) : (
+                      importNotice.text
+                    )}
+                  </p>
                 </Alert>
               </div>
             )}
@@ -964,15 +1156,7 @@ export function ImportPage() {
             title="Import History"
             subtitle="View and manage your previous import activities"
           >
-            {cloud ? (
-              <EmptyState
-                icon={<History className="h-8 w-8" />}
-                title="Import History Unavailable"
-                description="Import history is not available in the hosted app yet. Imported collections are saved as requests in the selected workspace."
-              />
-            ) : (
-              <ImportHistory />
-            )}
+            <ImportHistory cloud={cloud} workspaceId={cloud ? activeWorkspace?.id : undefined} />
           </Section>
         </TabsContent>
       </Tabs>

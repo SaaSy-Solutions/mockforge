@@ -1039,6 +1039,7 @@ pub fn create_router(state: AppState) -> Router<AppState> {
         // Import + autocomplete
         .route("/api/v1/import/preview", post(handlers::workspace_import::preview_import))
         .route("/api/v1/workspaces/{workspace_id}/import", post(handlers::workspace_import::import_to_workspace))
+        .route("/api/v1/workspaces/{workspace_id}/import-history", get(handlers::workspace_import::list_import_history))
         .route("/api/v1/workspaces/{workspace_id}/autocomplete", post(handlers::workspace_import::autocomplete))
         // Request execution + history
         .route("/api/v1/workspaces/{workspace_id}/requests/{request_id}/execute", post(handlers::workspace_request_execute::execute_request))
