@@ -349,6 +349,7 @@ pub fn create_router(state: AppState) -> Router<AppState> {
         .route("/api/v1/hosted-mocks/{deployment_id}/set-domain", post(handlers::hosted_mocks::set_domain))
         .route("/api/v1/hosted-mocks/{deployment_id}/custom-domain", get(handlers::hosted_mocks::get_custom_domain))
         .route("/api/v1/hosted-mocks/{deployment_id}/webhook-secrets", get(handlers::hosted_mock_webhook_secrets::list_webhook_secrets))
+        .route("/api/v1/hosted-mocks/{deployment_id}/webhook-simulations", post(handlers::hosted_mock_webhook_simulations::simulate_webhooks))
         .route("/api/v1/hosted-mocks/{deployment_id}/validation-overlay", get(handlers::hosted_mock_validation_overlay::get_validation_overlay).put(handlers::hosted_mock_validation_overlay::put_validation_overlay))
         .route("/api/v1/hosted-mocks/{deployment_id}/webhook-secrets/{name}", put(handlers::hosted_mock_webhook_secrets::put_webhook_secret).delete(handlers::hosted_mock_webhook_secrets::delete_webhook_secret))
         .route("/api/v1/hosted-mocks/{deployment_id}/custom-domain", delete(handlers::hosted_mocks::clear_custom_domain))

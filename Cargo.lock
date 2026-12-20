@@ -9783,6 +9783,7 @@ dependencies = [
  "mockforge-analytics",
  "mockforge-bench",
  "mockforge-collab",
+ "mockforge-contracts",
  "mockforge-core",
  "mockforge-federation",
  "mockforge-http",

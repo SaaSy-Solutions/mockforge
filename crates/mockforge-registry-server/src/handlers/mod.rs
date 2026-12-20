@@ -27,6 +27,7 @@ pub(crate) mod hosted_capacity;
 pub mod hosted_mock_overrides;
 pub mod hosted_mock_validation_overlay;
 pub mod hosted_mock_webhook_secrets;
+pub mod hosted_mock_webhook_simulations;
 pub mod hosted_mocks;
 pub mod incidents;
 pub mod internal_contract_diff;

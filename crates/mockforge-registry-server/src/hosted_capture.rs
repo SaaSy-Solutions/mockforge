@@ -7,7 +7,7 @@ use sqlx::PgPool;
 use tokio::sync::mpsc;
 use uuid::Uuid;
 
-const BODY_LIMIT: usize = 16 * 1024;
+pub(crate) const BODY_LIMIT: usize = 16 * 1024;
 const CHANNEL_CAPACITY: usize = 10_000;
 
 #[derive(Debug, Clone)]
@@ -27,6 +27,7 @@ pub struct HostedCaptureEvent {
     pub response_body: Option<String>,
     pub response_size_bytes: i64,
     pub occurred_at: chrono::DateTime<Utc>,
+    pub source: String,
 }
 
 #[cfg(test)]
@@ -47,6 +48,7 @@ pub(crate) fn test_event(deployment_id: Uuid, org_id: Uuid) -> HostedCaptureEven
         response_body: None,
         response_size_bytes: 0,
         occurred_at: Utc::now(),
+        source: "hosted".to_string(),
     }
 }
 
@@ -55,10 +57,14 @@ pub fn channel() -> (mpsc::Sender<HostedCaptureEvent>, mpsc::Receiver<HostedCapt
 }
 
 pub fn capture_headers(headers: &HeaderMap) -> String {
+    capture_headers_redacting(headers, &[])
+}
+
+pub fn capture_headers_redacting(headers: &HeaderMap, additional: &[&str]) -> String {
     let mut result = Map::new();
     for (name, value) in headers {
         let name_lower = name.as_str().to_ascii_lowercase();
-        let rendered = if should_redact(&name_lower) {
+        let rendered = if should_redact(&name_lower, additional) {
             "[redacted]".to_string()
         } else {
             value.to_str().unwrap_or("[binary]").to_string()
@@ -68,9 +74,10 @@ pub fn capture_headers(headers: &HeaderMap) -> String {
     Value::Object(result).to_string()
 }
 
-fn should_redact(name: &str) -> bool {
+fn should_redact(name: &str, additional: &[&str]) -> bool {
     matches!(name, "authorization" | "cookie" | "set-cookie" | "x-api-key")
         || ["token", "secret", "key"].iter().any(|needle| name.contains(needle))
+        || additional.iter().any(|extra| name == extra.to_ascii_lowercase())
 }
 
 pub fn capture_body(headers: &HeaderMap, body: &[u8]) -> Option<String> {
@@ -152,6 +159,7 @@ pub async fn persist_event(pool: &PgPool, event: HostedCaptureEvent) -> Result<(
     let period = NaiveDate::from_ymd_opt(event.occurred_at.year(), event.occurred_at.month(), 1)
         .expect("valid month start");
     let response_bytes = event.response_size_bytes;
+    let source = event.source.clone();
     crate::store::with_org_context(pool, event.org_id, move |tx| {
         Box::pin(async move {
             let inserted = sqlx::query(
@@ -160,7 +168,7 @@ pub async fn persist_event(pool: &PgPool, event: HostedCaptureEvent) -> Result<(
                  query_params, request_headers, request_body, request_body_encoding, status_code,
                  response_status_code, response_headers, response_body, response_body_encoding,
                  duration_ms, response_size_bytes, response_timestamp, source)
-                VALUES ($1,$2,$3,'http',$4,$5,$6,$7,$8,$9,'utf8',$10,$10,$11,$12,'utf8',$13,$14,$4,'hosted')
+                VALUES ($1,$2,$3,'http',$4,$5,$6,$7,$8,$9,'utf8',$10,$10,$11,$12,'utf8',$13,$14,$4,$15)
                 ON CONFLICT (deployment_id, capture_id) DO NOTHING"#,
             )
             .bind(event.deployment_id)
@@ -177,10 +185,13 @@ pub async fn persist_event(pool: &PgPool, event: HostedCaptureEvent) -> Result<(
             .bind(event.response_body)
             .bind(event.latency_ms)
             .bind(response_bytes)
+            .bind(&source)
             .execute(&mut **tx)
             .await?.rows_affected() == 1;
 
-            if !inserted {
+            // Only inbound traffic served by the mock counts toward its
+            // request metrics. Outbound simulations are logged, not served.
+            if !inserted || source != "hosted" {
                 return Ok(());
             }
 
@@ -258,6 +269,24 @@ mod tests {
         assert_eq!(capture_body(&headers, &vec![b'a'; BODY_LIMIT + 5]).unwrap().len(), BODY_LIMIT);
         headers.insert("content-type", "application/octet-stream".parse().unwrap());
         assert!(capture_body(&headers, b"binary").is_none());
+    }
+
+    #[test]
+    fn webhook_simulation_signature_header_is_explicitly_redacted() {
+        let mut map = HeaderMap::new();
+        map.insert("stripe-signature", "t=1,v1=abc".parse().unwrap());
+        map.insert("content-type", "application/json".parse().unwrap());
+        let value: Value =
+            serde_json::from_str(&capture_headers_redacting(&map, &["stripe-signature"])).unwrap();
+        assert_eq!(value["stripe-signature"], "[redacted]");
+        assert_eq!(value["content-type"], "application/json");
+    }
+
+    #[test]
+    fn webhook_simulation_capture_source_can_be_set() {
+        let mut event = test_event(Uuid::new_v4(), Uuid::new_v4());
+        event.source = "webhook_simulation".to_string();
+        assert_eq!(event.source, "webhook_simulation");
     }
 
     #[test]
