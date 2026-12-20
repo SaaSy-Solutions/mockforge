@@ -69,6 +69,8 @@ import {
   InputLabel,
   Select,
   MenuItem,
+  Checkbox,
+  FormControlLabel,
 } from '@mui/material';
 import {
   Add as AddIcon,
@@ -242,6 +244,7 @@ export const HostedMocksPage: React.FC = () => {
   // Hosted deployments serve HTTP only today. Non-HTTP protocols stay visible
   // as coming-soon options, but cannot be selected or sent (#1925).
   const [selectedProtocol, setSelectedProtocol] = useState<DeploymentProtocol>('http');
+  const [enforceAuth, setEnforceAuth] = useState(true);
 
   const protocolOptions: Array<{ id: DeploymentProtocol; label: string; hint: string }> = [
     { id: 'http', label: 'HTTP', hint: 'HTTP service on port 3000' },
@@ -702,6 +705,7 @@ export const HostedMocksPage: React.FC = () => {
         project_id: formData.project_id || undefined,
         workspace_id: deployWorkspaceId || undefined,
         enabled_protocols: enabledProtocols,
+        enforce_auth: enforceAuth,
       };
 
       const response = await fetch('/api/v1/hosted-mocks', { credentials: 'include', method: 'POST',
@@ -1103,7 +1107,7 @@ export const HostedMocksPage: React.FC = () => {
             <Button
               variant="contained"
               startIcon={<AddIcon />}
-              onClick={() => { setSlugEdited(false); setCreateModalOpen(true); }}
+              onClick={() => { setSlugEdited(false); setEnforceAuth(true); setCreateModalOpen(true); }}
             >
               Deploy Mock
             </Button>
@@ -1149,7 +1153,7 @@ export const HostedMocksPage: React.FC = () => {
                         title="No deployments yet"
                         description="Deploy an OpenAPI spec or workspace to get a public URL with health checks, logs and traffic metrics."
                         action={
-                          <Button variant="contained" startIcon={<AddIcon />} onClick={() => setCreateModalOpen(true)}>
+                          <Button variant="contained" startIcon={<AddIcon />} onClick={() => { setEnforceAuth(true); setCreateModalOpen(true); }}>
                             Deploy your first mock
                           </Button>
                         }
@@ -1395,6 +1399,11 @@ export const HostedMocksPage: React.FC = () => {
 
             <DeploymentWorkspaceSelect value={deployWorkspaceId} disabled={creating}
               onChange={setPickedWorkspaceId} />
+
+            <FormControlLabel
+              control={<Checkbox checked={enforceAuth} onChange={(event) => setEnforceAuth(event.target.checked)} />}
+              label="Require the API credentials declared in the spec"
+            />
 
             <FormControl fullWidth>
               <InputLabel id="hosted-mock-region-label">Region</InputLabel>

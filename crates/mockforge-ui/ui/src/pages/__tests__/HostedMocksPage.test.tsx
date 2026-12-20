@@ -72,6 +72,14 @@ describe('Hosted mock deployment form', () => {
     expect(JSON.parse(String(create?.[1]?.body)).enabled_protocols).toEqual(['http']);
   });
 
+  it('requires spec-declared API credentials by default and allows opting out', async () => {
+    const dialog = await openDeployDialog();
+    const auth = within(dialog).getByRole('checkbox', { name: 'Require the API credentials declared in the spec' });
+    expect(auth).toBeChecked();
+    await userEvent.click(auth);
+    expect(auth).not.toBeChecked();
+  });
+
   it('does not show a paid capability banner when only Fly protocols are unavailable', async () => {
     vi.mocked(fetch).mockImplementation(async (url) => new Response(JSON.stringify(
       url === '/api/v1/hosted-mocks/capabilities'
@@ -477,6 +485,18 @@ describe('Hosted mock deploy workspace', () => {
     await userEvent.selectOptions(picker, ORDERS.id);
 
     expect((await deploy(dialog)).workspace_id).toBe(ORDERS.id);
+  });
+
+  it('sends auth enforcement enabled by default and respects opting out', async () => {
+    const { dialog } = await openDeployDialogIn();
+    expect((await deploy(dialog)).enforce_auth).toBe(true);
+
+    await userEvent.click(await screen.findByRole('button', { name: 'Deploy Mock' }));
+    const secondDialog = screen.getByRole('dialog');
+    await userEvent.click(within(secondDialog).getByRole('checkbox', {
+      name: 'Require the API credentials declared in the spec',
+    }));
+    expect((await deploy(secondDialog)).enforce_auth).toBe(false);
   });
 
   it('keeps "No workspace" when that is what was chosen', async () => {

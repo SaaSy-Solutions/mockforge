@@ -178,6 +178,7 @@ mod tests {
             description: None,
             config_json: json!({}),
             openapi_spec_url: None,
+            enforce_auth: true,
             status: "active".into(),
             deployment_url: None,
             internal_url: None,

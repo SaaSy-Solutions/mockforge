@@ -297,6 +297,7 @@ mod tests {
             description: None,
             config_json: serde_json::Value::Null,
             openapi_spec_url: None,
+            enforce_auth: true,
             status: status.to_string(),
             deployment_url: None,
             internal_url: None,

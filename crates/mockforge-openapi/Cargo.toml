@@ -65,4 +65,5 @@ default = []
 parallel-routes = ["rayon"]
 
 [dev-dependencies]
+tower.workspace = true
 tempfile = "3.27"

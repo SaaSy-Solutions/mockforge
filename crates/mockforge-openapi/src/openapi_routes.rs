@@ -57,6 +57,7 @@ pub struct OpenApiRouteRegistry {
     /// Override rules applied to every generated response (optional)
     overrides: Option<Arc<dyn OverrideHook>>,
     isolated: bool,
+    enforce_auth: bool,
 }
 
 /// Validation mode for request/response validation
@@ -262,6 +263,7 @@ impl OpenApiRouteRegistry {
             custom_fixture_loader: None,
             overrides: None,
             isolated: false,
+            enforce_auth: false,
         };
         registry.options_reach_routes();
         registry
@@ -304,6 +306,7 @@ impl OpenApiRouteRegistry {
             custom_fixture_loader: None,
             overrides: None,
             isolated: false,
+            enforce_auth: false,
         };
         registry.options_reach_routes();
         registry
@@ -346,6 +349,7 @@ impl OpenApiRouteRegistry {
             custom_fixture_loader: self.custom_fixture_loader.clone(),
             overrides: self.overrides.clone(),
             isolated: self.isolated,
+            enforce_auth: self.enforce_auth,
         }
     }
 
@@ -481,8 +485,14 @@ impl OpenApiRouteRegistry {
     /// Build only this specification's operations for a hosted tenant.
     /// Does not inherit process environment, fixture files, override hooks,
     /// management endpoints, AI providers or global conformance recording.
-    pub fn build_hosted_router(mut self) -> Router {
+    pub fn build_hosted_router(self) -> Router {
+        self.build_hosted_router_with_auth(false)
+    }
+
+    /// Build the hosted router with optional presence-only OpenAPI auth enforcement.
+    pub fn build_hosted_router_with_auth(mut self, enforce_auth: bool) -> Router {
         self.isolated = true;
+        self.enforce_auth = enforce_auth;
         self.options = ValidationOptions::default();
         self.options_reach_routes();
         self.custom_fixture_loader = None;
@@ -548,6 +558,7 @@ impl OpenApiRouteRegistry {
             let path_template = route.path.clone();
             let validator = validator.clone();
             let route_clone = (*route).clone();
+            let enforce_auth = self.enforce_auth;
             let ctx = ctx.clone();
 
             // Extract tags from operation for latency and failure injection
@@ -562,6 +573,24 @@ impl OpenApiRouteRegistry {
                                 headers: HeaderMap,
                                 body: axum::body::Bytes| async move {
                 tracing::debug!("Handling OpenAPI request: {} {}", method, path_template);
+
+                if enforce_auth {
+                    if let Some((scheme, http_auth)) =
+                        missing_security_credential(&route_clone, &headers, raw_query.as_deref())
+                    {
+                        let body = unauthorized_body(&route_clone, &scheme);
+                        let mut response =
+                            (axum::http::StatusCode::UNAUTHORIZED, Json(body)).into_response();
+                        if let Some(auth) = http_auth {
+                            if let Ok(value) = axum::http::HeaderValue::from_str(&auth) {
+                                response
+                                    .headers_mut()
+                                    .insert(axum::http::header::WWW_AUTHENTICATE, value);
+                            }
+                        }
+                        return response;
+                    }
+                }
 
                 // (a) Check for custom fixture first (highest priority)
                 if let Some(ref loader) = ctx.custom_fixture_loader {
@@ -2697,6 +2726,111 @@ impl OpenApiRouteRegistry {
     }
 }
 
+fn missing_security_credential(
+    route: &crate::OpenApiRoute,
+    headers: &HeaderMap,
+    raw_query: Option<&str>,
+) -> Option<(String, Option<String>)> {
+    let requirements = route.operation.security.as_ref().or(route.spec.spec.security.as_ref())?;
+    if requirements.is_empty() {
+        return None;
+    }
+    let query: HashMap<String, String> =
+        url::form_urlencoded::parse(raw_query.unwrap_or_default().as_bytes())
+            .into_owned()
+            .collect();
+    let auth = headers.get(axum::http::header::AUTHORIZATION).and_then(|v| v.to_str().ok());
+    let mut first_missing = None;
+    for requirement in requirements {
+        let mut all_present = true;
+        for (name, _) in requirement {
+            let Some(scheme) = route
+                .spec
+                .security_schemes()
+                .and_then(|schemes| schemes.get(name))
+                .and_then(|s| s.as_item())
+            else {
+                all_present = false;
+                first_missing.get_or_insert((name.clone(), None));
+                continue;
+            };
+            let (present, challenge) = match scheme {
+                openapiv3::SecurityScheme::APIKey {
+                    location,
+                    name: key_name,
+                    ..
+                } => match location {
+                    openapiv3::APIKeyLocation::Header => {
+                        (headers.contains_key(key_name.as_str()), None)
+                    }
+                    openapiv3::APIKeyLocation::Query => (query.contains_key(key_name), None),
+                    openapiv3::APIKeyLocation::Cookie => (
+                        headers
+                            .get(axum::http::header::COOKIE)
+                            .and_then(|v| v.to_str().ok())
+                            .is_some_and(|v| {
+                                v.split(';')
+                                    .any(|c| c.trim().split('=').next() == Some(key_name.as_str()))
+                            }),
+                        None,
+                    ),
+                },
+                openapiv3::SecurityScheme::HTTP { scheme, .. } => {
+                    let s = scheme.to_ascii_lowercase();
+                    let prefix = format!("{} ", s);
+                    (auth.is_some_and(|v| v.to_ascii_lowercase().starts_with(&prefix)), Some(s))
+                }
+                openapiv3::SecurityScheme::OAuth2 { .. }
+                | openapiv3::SecurityScheme::OpenIDConnect { .. } => (
+                    auth.is_some_and(|v| {
+                        v.split_once(' ').is_some_and(|(scheme, token)| {
+                            scheme.eq_ignore_ascii_case("bearer") && !token.trim().is_empty()
+                        })
+                    }),
+                    Some("Bearer".into()),
+                ),
+            };
+            if !present {
+                all_present = false;
+                first_missing.get_or_insert((name.clone(), challenge));
+            }
+        }
+        if all_present {
+            return None;
+        }
+    }
+    first_missing
+}
+
+fn unauthorized_body(route: &crate::OpenApiRoute, scheme: &str) -> Value {
+    if let Some(response) = route
+        .operation
+        .responses
+        .responses
+        .get(&openapiv3::StatusCode::Code(401))
+        .and_then(|r| r.as_item())
+    {
+        for media in response.content.values() {
+            if let Some(example) = media.example.as_ref() {
+                return example.clone();
+            }
+            if let Some(example) =
+                media.examples.values().find_map(|e| e.as_item()).and_then(|e| e.value.clone())
+            {
+                return example;
+            }
+            if let Some(schema) = media.schema.as_ref() {
+                return crate::response::ResponseGenerator::generate_example_from_schema_ref(
+                    &route.spec,
+                    schema,
+                    None,
+                );
+            }
+        }
+    }
+    json!({"error":"unauthorized","message":format!("Missing credential: {}",scheme)})
+}
+
 /// Inject response headers declared in `responses.<code>.headers` from
 /// the spec into an axum response, after the body and status have been
 /// set. No-op when the route's operation has no headers for that status.
@@ -3719,6 +3853,108 @@ mod tests {
     use super::*;
     use serde_json::json;
     use tempfile::TempDir;
+
+    #[test]
+    fn hosted_auth_requires_named_header_and_accepts_presence() {
+        let spec = OpenApiSpec::from_json(json!({
+            "openapi":"3.0.0", "info":{"title":"auth","version":"1"},
+            "paths":{"/secure":{"get":{"security":[{"Key":[]}],"responses":{"200":{"description":"ok"},"401":{"description":"no","content":{"application/json":{"example":{"reason":"auth required"}}}}}}}},
+            "components":{"securitySchemes":{"Key":{"type":"apiKey","in":"header","name":"X-API-Key"}}}
+        })).unwrap();
+        let route = OpenApiRouteRegistry::new(spec).routes()[0].clone();
+        let missing = missing_security_credential(&route, &HeaderMap::new(), None).unwrap();
+        assert_eq!(missing.0, "Key");
+        assert_eq!(unauthorized_body(&route, &missing.0), json!({"reason":"auth required"}));
+        let mut headers = HeaderMap::new();
+        headers.insert("X-API-Key", "anything".parse().unwrap());
+        assert!(missing_security_credential(&route, &headers, None).is_none());
+    }
+
+    #[test]
+    fn hosted_auth_generates_declared_401_schema_body() {
+        let spec = OpenApiSpec::from_json(json!({
+            "openapi":"3.0.0", "info":{"title":"auth","version":"1"},
+            "paths":{"/secure":{"get":{"security":[{"Key":[]}],"responses":{"200":{"description":"ok"},"401":{"description":"no","content":{"application/json":{"schema":{"type":"object","properties":{"reason":{"type":"string","example":"credentials required"}},"required":["reason"]}}}}}}}},
+            "components":{"securitySchemes":{"Key":{"type":"apiKey","in":"header","name":"X-API-Key"}}}
+        })).unwrap();
+        let route = OpenApiRouteRegistry::new(spec).routes()[0].clone();
+        assert_eq!(unauthorized_body(&route, "Key"), json!({"reason":"credentials required"}));
+    }
+
+    #[test]
+    fn hosted_security_uses_bearer_and_or_of_and_requirements() {
+        fn route(security: Value, global: Option<Value>) -> crate::OpenApiRoute {
+            let mut doc = json!({
+                "openapi":"3.0.0", "info":{"title":"auth","version":"1"},
+                "paths":{"/secure":{"get":{"security":security,"responses":{"200":{"description":"ok"}}}}},
+                "components":{"securitySchemes":{
+                    "Key":{"type":"apiKey","in":"header","name":"X-API-Key"},
+                    "Bearer":{"type":"http","scheme":"bearer"}
+                }}
+            });
+            if let Some(global) = global {
+                doc["security"] = global;
+            }
+            OpenApiRouteRegistry::new(OpenApiSpec::from_json(doc).unwrap()).routes()[0].clone()
+        }
+        let bearer_route = route(json!([{"Bearer":[]}]), None);
+        assert!(missing_security_credential(&bearer_route, &HeaderMap::new(), None).is_some());
+        let mut bearer_headers = HeaderMap::new();
+        bearer_headers.insert("authorization", "Bearer token".parse().unwrap());
+        assert!(missing_security_credential(&bearer_route, &bearer_headers, None).is_none());
+
+        let no_auth = route(json!([]), Some(json!([{"Key":[]}])));
+        assert!(missing_security_credential(&no_auth, &HeaderMap::new(), None).is_none());
+
+        let or_route = route(json!([{"Key":[]},{"Bearer":[]}]), None);
+        let mut key_headers = HeaderMap::new();
+        key_headers.insert("x-api-key", "present".parse().unwrap());
+        assert!(missing_security_credential(&or_route, &key_headers, None).is_none());
+        assert!(missing_security_credential(&or_route, &HeaderMap::new(), None).is_some());
+
+        let and_route = route(json!([{"Key":[],"Bearer":[]}]), None);
+        assert!(missing_security_credential(&and_route, &key_headers, None).is_some());
+        key_headers.insert("authorization", "Bearer token".parse().unwrap());
+        assert!(missing_security_credential(&and_route, &key_headers, None).is_none());
+    }
+
+    #[tokio::test]
+    async fn hosted_router_flag_controls_auth_enforcement() {
+        use axum::{body::Body, http::Request};
+        use tower::ServiceExt;
+
+        let spec = OpenApiSpec::from_json(json!({
+            "openapi":"3.0.0", "info":{"title":"auth","version":"1"},
+            "paths":{"/secure":{"get":{"security":[{"Key":[]}],"responses":{"200":{"description":"ok"}}}}},
+            "components":{"securitySchemes":{"Key":{"type":"apiKey","in":"header","name":"X-API-Key"}}}
+        })).unwrap();
+        let disabled = OpenApiRouteRegistry::new(spec.clone())
+            .build_hosted_router_with_auth(false)
+            .oneshot(Request::builder().uri("/secure").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(disabled.status(), axum::http::StatusCode::OK);
+
+        let enforced = OpenApiRouteRegistry::new(spec.clone())
+            .build_hosted_router_with_auth(true)
+            .oneshot(Request::builder().uri("/secure").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(enforced.status(), axum::http::StatusCode::UNAUTHORIZED);
+
+        let authorized = OpenApiRouteRegistry::new(spec)
+            .build_hosted_router_with_auth(true)
+            .oneshot(
+                Request::builder()
+                    .uri("/secure")
+                    .header("X-API-Key", "any-present-value")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(authorized.status(), axum::http::StatusCode::OK);
+    }
 
     /// Round 41 (#79) — Srikanth on 0.3.185: GET requests carry no
     /// body, so a query-only violation on GET should be categorised

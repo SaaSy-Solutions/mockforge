@@ -84,7 +84,7 @@ pub(crate) fn prepare(deployment: &HostedMock) -> Result<Router, String> {
     }
     let spec = snapshot_spec(deployment)?;
     let config = bounded_config(&deployment.config_json)?;
-    let router = build_router(config, spec)?;
+    let router = build_router(config, spec, deployment.enforce_auth)?;
     cache_router(&mut cache, key, deployment.updated_at, router.clone());
     Ok(router)
 }
@@ -145,6 +145,7 @@ fn bounded_config(
 fn build_router(
     config: mockforge_core::config::ServerConfig,
     spec: Option<mockforge_openapi::OpenApiSpec>,
+    enforce_auth: bool,
 ) -> Result<Router, String> {
     let routes_empty = config.routes.is_empty() && spec.is_none();
     let has_health = config.routes.iter().any(|r| r.path == "/health/live")
@@ -159,7 +160,7 @@ fn build_router(
                 spec,
                 mockforge_openapi::openapi_routes::ValidationOptions::default(),
             )
-            .build_hosted_router(),
+            .build_hosted_router_with_auth(enforce_auth),
         );
     }
     if !has_health {
