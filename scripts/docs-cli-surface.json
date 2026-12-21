@@ -704,6 +704,11 @@
       "--owasp-report": 1,
       "--owasp-report-format": 1,
       "--parallel-create": 1,
+      "--param-end": 1,
+      "--param-expected-status": 1,
+      "--param-location": 1,
+      "--param-phase": 1,
+      "--param-start": 1,
       "--params-file": 1,
       "--per-op-metrics": 0,
       "--repeat-until": 1,
@@ -725,6 +730,8 @@
       "--targets-file": 1,
       "--threshold-ms": 1,
       "--threshold-percentile": 1,
+      "--uri-end": 1,
+      "--uri-start": 1,
       "--use-k6": 0,
       "--validate-requests": 0,
       "--validate-response-schemas": 0,
@@ -6438,7 +6445,7 @@
    },
    "variadic": false
   },
-  "version": "mockforge 0.3.255"
+  "version": "mockforge 0.3.256"
  },
  "mockforge-plugin": {
   "root": {
@@ -6677,7 +6684,7 @@
    },
    "variadic": false
   },
-  "version": "mockforge-plugin 0.3.255"
+  "version": "mockforge-plugin 0.3.256"
  },
  "mockforge-tui": {
   "root": {
@@ -6697,6 +6704,6 @@
    "subcommands": {},
    "variadic": false
   },
-  "version": "mockforge-tui 0.3.255"
+  "version": "mockforge-tui 0.3.256"
  }
 }
