@@ -2748,8 +2748,26 @@ fn enforce_auth_from_env() -> bool {
     parse_enforce_auth(std::env::var("MOCKFORGE_ENFORCE_AUTH").ok().as_deref())
 }
 
+/// Parse `MOCKFORGE_ENFORCE_AUTH`. Unset, empty, `0`, `false`, `no` and `off`
+/// leave enforcement off; `1`, `true`, `yes` and `on` turn it on (trimmed,
+/// any case). Anything else is most likely a typo for "on", so it enforces
+/// and logs an error rather than silently serving without auth.
 fn parse_enforce_auth(value: Option<&str>) -> bool {
-    value.is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+    let Some(raw) = value else {
+        return false;
+    };
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "" | "0" | "false" | "no" | "off" => false,
+        "1" | "true" | "yes" | "on" => true,
+        _ => {
+            tracing::error!(
+                value = raw,
+                "MOCKFORGE_ENFORCE_AUTH is not a recognized boolean \
+                 (expected true/false, 1/0, yes/no, on/off); enforcing auth"
+            );
+            true
+        }
+    }
 }
 
 /// The 401 a hosted route sends when the request lacks the operation's
@@ -3908,6 +3926,21 @@ mod tests {
         assert!(parse_enforce_auth(Some("true")));
         assert!(parse_enforce_auth(Some("TRUE")));
         assert!(parse_enforce_auth(Some("1")));
+    }
+
+    /// A security toggle must not fail open: the usual spellings work, and an
+    /// unrecognized value enforces instead of silently disabling auth.
+    #[test]
+    fn enforce_auth_env_flag_accepts_common_spellings_and_fails_closed() {
+        for on in ["yes", "YES", "on", "On", " true ", "1\n"] {
+            assert!(parse_enforce_auth(Some(on)), "{on:?} should enforce");
+        }
+        for off in ["no", "OFF", " false", " 0 ", "   "] {
+            assert!(!parse_enforce_auth(Some(off)), "{off:?} should not enforce");
+        }
+        for typo in ["t", "enabled", "2", "y"] {
+            assert!(parse_enforce_auth(Some(typo)), "{typo:?} should fail closed");
+        }
     }
 
     #[test]
