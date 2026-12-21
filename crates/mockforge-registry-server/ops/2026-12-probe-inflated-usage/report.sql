@@ -73,7 +73,10 @@ stuck AS (
           SELECT 1 FROM deployment_logs l
           WHERE l.hosted_mock_id = probed.id
             AND l.created_at >= TIMESTAMPTZ '2026-12-01 00:00:00+00'
-            AND l.message LIKE '%Service marked as failed after being unhealthy for more than 15 minutes%'
+            -- The exact text the old checker logged (health_check.rs before #1941).
+            -- The new checker's "after being unhealthy" message is a real
+            -- failure after the fix and must stay failed.
+            AND l.message LIKE '%Service marked as failed due to prolonged unhealthy status%'
       )
       AND EXISTS (
           SELECT 1 FROM usage_counters u

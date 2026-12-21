@@ -256,8 +256,12 @@ async fn probe_inflated_usage_is_released_only_where_the_probes_spent_it() {
     let blocked = org(&pool, "free").await;
     let stuck = probed_mock(&pool, blocked.id, "failed", true).await;
     counted(&pool, &blocked, december, 10_001).await;
-    sqlx::query("INSERT INTO deployment_logs (hosted_mock_id, level, message, created_at) VALUES ($1, 'error', 'Service marked as failed after being unhealthy for more than 15 minutes: the probe was refused', NOW())")
+    sqlx::query("INSERT INTO deployment_logs (hosted_mock_id, level, message, created_at) VALUES ($1, 'error', 'Service marked as failed due to prolonged unhealthy status', NOW())")
         .bind(stuck).execute(&pool).await.unwrap();
+    // Failed by the new checker after the fix: a real failure, so it stays failed.
+    let real_failure = probed_mock(&pool, blocked.id, "failed", true).await;
+    sqlx::query("INSERT INTO deployment_logs (hosted_mock_id, level, message, created_at) VALUES ($1, 'error', 'Service marked as failed after being unhealthy for more than 15 minutes: the mock did not answer', NOW())")
+        .bind(real_failure).execute(&pool).await.unwrap();
     counted(&pool, &blocked, november, 4_096).await;
 
     // A Free mock its owner stopped. Usage to release, nothing to reactivate.
@@ -305,7 +309,7 @@ async fn probe_inflated_usage_is_released_only_where_the_probes_spent_it() {
 
     let october_failed = org(&pool, "free").await;
     let october_mock = probed_mock(&pool, october_failed.id, "failed", true).await;
-    sqlx::query("INSERT INTO deployment_logs (hosted_mock_id, level, message, created_at) VALUES ($1, 'error', 'Service marked as failed after being unhealthy for more than 15 minutes: old probe', TIMESTAMPTZ '2026-10-15 00:00:00+00')")
+    sqlx::query("INSERT INTO deployment_logs (hosted_mock_id, level, message, created_at) VALUES ($1, 'error', 'Service marked as failed due to prolonged unhealthy status', TIMESTAMPTZ '2026-10-15 00:00:00+00')")
         .bind(october_mock).execute(&pool).await.unwrap();
     counted(&pool, &october_failed, december, 100).await;
 
@@ -370,6 +374,8 @@ async fn probe_inflated_usage_is_released_only_where_the_probes_spent_it() {
 
     // The mock the probes failed is active again, with no status message.
     assert_eq!(mock(&pool, stuck).await, shape("active", None, "unknown"));
+    // Failed by the new checker, not by a refused probe: it stays failed.
+    assert_eq!(mock(&pool, real_failure).await, shape("failed", Some(PROBE_FAILURE), "unknown"));
     // A mock that was not failed stays as it was.
     assert_eq!(mock(&pool, stopped).await, shape("stopped", None, "unknown"));
     assert_eq!(mock(&pool, october_mock).await, shape("failed", Some(PROBE_FAILURE), "unknown"));
