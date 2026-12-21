@@ -98,6 +98,25 @@ pub async fn get_usage(
     let limits = effective_limits(&state, &org_ctx.org).await?;
 
     // Build response with usage and limits
+    let period_start = usage.period_start;
+    let (shared_requests, shared_limit) = with_org_context(state.db.runtime_pool(), org_ctx.org_id, move |tx| {
+        Box::pin(async move {
+            let owner: Uuid = sqlx::query_scalar("SELECT owner_id FROM organizations WHERE id=$1")
+                .bind(org_ctx.org_id).fetch_one(&mut **tx).await?;
+            let shared: Option<(i64, i64)> = sqlx::query_as("SELECT requests,granted_requests FROM free_hosted_request_periods WHERE owner_user_id=$1 AND period_start=$2")
+                .bind(owner).bind(period_start).fetch_optional(&mut **tx).await?;
+            Ok(shared.unwrap_or((0, limits.get("requests_per_30d").and_then(|v| v.as_i64()).unwrap_or(10000))))
+        })
+    }).await?;
+    let organizations = sqlx::query_as::<_, (Uuid, String, i64)>(
+        "SELECT o.id,o.name,COALESCE(u.requests,0)::bigint FROM organizations o LEFT JOIN usage_counters u ON u.org_id=o.id AND u.period_start=$2 WHERE o.owner_id=(SELECT owner_id FROM organizations WHERE id=$1) ORDER BY o.name"
+    ).bind(org_ctx.org_id).bind(period_start).fetch_all(state.db.pool()).await.unwrap_or_default();
+    let deployments = with_org_context(state.db.runtime_pool(), org_ctx.org_id, move |tx| {
+        Box::pin(async move {
+            sqlx::query_as::<_, (Uuid, String, i64)>("SELECT hm.id,hm.name,COALESCE(dm.requests,0)::bigint FROM hosted_mocks hm LEFT JOIN deployment_metrics dm ON dm.hosted_mock_id=hm.id AND dm.period_start=$2 WHERE hm.org_id IN (SELECT id FROM organizations WHERE owner_id=(SELECT owner_id FROM organizations WHERE id=$1)) AND hm.deleted_at IS NULL ORDER BY hm.name")
+                .bind(org_ctx.org_id).bind(period_start).fetch_all(&mut **tx).await.map_err(Into::into)
+        })
+    }).await.unwrap_or_default();
     Ok(Json(UsageResponse {
         org_id: org_ctx.org_id,
         period_start: usage.period_start,
@@ -146,6 +165,16 @@ pub async fn get_usage(
             },
         },
         plan: org_ctx.org.plan().to_string(),
+        shared_requests,
+        shared_limit,
+        organizations: organizations
+            .into_iter()
+            .map(|(id, name, requests)| UsageAttribution { id, name, requests })
+            .collect(),
+        hosted_mocks: deployments
+            .into_iter()
+            .map(|(id, name, requests)| UsageAttribution { id, name, requests })
+            .collect(),
     }))
 }
 
@@ -193,6 +222,17 @@ pub struct UsageResponse {
     pub period_end: chrono::NaiveDate,
     pub usage: UsageBreakdown,
     pub plan: String,
+    pub shared_requests: i64,
+    pub shared_limit: i64,
+    pub organizations: Vec<UsageAttribution>,
+    pub hosted_mocks: Vec<UsageAttribution>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct UsageAttribution {
+    pub id: Uuid,
+    pub name: String,
+    pub requests: i64,
 }
 
 #[derive(Debug, Serialize)]

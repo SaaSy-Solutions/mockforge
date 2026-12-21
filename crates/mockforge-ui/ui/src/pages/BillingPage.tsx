@@ -111,6 +111,12 @@ async function fetchSubscription(): Promise<Subscription> {
   return normalizeSubscription((await response.json()) as RawSubscription);
 }
 
+async function fetchSharedUsage(): Promise<{ period_start: string; period_end: string; shared_requests: number; shared_limit: number }> {
+  const response = await authenticatedFetch(`${API_BASE}/usage`);
+  if (!response.ok) throw new Error('Failed to fetch shared usage');
+  return response.json();
+}
+
 async function createCheckout(request: CreateCheckoutRequest): Promise<CreateCheckoutResponse> {
   const response = await authenticatedFetch(`${API_BASE}/billing/checkout`, {
     method: 'POST',
@@ -176,6 +182,7 @@ export function BillingPage() {
   const annualAvailable = billingConfig?.annual_billing_available ?? false;
   // Don't leave the user on an annual selection we can't fulfill.
   const effectiveInterval: BillingInterval = annualAvailable ? billingInterval : 'month';
+  const { data: sharedUsage } = useQuery({ queryKey: ['shared-usage'], queryFn: fetchSharedUsage });
 
   // Fetch subscription
   const {
@@ -470,11 +477,10 @@ export function BillingPage() {
                   <div className="flex justify-between text-sm mb-1">
                     <span className="flex items-center">
                       <TrendingUp className="w-4 h-4 mr-1" />
-                      Requests
+                      Requests this period, shared across your organizations
                     </span>
                     <span>
-                      {formatNumber(subscription.usage.requests)} /{' '}
-                      {formatNumber(subscription.usage.requests_limit)}
+                      {formatNumber(sharedUsage?.shared_requests ?? 0)} / {formatNumber(sharedUsage?.shared_limit ?? 0)}
                     </span>
                   </div>
                   <div className="w-full bg-secondary rounded-full h-2">
@@ -482,8 +488,8 @@ export function BillingPage() {
                       className="bg-primary h-2 rounded-full transition-all"
                       style={{
                         width: `${getUsagePercentage(
-                          subscription.usage.requests,
-                          subscription.usage.requests_limit
+                          sharedUsage?.shared_requests ?? 0,
+                          sharedUsage?.shared_limit ?? 0
                         )}%`,
                       }}
                     />
@@ -588,8 +594,9 @@ export function BillingPage() {
                 <div className="rounded-lg border p-3">
                   <div className="text-sm text-muted-foreground">Requests</div>
                   <div className="text-lg font-semibold">
-                    {formatNumber(subscription.usage.requests)} / {formatNumber(subscription.usage.requests_limit)}
+                    {formatNumber(sharedUsage?.shared_requests ?? 0)} / {formatNumber(sharedUsage?.shared_limit ?? 0)}
                   </div>
+                  {sharedUsage && <div className="text-xs text-muted-foreground">Requests this period: {new Date(`${sharedUsage.period_start}T00:00:00`).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })} to {new Date(`${sharedUsage.period_end}T00:00:00`).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}</div>}
                 </div>
                 <div className="rounded-lg border p-3">
                   <div className="text-sm text-muted-foreground">Storage</div>

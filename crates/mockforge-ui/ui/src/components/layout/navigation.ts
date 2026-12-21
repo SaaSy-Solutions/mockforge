@@ -310,6 +310,7 @@ const unlistedNavItems: NavItem[] = [{ id: 'api-explorer', labelKey: 'tab.apiExp
 const cloudNavItemIds = new Set([
   'run-locally',
   'dashboard',
+  'usage',
   'workspaces',
   'federation',
   'services',

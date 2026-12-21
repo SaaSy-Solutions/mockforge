@@ -34,6 +34,15 @@ interface UsageResponse {
     ai_tokens: UsageMetric;
   };
   plan: string;
+  shared_requests: number;
+  shared_limit: number;
+  organizations: Array<{ id: string; name: string; requests: number }>;
+  hosted_mocks: Array<{ id: string; name: string; requests: number }>;
+}
+
+function formatUsagePeriod(start: string, end: string): string {
+  const format = (value: string) => new Date(`${value}T00:00:00`).toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+  return `${format(start)} to ${format(end)}`;
 }
 
 interface UsageMetric {
@@ -310,8 +319,7 @@ export function UsageDashboardPage() {
             <div className="flex items-center space-x-2">
               <Calendar className="w-4 h-4 text-muted-foreground" />
               <span className="text-sm text-muted-foreground">
-                Current Period: {new Date(usage.period_start).toLocaleDateString()} -{' '}
-                {new Date(usage.period_end).toLocaleDateString()}
+                Requests this period: {formatUsagePeriod(usage.period_start, usage.period_end)}
               </span>
             </div>
             <Badge className="capitalize">{usage.plan} Plan</Badge>
@@ -328,12 +336,22 @@ export function UsageDashboardPage() {
 
         {/* Current Usage Tab */}
         <TabsContent value="current" className="space-y-4">
+          <Card>
+            <CardHeader><CardTitle>Owner shared request pool</CardTitle><CardDescription>Requests this period, shared across your organizations</CardDescription></CardHeader>
+            <CardContent><p className="text-2xl font-semibold">{formatNumber(usage.shared_requests)} / {formatNumber(usage.shared_limit)}</p>
+              <p className="mt-1 text-sm text-muted-foreground">{formatUsagePeriod(usage.period_start, usage.period_end)}</p>
+              <div className="mt-4 grid gap-4 md:grid-cols-2">
+                <div><h3 className="mb-2 font-medium">By organization</h3>{usage.organizations.map((item) => <p key={item.id} className="flex justify-between text-sm"><span>{item.name}</span><span>{formatNumber(item.requests)}</span></p>)}</div>
+                {usage.hosted_mocks.length > 0 && <div><h3 className="mb-2 font-medium">By hosted mock</h3>{usage.hosted_mocks.map((item) => <p key={item.id} className="flex justify-between text-sm"><span>{item.name}</span><span>{formatNumber(item.requests)}</span></p>)}</div>}
+              </div>
+            </CardContent>
+          </Card>
           <div className="grid gap-4 md:grid-cols-2">
             {/* Requests */}
             <UsageCard
               icon={<TrendingUp className="w-5 h-5 mr-2" />}
-              title="API Requests"
-              description="Monthly request usage"
+              title="Organization API Requests"
+              description="Requests attributed to the selected organization this period"
               metric={usage.usage.requests}
               formatValue={formatNumber}
               remainingLabel="requests"
