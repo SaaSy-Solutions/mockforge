@@ -61,8 +61,7 @@ export const options = {
     {{scenario_name}}: {
       {{#if target_rps}}
       // --rps was passed: open-model load at a fixed request rate. VUs are
-      // pre-allocated up to `--vus`; k6 fires {{target_rps}} requests/sec
-      // regardless of how long each one takes.
+      // pre-allocated up to `--vus`.
       //
       // Issue #79 (round 5): we deliberately do NOT derive duration / VU
       // pool from the chosen scenario's last stage here. Under the default
@@ -72,7 +71,10 @@ export const options = {
       // pre-allocate the full `--vus` pool for the full `--duration`.
       executor: 'constant-arrival-rate',
       rate: {{target_rps}},
-      timeUnit: '1s',
+      // #1948: one iteration sends {{rps_time_unit_secs}} requests, so
+      // {{target_rps}} iterations per {{rps_time_unit_secs}}s is exactly
+      // {{target_rps}} requests/sec.
+      timeUnit: '{{rps_time_unit_secs}}s',
       duration: '{{duration_secs}}s',
       preAllocatedVUs: {{max_vus}},
       maxVUs: {{max_vus}},

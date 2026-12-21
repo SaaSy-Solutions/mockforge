@@ -797,15 +797,18 @@ impl BenchCommand {
             return self.execute_conformance_test().await;
         }
 
-        // Validate k6 installation
-        if !K6Executor::is_k6_installed() {
-            TerminalReporter::print_error("k6 is not installed");
-            TerminalReporter::print_warning(
-                "Install k6 from: https://k6.io/docs/get-started/installation/",
-            );
-            return Err(BenchError::K6NotFound);
+        // Validate k6 installation. `--generate-only` writes the script and
+        // never runs k6, so it works without k6 installed (#1954).
+        if !self.generate_only {
+            if !K6Executor::is_k6_installed() {
+                TerminalReporter::print_error("k6 is not installed");
+                TerminalReporter::print_warning(
+                    "Install k6 from: https://k6.io/docs/get-started/installation/",
+                );
+                return Err(BenchError::K6NotFound);
+            }
+            K6Executor::warn_if_pre_v1().await;
         }
-        K6Executor::warn_if_pre_v1().await;
 
         // Load and parse spec(s).
         //
@@ -974,23 +977,29 @@ impl BenchCommand {
         // back to the 100ms heuristic only when the probe can't reach the
         // target (auth-gated endpoints, strict WAFs, etc).
         //
-        // Round 9 (#79): factor in operation count. k6's constant-arrival-rate
-        // counts ITERATIONS, not requests — and every iteration runs all N
-        // operations sequentially, so required VUs scale with N. Srikanth's
-        // 12-op spec at --rps 100 with 15ms latency needs ~19 VUs, not 3.
+        // #1948: --rps is requests/s. k6's constant-arrival-rate counts
+        // iterations and every iteration runs all N operations, so the arrival
+        // rate is ceil(rps / N) and the VU need is about rps × latency.
         let num_ops = operations.len() as u32;
         if let Some(rps) = self.target_rps {
+            let iteration_rate = crate::k6_gen::iterations_per_second(rps, num_ops as usize);
+            TerminalReporter::print_progress(&format!(
+                "Requested rate: {} requests/s over {} ops/iteration = {:.2} iterations/s",
+                rps,
+                num_ops,
+                f64::from(rps) / f64::from(num_ops.max(1))
+            ));
             let probe =
                 crate::preflight::probe_target_latency(&self.target, 3, self.skip_tls_verify).await;
 
             let (required_vus, basis) = match probe {
                 Some(p) => (
-                    p.required_vus(rps, num_ops),
+                    p.required_vus(iteration_rate, num_ops),
                     format!("avg {:.1}ms (measured)", p.avg_latency.as_secs_f64() * 1000.0),
                 ),
                 None => {
                     // Static fallback: ~100ms heuristic × num_ops per iteration.
-                    let fallback = (rps as u64)
+                    let fallback = (iteration_rate as u64)
                         .saturating_mul(num_ops.max(1) as u64)
                         .div_ceil(10)
                         .min(u32::MAX as u64) as u32;
@@ -1008,7 +1017,7 @@ impl BenchCommand {
                 let recommendation = required_vus.max(self.vus + 1);
                 if recommendation > VU_RECOMMENDATION_CAP {
                     TerminalReporter::print_warning(&format!(
-                        "Workload is very large: --rps {} × {} ops/iteration × {} \
+                        "Workload is very large: {} iterations/s × {} ops/iteration × {} \
                          baseline ⇒ ~{} VUs needed end-to-end, far beyond what's \
                          practical to drive. Two ways to fix:\n  1. Reduce \
                          operations per iteration with `--operations 'pattern,…'` \
@@ -1018,7 +1027,7 @@ impl BenchCommand {
                          the VU pool allows, bounded by latency, with no per-\
                          iteration deadline. Expect 1-iteration coverage of ~{} \
                          operations in {}s.",
-                        rps,
+                        iteration_rate,
                         num_ops,
                         basis,
                         recommendation,
@@ -1028,11 +1037,10 @@ impl BenchCommand {
                     ));
                 } else {
                     TerminalReporter::print_warning(&format!(
-                        "--vus {} may be insufficient for --rps {} × {} ops/iteration \
-                         (baseline latency {}). k6's constant-arrival-rate counts ITERATIONS \
-                         and each runs every operation in the spec — required ≈ rps × ops × \
-                         latency_secs VUs. Bump --vus to ~{} if you see \"Insufficient VUs\" \
-                         warnings.",
+                        "--vus {} may be insufficient for --rps {} requests/s ({} ops/iteration, \
+                         baseline latency {}). Each VU sends one request at a time, so \
+                         required ≈ requests/s × latency_secs VUs. Bump --vus to ~{} if you \
+                         see \"Insufficient VUs\" warnings.",
                         self.vus, rps, num_ops, basis, recommendation,
                     ));
                 }
