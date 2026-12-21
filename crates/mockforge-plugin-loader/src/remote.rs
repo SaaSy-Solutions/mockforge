@@ -398,14 +398,24 @@ impl RemotePluginLoader {
         {
             let entry =
                 entry.map_err(|e| PluginLoaderError::fs(format!("Failed to read entry: {}", e)))?;
-            let metadata = entry
-                .metadata()
-                .map_err(|e| PluginLoaderError::fs(format!("Failed to read metadata: {}", e)))?;
+            let metadata = match entry.metadata() {
+                Ok(metadata) => metadata,
+                // An entry removed mid-scan (a concurrent clear or eviction)
+                // no longer takes space; it is not a failure.
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(e) => {
+                    return Err(PluginLoaderError::fs(format!("Failed to read metadata: {}", e)))
+                }
+            };
 
             if metadata.is_file() {
                 total_size += metadata.len();
             } else if metadata.is_dir() {
-                total_size += self.calculate_dir_size(&entry.path())?;
+                total_size += match self.calculate_dir_size(&entry.path()) {
+                    Ok(size) => size,
+                    Err(_) if !entry.path().exists() => 0,
+                    Err(e) => return Err(e),
+                };
             }
         }
 
@@ -422,14 +432,24 @@ impl RemotePluginLoader {
         {
             let entry =
                 entry.map_err(|e| PluginLoaderError::fs(format!("Failed to read entry: {}", e)))?;
-            let metadata = entry
-                .metadata()
-                .map_err(|e| PluginLoaderError::fs(format!("Failed to read metadata: {}", e)))?;
+            let metadata = match entry.metadata() {
+                Ok(metadata) => metadata,
+                // An entry removed mid-scan (a concurrent clear or eviction)
+                // no longer takes space; it is not a failure.
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(e) => {
+                    return Err(PluginLoaderError::fs(format!("Failed to read metadata: {}", e)))
+                }
+            };
 
             if metadata.is_file() {
                 total_size += metadata.len();
             } else if metadata.is_dir() {
-                total_size += self.calculate_dir_size(&entry.path())?;
+                total_size += match self.calculate_dir_size(&entry.path()) {
+                    Ok(size) => size,
+                    Err(_) if !entry.path().exists() => 0,
+                    Err(e) => return Err(e),
+                };
             }
         }
 
@@ -466,21 +486,75 @@ mod tests {
         assert_ne!(key1, key3);
     }
 
+    /// Each test gets its own cache dir: the default config points every
+    /// test at the user cache, where parallel tests raced (#1934).
+    fn isolated_config(dir: &tempfile::TempDir) -> RemotePluginConfig {
+        RemotePluginConfig {
+            cache_dir: dir.path().join("plugins"),
+            ..RemotePluginConfig::default()
+        }
+    }
+
     #[tokio::test]
     async fn test_clear_cache() {
-        let config = RemotePluginConfig::default();
-        let loader = RemotePluginLoader::new(config).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let loader = RemotePluginLoader::new(isolated_config(&dir)).unwrap();
+        fs::write(dir.path().join("plugins").join("cached.zip"), b"abc").unwrap();
 
-        let result = loader.clear_cache().await;
-        assert!(result.is_ok());
+        loader.clear_cache().await.unwrap();
+        assert_eq!(loader.get_cache_size().unwrap(), 0);
     }
 
     #[tokio::test]
     async fn test_get_cache_size() {
-        let config = RemotePluginConfig::default();
-        let loader = RemotePluginLoader::new(config).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let loader = RemotePluginLoader::new(isolated_config(&dir)).unwrap();
+        let cache = dir.path().join("plugins");
+        fs::write(cache.join("a.zip"), b"abcd").unwrap();
+        fs::create_dir_all(cache.join("nested")).unwrap();
+        fs::write(cache.join("nested").join("b.zip"), b"ef").unwrap();
 
-        let size = loader.get_cache_size();
-        assert!(size.is_ok());
+        assert_eq!(loader.get_cache_size().unwrap(), 6);
+    }
+
+    #[test]
+    fn test_get_cache_size_tolerates_concurrent_removal() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::Arc;
+
+        let dir = tempfile::tempdir().unwrap();
+        let loader = RemotePluginLoader::new(isolated_config(&dir)).unwrap();
+        let cache = dir.path().join("plugins");
+        let stop = Arc::new(AtomicBool::new(false));
+        // Another thread keeps creating and deleting cache entries, the way
+        // a concurrent clear_cache or eviction does, while sizes are read.
+        let churn = {
+            let cache = cache.clone();
+            let stop = stop.clone();
+            std::thread::spawn(move || {
+                while !stop.load(Ordering::Relaxed) {
+                    for i in 0..64 {
+                        let nested = cache.join(format!("d{i}"));
+                        let _ = fs::create_dir_all(&nested);
+                        let _ = fs::write(nested.join("p.zip"), b"x");
+                        let _ = fs::write(cache.join(format!("f{i}.zip")), b"y");
+                    }
+                    for i in 0..64 {
+                        let _ = fs::remove_dir_all(cache.join(format!("d{i}")));
+                        let _ = fs::remove_file(cache.join(format!("f{i}.zip")));
+                    }
+                }
+            })
+        };
+        let mut failure = None;
+        for _ in 0..3000 {
+            if let Err(e) = loader.get_cache_size() {
+                failure = Some(e.to_string());
+                break;
+            }
+        }
+        stop.store(true, Ordering::Relaxed);
+        churn.join().unwrap();
+        assert_eq!(failure, None);
     }
 }
