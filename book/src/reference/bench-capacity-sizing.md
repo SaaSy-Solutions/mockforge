@@ -6,31 +6,29 @@ you need or how much RAM k6 will use.
 
 ## VUs and `--rps`
 
-Starting with the release that ships issue #1948, `--rps` means requests per
-second. k6's `constant-arrival-rate` executor schedules iterations per second,
-so MockForge converts the requested request rate to an iteration rate using
-the number of operations in each iteration. Operations run sequentially.
+Starting with the release that ships issue #1948, `--rps` means HTTP requests
+per second. k6's `constant-arrival-rate` executor schedules iterations, and
+each iteration sends every operation in the spec one after another, so
+MockForge sets `rate: <rps>` with `timeUnit: '<operations>s'`. That holds the
+request rate exactly, whatever the operation count.
 
-Estimate the VUs needed as:
+Each VU has one request in flight at a time, so:
 
 ```text
-VU estimate = target requests/second × operations/iteration × latency/operation
+VUs needed ≈ requests/second × latency_seconds
 ```
 
-Use measured average latency for the target. Add 1.5 to 2 times the estimate
-as headroom for latency variation and client-side work. This is a starting
-point, not a guarantee: watch k6's dropped iterations and `Insufficient VUs`
-warnings during the run.
+The operation count does not change this: more operations per iteration means
+fewer iterations per second, not more VUs. Use measured average latency for the
+target and add 1.5 to 2 times headroom for latency spikes and client-side work.
+Watch k6's dropped iterations and `Insufficient VUs` warnings during the run.
 
-The pre-flight check probes the target with up to 3 requests and uses average
-successful-request latency. Its calculation is `ceil(rps × operations ×
-latency_seconds) + 1`, with latency floored at 1 ms and operation count floored
-at 1. If the probe fails, it assumes 100 ms latency and estimates
-`ceil(rps × operations / 10)` VUs. When configured VUs are below the estimate,
-it warns; recommendations above 1,000 VUs instead warn that the workload is
-very large and suggest filtering operations or running without `--rps`. If a
-probe succeeds and configured VUs are sufficient, it reports that in
-pre-flight.
+The pre-flight check probes the target with up to 3 requests and uses the
+average successful latency. It computes iterations/s as `ceil(rps /
+operations)`, then `ceil(iterations/s × operations × latency_seconds) + 1` VUs,
+with latency floored at 1 ms. If the probe fails it assumes 100 ms. It warns
+when `--vus` is below that, suggests filtering operations when the estimate is
+above 1,000 VUs, and confirms when `--vus` is enough.
 
 ## Memory
 
@@ -43,18 +41,15 @@ bodies; it reduces buffering but does not replace measuring.
 
 ## Worked example
 
-For one target, a 17 KB spec that generates 19 operations, 7 ms measured
-latency per operation, and a target of 12,000 requests/second:
+One target, a 17 KB spec with 19 operations, 7 ms measured latency, and a
+target of 12,000 requests/second:
 
 ```text
-12,000 requests/s × 19 operations/iteration × 0.007 s/operation
-  = 1,596 VUs estimated
-  = about 2,394 to 3,192 VUs with 1.5 to 2× headroom
+12,000 requests/s × 0.007 s = 84 VUs busy on average
+with 1.5 to 2× headroom     = about 130 to 170 VUs
+k6 runs 12,000 / 19 ≈ 632 iterations/s to send those requests
 ```
 
-This is the pre-flight model's iteration-rate interpretation: each iteration
-completes all 19 operations, so request rate is iteration rate multiplied by
-19. The estimate is about driving the requested load, not a prediction of
-target capacity. Measure RAM on the client with the actual script and response
-sizes; 160 VUs on an 8 GB client achieving about 21.8k requests/s at 7 ms
-latency is a useful workload measurement, not a universal per-VU memory rule.
+That matches a measured run of 160 VUs on an 8 GB client sustaining about
+21,800 requests/s at 7 ms (21,800 × 0.007 ≈ 153 VUs busy). Measure client RAM
+with your real script and response sizes rather than using a per-VU constant.
