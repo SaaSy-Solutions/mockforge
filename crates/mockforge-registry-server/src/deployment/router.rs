@@ -383,6 +383,35 @@ fn build_target_url(base_url: &str, path: &str, query: Option<&str>) -> String {
     url
 }
 
+/// Whether an absolute URL is one of this registry's public hosted-mock
+/// routes: `/mocks/{org_id}/{slug}/...`, or `<slug>.<MOCKFORGE_MOCKS_DOMAIN>`
+/// through the custom-domain fallback. Every request there is admitted,
+/// metered and recorded as customer traffic, so the platform's own probes must
+/// never be sent to one (#1941).
+pub(crate) fn is_public_hosted_route(target: &str) -> bool {
+    is_public_hosted_route_in(target, std::env::var("MOCKFORGE_MOCKS_DOMAIN").ok().as_deref())
+}
+
+/// [`is_public_hosted_route`] with the mocks domain given, so the rule can be
+/// tested without the process environment. An address that cannot be parsed
+/// counts as public: an unknown target is not requested.
+fn is_public_hosted_route_in(target: &str, mocks_domain: Option<&str>) -> bool {
+    let Ok(parsed) = url::Url::parse(target) else {
+        return true;
+    };
+    if parsed.path().starts_with("/mocks/") {
+        return true;
+    }
+    // Same match as `custom_domain_fallback`: one label, then the domain.
+    let suffix = mocks_domain.map(|domain| format!(".{domain}"));
+    parsed.host_str().is_some_and(|host| {
+        suffix
+            .as_deref()
+            .and_then(|suffix| host.strip_suffix(suffix))
+            .is_some_and(|label| !label.is_empty() && !label.contains('.'))
+    })
+}
+
 async fn ensure_local_reservation(
     state: &AppState,
     deployment: &HostedMock,
@@ -963,6 +992,41 @@ mod tests {
     fn overage_cutoff_saturates_on_overflow() {
         // Hostile/extreme inputs saturate rather than wrap.
         assert_eq!(overage_cutoff(i64::MAX, 2), Some(i64::MAX));
+    }
+
+    // ───────────────── #1941 platform probes are not customer traffic ─────────────────
+
+    #[test]
+    fn public_hosted_mock_routes_are_never_probe_targets() {
+        let domain = Some("mocks.mockforge.dev");
+        for target in [
+            "https://api.mockforge.dev/mocks/5b0e7d64-9cb2-4cf5-a2c2-6a5f4b2ff7f1/meridian-claims-api/health/live",
+            "http://127.0.0.1:3000/mocks/5b0e7d64/meridian-claims-api/metrics",
+            "https://meridian-claims-api.mocks.mockforge.dev/health/live",
+            "https://meridian-claims-api.mocks.mockforge.dev",
+            "https://meridian-claims-api.mocks.mockforge.dev:8443/health/live",
+            "not a url",
+        ] {
+            assert!(is_public_hosted_route_in(target, domain), "{target}");
+        }
+        // A provider's own address serves the mock without metering it.
+        for target in [
+            "https://mockforge-5b0e7d64-meridian-claims-api.fly.dev/health/live",
+            "https://mocks.mockforge.dev/5b0e7d64/meridian-claims-api/metrics",
+            "https://mockforge.dev/api/v1/health",
+        ] {
+            assert!(!is_public_hosted_route_in(target, domain), "{target}");
+        }
+    }
+
+    #[test]
+    fn a_custom_domain_is_a_public_route_only_when_the_registry_serves_it() {
+        let target = "https://meridian-claims-api.mocks.example/health/live";
+        assert!(is_public_hosted_route_in(target, Some("mocks.example")));
+        // Without the setting the fallback answers nothing, so this is an
+        // ordinary external address.
+        assert!(!is_public_hosted_route_in(target, None));
+        assert!(!is_public_hosted_route_in(target, Some("")));
     }
 
     // ───────────────── #450 body cap + RPS ─────────────────

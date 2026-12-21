@@ -457,6 +457,35 @@ pub(crate) async fn serve(
         .map_err(|_| StatusCode::GATEWAY_TIMEOUT)?
 }
 
+/// Answer a platform probe from the deployment's own router, in this process.
+///
+/// The health checker used to request `/mocks/{org}/{slug}/health/live` like
+/// any customer, and that route admits, meters and records every request, so
+/// an idle Free mock spent its monthly allowance on the platform's own checks
+/// (#1941). A probe dispatched here never crosses the public route: no quota
+/// admission, usage counter, rate bucket or request capture sees it.
+///
+/// `Err(TOO_MANY_REQUESTS)` means the shared runtime was full, so the probe
+/// did not reach the deployment and says nothing about it.
+pub(crate) async fn probe(
+    runtime: &PgPool,
+    deployment: &HostedMock,
+    path: &str,
+    max_body_bytes: usize,
+) -> Result<Response, StatusCode> {
+    serve(
+        runtime,
+        deployment,
+        Method::GET,
+        path,
+        None,
+        HeaderMap::new(),
+        Body::empty(),
+        max_body_bytes,
+    )
+    .await
+}
+
 /// A request the stateful CRUD layer answers: the collection, the item id from
 /// the path (if any), the lowercase method, and the spec route it matched.
 struct StatefulTarget {
@@ -989,6 +1018,60 @@ mod stateful_tests {
         let mut stored = serde_json::json!({"id":"c1","nested":{"old":true},"title":"old"});
         merge_patch(&mut stored, &serde_json::json!({"title":"new","nested":{"new":true}}));
         assert_eq!(stored, serde_json::json!({"id":"c1","nested":{"new":true},"title":"new"}));
+    }
+}
+
+#[cfg(test)]
+mod probe_tests {
+    use super::*;
+
+    fn hosted() -> HostedMock {
+        let mut deployment =
+            crate::deployment::cloudflare::tests::deployment(&["http"], serde_json::json!({}));
+        deployment.metadata_json = serde_json::json!({ "hosting_backend": "multitenant" });
+        // The public, metered address. It is never requested: nothing listens there.
+        deployment.deployment_url = Some("https://api.mockforge.dev/mocks/o/s".into());
+        deployment.health_check_url =
+            Some("https://api.mockforge.dev/mocks/o/s/health/live".into());
+        deployment
+    }
+
+    /// The pool is lazy and points nowhere: a probe that touched it would fail.
+    fn unreachable_pool() -> PgPool {
+        PgPool::connect_lazy("postgres://nobody@127.0.0.1:1/none").unwrap()
+    }
+
+    fn route(index: i32) -> String {
+        format!("/r{index}")
+    }
+
+    #[tokio::test]
+    async fn probe_answers_the_liveness_route_from_the_deployments_own_router() {
+        let response = probe(&unreachable_pool(), &hosted(), "/health/live", 1024).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = to_bytes(response.into_body(), 1024).await.unwrap();
+        assert_eq!(&body[..], b"{\"status\":\"healthy\"}");
+    }
+
+    #[tokio::test]
+    async fn probe_is_an_ordinary_request_to_the_deployment() {
+        // A path the deployment does not serve is a 404, not an error: the
+        // probe reports what the deployment answered.
+        let response = probe(&unreachable_pool(), &hosted(), "/nowhere", 1024).await.unwrap();
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+        // A configuration the runtime cannot compile is not served at all:
+        // one route more than the shared runtime accepts.
+        let mut broken = hosted();
+        let routes: Vec<serde_json::Value> = (0..257)
+            .map(|index| {
+                serde_json::json!({ "path": route(index), "method": "GET", "response": { "status": 200 } })
+            })
+            .collect();
+        broken.config_json = serde_json::json!({ "routes": routes });
+        assert_eq!(
+            probe(&unreachable_pool(), &broken, "/health/live", 1024).await.unwrap_err(),
+            StatusCode::SERVICE_UNAVAILABLE
+        );
     }
 }
 

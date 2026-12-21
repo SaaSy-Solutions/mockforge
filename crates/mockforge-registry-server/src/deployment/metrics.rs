@@ -9,6 +9,8 @@ use tracing::{error, info};
 
 use crate::models::{DeploymentMetrics, HostedMock};
 
+use super::router::is_public_hosted_route;
+
 #[derive(Debug, Default, Clone, Copy)]
 struct ParsedMetrics {
     requests: Option<i64>,
@@ -92,6 +94,30 @@ fn parse_prometheus_metrics(metrics_text: &str) -> ParsedMetrics {
     }
 }
 
+/// The address a deployment's metrics are read from, or `None` when it has
+/// none (#1941).
+///
+/// The collector used to request `{deployment_url}/metrics` for every active
+/// deployment. For a locally hosted mock that is the registry's own route, so
+/// each poll was admitted against the owner's allowance and recorded as a
+/// customer request. Shared runtime mocks publish no metrics endpoint at all,
+/// so those polls only ever spent the allowance.
+fn metrics_base_url(deployment: &HostedMock) -> Option<&str> {
+    // Served by this process, which publishes no metrics endpoint. The
+    // deployment's counters come from the requests it serves (#1933).
+    if super::local_runtime::is_local(deployment) {
+        return None;
+    }
+    // Reachable only through the Worker that meters every request and starts
+    // the mock's container to answer it.
+    if super::cloudflare::is_cloudflare(deployment) {
+        return None;
+    }
+    // `deployment_url` can be a custom domain that this registry's own metered
+    // route serves, so only the deployment's own address qualifies.
+    deployment.internal_url.as_deref()
+}
+
 /// Metrics collector that gathers usage metrics from deployed services
 pub struct MetricsCollector {
     db: Arc<PgPool>,
@@ -117,15 +143,16 @@ impl MetricsCollector {
             loop {
                 interval.tick().await;
 
-                if let Err(e) = self.collect_all_metrics().await {
+                if let Err(e) = self.collect_all().await {
                     error!("Error collecting metrics: {}", e);
                 }
             }
         })
     }
 
-    /// Collect metrics from all active deployments
-    async fn collect_all_metrics(&self) -> Result<()> {
+    /// Collect metrics from every active deployment that has metrics to read.
+    /// One pass of the loop started by [`Self::start`].
+    pub async fn collect_all(&self) -> Result<()> {
         let pool = self.db.as_ref();
 
         // Get all active deployments
@@ -133,7 +160,6 @@ impl MetricsCollector {
             r#"
             SELECT * FROM hosted_mocks
             WHERE status = 'active'
-            AND deployment_url IS NOT NULL
             AND deleted_at IS NULL
             "#,
         )
@@ -141,11 +167,21 @@ impl MetricsCollector {
         .await
         .context("Failed to fetch active deployments")?;
 
-        for deployment in deployments {
-            if let Some(ref deployment_url) = deployment.deployment_url {
-                if let Err(e) = self.collect_metrics(&deployment, deployment_url).await {
-                    error!("Failed to collect metrics for {}: {}", deployment.id, e);
-                }
+        for deployment in &deployments {
+            // A platform poll is not customer traffic (#1941). A deployment
+            // with no address but a metered public route is not polled.
+            let Some(base_url) = metrics_base_url(deployment) else {
+                continue;
+            };
+            if is_public_hosted_route(base_url) {
+                info!(
+                    "Metrics for deployment {} are not collected: {} is a public hosted-mock route",
+                    deployment.id, base_url
+                );
+                continue;
+            }
+            if let Err(e) = self.collect_metrics(deployment, base_url).await {
+                error!("Failed to collect metrics for {}: {}", deployment.id, e);
             }
         }
 
@@ -272,5 +308,42 @@ response_time_avg_ms 42
         assert_eq!(parsed.requests_5xx, Some(3));
         assert_eq!(parsed.egress_bytes, Some(4096));
         assert_eq!(parsed.avg_response_time_ms, Some(42));
+    }
+
+    #[test]
+    fn only_a_deployments_own_address_is_polled() {
+        use crate::deployment::cloudflare::tests::deployment;
+        use serde_json::json;
+
+        let mut local = deployment(&["http"], json!({ "hosting_backend": "multitenant" }));
+        local.deployment_url = Some("https://api.mockforge.dev/mocks/o/s".into());
+        assert_eq!(
+            metrics_base_url(&local),
+            None,
+            "the shared runtime publishes no metrics endpoint"
+        );
+
+        let mut edge = deployment(
+            &["http"],
+            json!({ "hosting_backend": "cloudflare", "backend": "cloudflare" }),
+        );
+        edge.deployment_url = Some("https://mocks.mockforge.dev/o/s".into());
+        assert_eq!(
+            metrics_base_url(&edge),
+            None,
+            "the Worker meters every request and starts the container to answer"
+        );
+
+        let mut machine =
+            deployment(&["http"], json!({ "hosting_backend": "flyio", "flyio_machine_id": "m1" }));
+        machine.deployment_url = Some("https://shop.mocks.mockforge.dev".into());
+        machine.internal_url = Some("https://mockforge-5b0e7d64-shop.fly.dev".into());
+        assert_eq!(metrics_base_url(&machine), Some("https://mockforge-5b0e7d64-shop.fly.dev"));
+        machine.internal_url = None;
+        assert_eq!(
+            metrics_base_url(&machine),
+            None,
+            "deployment_url alone can be the registry's metered route"
+        );
     }
 }
