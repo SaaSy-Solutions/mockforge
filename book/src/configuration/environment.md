@@ -82,8 +82,10 @@ options are YAML-configured under the relevant section (see CLI `--help`).
     the spec has one, otherwise
     `{"error":"unauthorized","message":"Missing credential: <scheme>"}`,
     plus `WWW-Authenticate` for HTTP schemes
-  - Accepts `1` or `true`; anything else leaves it off. Hosted mocks set it
-    from the deployment's auth setting
+  - `1`, `true`, `yes` or `on` enable it; unset, empty, `0`, `false`, `no` or
+    `off` leave it off (any case, surrounding spaces ignored). Any other value
+    enforces auth and logs an error, so a typo never silently disables it.
+    Hosted mocks set it from the deployment's auth setting
 
 ## WebSocket Server Configuration
 
