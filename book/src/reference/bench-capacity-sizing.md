@@ -53,3 +53,20 @@ k6 runs 12,000 / 19 ≈ 632 iterations/s to send those requests
 That matches a measured run of 160 VUs on an 8 GB client sustaining about
 21,800 requests/s at 7 ms (21,800 × 0.007 ≈ 153 VUs busy). Measure client RAM
 with your real script and response sizes rather than using a per-VU constant.
+
+## Tooling requirements
+
+`mockforge bench --use-k6` depends on `constant-arrival-rate` executor
+semantics and JSON-summary keys that stabilised in k6 1.x (it failed on
+k6 v0.49.0, #79).
+
+| Tool | Minimum | Notes |
+|------|---------|-------|
+| k6 | **>= 1.0.0** | required for `--use-k6`; recommended: latest stable |
+| Rust | **>= 1.96.0** | MSRV for source builds and `cargo install mockforge-cli`; upgrade older toolchains first |
+| C/C++ compiler | cc + C++17 | aws-lc-rs and the vendored OpenSSL build (`apt install build-essential cmake`) |
+| protoc | not needed | bundled via `protoc-bin-vendored` since round 32 (#828) |
+| Build RAM | ~4 GB minimum | smaller VMs: `RUSTFLAGS="-C codegen-units=16" CARGO_BUILD_JOBS=1` or add swap |
+
+`mockforge bench --use-k6` parses `k6 version` before launching and warns
+when it detects a version below 1.0.0.
