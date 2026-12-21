@@ -318,6 +318,12 @@ pub struct BenchCommand {
     /// path matches the pattern are included. Example: "wafcrs|ssl" to test
     /// only checks with "wafcrs" or "ssl" in the name/path.
     pub conformance_custom_filter: Option<String>,
+    /// Compare WAF outcomes with a CRS version from the reference file.
+    pub crs: Option<String>,
+    /// Optional CRS reference JSON path. Defaults to `tools/crs-reference.json` beside checks.
+    pub crs_reference: Option<PathBuf>,
+    /// Optional prior conformance JSON report to diff against.
+    pub baseline: Option<PathBuf>,
     /// When true, export all request/response pairs to
     /// `conformance-requests.json` in the output directory.
     pub export_requests: bool,
@@ -1318,6 +1324,9 @@ impl BenchCommand {
                 conformance_delay_ms: 0,
                 use_k6: false,
                 conformance_custom_filter: None,
+                crs: None,
+                crs_reference: None,
+                baseline: None,
                 export_requests: false,
                 conformance_load: ConformanceLoadFlags::default(),
                 validate_requests: false,
@@ -3639,7 +3648,69 @@ impl BenchCommand {
 
         // Save report
         let report_path = self.output.join("conformance-report.json");
-        let report_json = serde_json::to_string_pretty(&report.to_json())
+        let mut report_value = report.to_json();
+        if self.crs.is_some() || self.baseline.is_some() {
+            if self.conformance_custom.is_none() {
+                return Err(BenchError::Other(
+                    "--crs and --baseline require --conformance-custom".into(),
+                ));
+            }
+            let current = crate::conformance::crs::custom_outcomes(&report_value);
+            if let Some(version) = &self.crs {
+                let reference_path = self.crs_reference.clone().unwrap_or_else(|| {
+                    self.conformance_custom
+                        .as_ref()
+                        .and_then(|p| p.parent())
+                        .unwrap_or(std::path::Path::new("."))
+                        .join("..")
+                        .join("tools")
+                        .join("crs-reference.json")
+                });
+                let reference = crate::conformance::crs::read_json(&reference_path)?;
+                let comparison =
+                    crate::conformance::crs::compare_crs(&current, &reference, version)?;
+                println!("CRS {version}: case | observed | expected | result");
+                for item in &comparison.cases {
+                    println!(
+                        "{} | {} | {} | {}",
+                        item.case,
+                        if item.observed_blocked {
+                            "blocked"
+                        } else {
+                            "passed"
+                        },
+                        if item.expected_blocked {
+                            "blocked"
+                        } else {
+                            "passed"
+                        },
+                        if item.matches { "match" } else { "MISMATCH" }
+                    );
+                }
+                println!(
+                    "CRS totals: {} matches, {} mismatches, {} missing reference cases",
+                    comparison.matches,
+                    comparison.mismatches,
+                    comparison.missing.len()
+                );
+                report_value["crs_comparison"] = serde_json::to_value(comparison)?;
+            }
+            if let Some(path) = &self.baseline {
+                let baseline = crate::conformance::crs::read_json(path)?;
+                let changed = crate::conformance::crs::compare_baseline(&current, &baseline);
+                println!("Baseline changes: {}", changed.len());
+                for (case, old, new) in &changed {
+                    println!(
+                        "{} | {} -> {}",
+                        case,
+                        if *old { "blocked" } else { "passed" },
+                        if *new { "blocked" } else { "passed" }
+                    );
+                }
+                report_value["baseline_diff"] = serde_json::json!({"changed": changed.iter().map(|(case, old, new)| serde_json::json!({"case":case,"was_blocked":old,"is_blocked":new})).collect::<Vec<_>>()});
+            }
+        }
+        let report_json = serde_json::to_string_pretty(&report_value)
             .map_err(|e| BenchError::Other(format!("Failed to serialize report: {}", e)))?;
         std::fs::write(&report_path, &report_json)
             .map_err(|e| BenchError::Other(format!("Failed to write report: {}", e)))?;
@@ -4744,6 +4815,9 @@ mod tests {
             conformance_delay_ms: 0,
             use_k6: false,
             conformance_custom_filter: None,
+            crs: None,
+            crs_reference: None,
+            baseline: None,
             export_requests: false,
             conformance_load: ConformanceLoadFlags::default(),
             validate_requests: false,
@@ -4936,6 +5010,9 @@ mod tests {
             conformance_delay_ms: 0,
             use_k6: false,
             conformance_custom_filter: None,
+            crs: None,
+            crs_reference: None,
+            baseline: None,
             export_requests: false,
             conformance_load: ConformanceLoadFlags::default(),
             validate_requests: false,
@@ -5031,6 +5108,9 @@ mod tests {
             conformance_delay_ms: 0,
             use_k6: false,
             conformance_custom_filter: None,
+            crs: None,
+            crs_reference: None,
+            baseline: None,
             export_requests: false,
             conformance_load: ConformanceLoadFlags::default(),
             validate_requests: false,
@@ -5161,6 +5241,9 @@ mod tests {
             conformance_delay_ms: 0,
             use_k6: false,
             conformance_custom_filter: None,
+            crs: None,
+            crs_reference: None,
+            baseline: None,
             export_requests: false,
             conformance_load: ConformanceLoadFlags::default(),
             validate_requests: false,

@@ -4,6 +4,7 @@
 //! then reports per-feature pass/fail results.
 
 pub mod capture_html;
+pub mod crs;
 pub mod custom;
 pub mod executor;
 pub mod generator;

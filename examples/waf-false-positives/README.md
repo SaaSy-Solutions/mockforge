@@ -80,6 +80,21 @@ stops with an error listing the check names in the file.
 
 ## Checked against OWASP CRS
 
+The Rust command can compare a run directly: add `--crs 3.3.5`, `--crs 3.3.5+utf8`,
+`--crs 3.3.10` or `--crs 4.31.0`. The reference file defaults to
+`tools/crs-reference.json` beside the checks directory; override it with
+`--crs-reference FILE`. `--baseline FILE` compares case outcomes with an earlier
+`conformance-report.json`.
+
+```bash
+mockforge bench --conformance --conformance-custom checks/01-json-embedded.native.yaml \
+  --target https://your-waf.example.com --crs 4.31.0 --baseline results/previous/conformance-report.json
+```
+
+The built-in comparison is available for a single custom checks YAML run. The
+legacy Python verifier remains useful for starting stock CRS containers, and
+`mockforge bench --crs` supersedes its report comparison.
+
 `tools/crs-reference.json` holds what three stock CRS installs did for every
 case the last time the pack changed: blocked or not, the status the client got,
 and the rule IDs that fired. It has four columns.

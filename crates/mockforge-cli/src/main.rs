@@ -2535,6 +2535,18 @@ enum Commands {
         #[arg(long, value_name = "REGEX")]
         conformance_custom_filter: Option<String>,
 
+        /// Compare WAF outcomes against a CRS reference version.
+        #[arg(long, value_name = "VERSION")]
+        crs: Option<String>,
+
+        /// CRS reference JSON file (defaults beside the custom checks YAML).
+        #[arg(long, value_name = "FILE")]
+        crs_reference: Option<PathBuf>,
+
+        /// Compare outcomes with a previously saved conformance report.
+        #[arg(long, value_name = "FILE")]
+        baseline: Option<PathBuf>,
+
         /// Export all request/response pairs to conformance-requests.json.
         ///
         /// Creates a JSON file in the output directory containing every HTTP
@@ -3917,6 +3929,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
             conformance_delay,
             use_k6,
             conformance_custom_filter,
+            crs,
+            crs_reference,
+            baseline,
             export_requests,
             export_requests_cap,
             validate_requests,
@@ -4057,6 +4072,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
                 conformance_delay_ms: conformance_delay,
                 use_k6,
                 conformance_custom_filter,
+                crs,
+                crs_reference,
+                baseline,
                 export_requests,
                 conformance_load: mockforge_bench::ConformanceLoadFlags {
                     vus_explicit: bench_load_flags.0,

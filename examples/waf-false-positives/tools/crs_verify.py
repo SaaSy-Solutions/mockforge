@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Run the pack through a real OWASP CRS WAF and compare every case with the reference.
 
+For comparison of an existing bench run, `mockforge bench --crs` supersedes this script.
+
     python3 tools/crs_verify.py --mockforge mockforge --start-crs                # CRS 3.3.5
     python3 tools/crs_verify.py --mockforge mockforge --start-crs --crs 3.3.10
     python3 tools/crs_verify.py --mockforge mockforge --start-crs --crs 4.31.0
