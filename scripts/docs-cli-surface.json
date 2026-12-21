@@ -642,6 +642,7 @@
       "--auth": 1,
       "--auth-bearer": 1,
       "--base-path": 1,
+      "--baseline": 1,
       "--chunked-request-bodies": 0,
       "--conformance": 0,
       "--conformance-all-operations": 0,
@@ -660,6 +661,8 @@
       "--conformance-self-test-duration": 1,
       "--conformance-self-test-iterations": 1,
       "--cps": 0,
+      "--crs": 1,
+      "--crs-reference": 1,
       "--crud-flow": 0,
       "--data-distribution": 1,
       "--data-file": 1,
@@ -672,6 +675,7 @@
       "--error-types": 1,
       "--exclude-operations": 1,
       "--export-requests": 0,
+      "--export-requests-cap": 1,
       "--extract-fields": 1,
       "--flow-config": 1,
       "--generate-only": 0,
@@ -760,8 +764,10 @@
       "--method": 1,
       "--operation-id": 1,
       "--output": 1,
+      "--overlap-operations": 0,
       "--raw-body": 0,
       "--repeat-until": 1,
+      "--request-timeout": 1,
       "--rounds": 1,
       "--rps": 1,
       "--spec": 1,
@@ -791,6 +797,7 @@
       "--help": 0,
       "--log-level": 1,
       "--method": 1,
+      "--multipart-content-type": 1,
       "--pipeline-depth": 1,
       "--target": 1,
       "-d": 1,
@@ -910,6 +917,7 @@
        "flags": {
         "--help": 0,
         "--log-level": 1,
+        "--management-token": 1,
         "-h": 0,
         "-v": 1
        },
@@ -921,6 +929,7 @@
           "--base-url": 1,
           "--help": 0,
           "--log-level": 1,
+          "--management-token": 1,
           "-h": 0,
           "-v": 1
          },
@@ -935,6 +944,7 @@
           "--format": 1,
           "--help": 0,
           "--log-level": 1,
+          "--management-token": 1,
           "--output": 1,
           "-h": 0,
           "-o": 1,
@@ -957,6 +967,7 @@
           "--file": 1,
           "--help": 0,
           "--log-level": 1,
+          "--management-token": 1,
           "-f": 1,
           "-h": 0,
           "-v": 1
@@ -971,6 +982,7 @@
           "--base-url": 1,
           "--help": 0,
           "--log-level": 1,
+          "--management-token": 1,
           "-h": 0,
           "-v": 1
          },
@@ -3607,6 +3619,7 @@
         "--file": 1,
         "--help": 0,
         "--log-level": 1,
+        "--management-token": 1,
         "-f": 1,
         "-h": 0,
         "-v": 1
@@ -3621,6 +3634,7 @@
         "--base-url": 1,
         "--help": 0,
         "--log-level": 1,
+        "--management-token": 1,
         "-h": 0,
         "-v": 1
        },
@@ -3634,6 +3648,7 @@
         "--base-url": 1,
         "--help": 0,
         "--log-level": 1,
+        "--management-token": 1,
         "-h": 0,
         "-v": 1
        },
@@ -6069,6 +6084,7 @@
       "--log-level": 1,
       "--mock-spec": 1,
       "--output": 1,
+      "--record": 0,
       "--spec": 1,
       "-c": 1,
       "-h": 0,
@@ -6076,7 +6092,7 @@
       "-s": 1,
       "-v": 1
      },
-     "positionals": 2,
+     "positionals": 1,
      "subcommands": {},
      "variadic": false
     },
@@ -6250,6 +6266,20 @@
      },
      "positionals": 0,
      "subcommands": {
+      "activate": {
+       "aliases": {},
+       "flags": {
+        "--admin-url": 1,
+        "--help": 0,
+        "--log-level": 1,
+        "--token-env": 1,
+        "-h": 0,
+        "-v": 1
+       },
+       "positionals": 1,
+       "subcommands": {},
+       "variadic": false
+      },
       "create": {
        "aliases": {},
        "flags": {
@@ -6306,11 +6336,44 @@
        "subcommands": {},
        "variadic": false
       },
+      "export": {
+       "aliases": {},
+       "flags": {
+        "--admin-url": 1,
+        "--force": 0,
+        "--format": 1,
+        "--help": 0,
+        "--log-level": 1,
+        "--output": 1,
+        "--token-env": 1,
+        "-h": 0,
+        "-v": 1
+       },
+       "positionals": 2,
+       "subcommands": {},
+       "variadic": false
+      },
       "help": {
        "aliases": {},
        "flags": {},
        "free": true,
        "subcommands": {}
+      },
+      "import": {
+       "aliases": {},
+       "flags": {
+        "--admin-url": 1,
+        "--help": 0,
+        "--log-level": 1,
+        "--resolve-env": 0,
+        "--token-env": 1,
+        "--workspace-id": 1,
+        "-h": 0,
+        "-v": 1
+       },
+       "positionals": 2,
+       "subcommands": {},
+       "variadic": false
       },
       "info": {
        "aliases": {},
@@ -6375,7 +6438,7 @@
    },
    "variadic": false
   },
-  "version": "mockforge 0.3.233"
+  "version": "mockforge 0.3.255"
  },
  "mockforge-plugin": {
   "root": {
@@ -6614,7 +6677,7 @@
    },
    "variadic": false
   },
-  "version": "mockforge-plugin 0.3.229"
+  "version": "mockforge-plugin 0.3.255"
  },
  "mockforge-tui": {
   "root": {
@@ -6634,6 +6697,6 @@
    "subcommands": {},
    "variadic": false
   },
-  "version": "mockforge-tui 0.3.229"
+  "version": "mockforge-tui 0.3.255"
  }
 }
