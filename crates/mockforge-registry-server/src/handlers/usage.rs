@@ -108,15 +108,24 @@ pub async fn get_usage(
             Ok(shared.unwrap_or((0, limits.get("requests_per_30d").and_then(|v| v.as_i64()).unwrap_or(10000))))
         })
     }).await?;
-    let organizations = sqlx::query_as::<_, (Uuid, String, i64)>(
-        "SELECT o.id,o.name,COALESCE(u.requests,0)::bigint FROM organizations o LEFT JOIN usage_counters u ON u.org_id=o.id AND u.period_start=$2 WHERE o.owner_id=(SELECT owner_id FROM organizations WHERE id=$1) ORDER BY o.name"
-    ).bind(org_ctx.org_id).bind(period_start).fetch_all(state.db.pool()).await.unwrap_or_default();
+    let organizations = with_org_context(state.db.runtime_pool(), org_ctx.org_id, move |tx| {
+        Box::pin(async move {
+            sqlx::query_as::<_, (Uuid, String, i64)>(
+                "SELECT o.id,o.name,COALESCE(u.requests,0)::bigint FROM organizations o LEFT JOIN usage_counters u ON u.org_id=o.id AND u.period_start=$2 WHERE o.owner_id=(SELECT owner_id FROM organizations WHERE id=$1) ORDER BY o.name"
+            )
+            .bind(org_ctx.org_id)
+            .bind(period_start)
+            .fetch_all(&mut **tx)
+            .await
+            .map_err(Into::into)
+        })
+    }).await?;
     let deployments = with_org_context(state.db.runtime_pool(), org_ctx.org_id, move |tx| {
         Box::pin(async move {
             sqlx::query_as::<_, (Uuid, String, i64)>("SELECT hm.id,hm.name,COALESCE(dm.requests,0)::bigint FROM hosted_mocks hm LEFT JOIN deployment_metrics dm ON dm.hosted_mock_id=hm.id AND dm.period_start=$2 WHERE hm.org_id IN (SELECT id FROM organizations WHERE owner_id=(SELECT owner_id FROM organizations WHERE id=$1)) AND hm.deleted_at IS NULL ORDER BY hm.name")
                 .bind(org_ctx.org_id).bind(period_start).fetch_all(&mut **tx).await.map_err(Into::into)
         })
-    }).await.unwrap_or_default();
+    }).await?;
     Ok(Json(UsageResponse {
         org_id: org_ctx.org_id,
         period_start: usage.period_start,

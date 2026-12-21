@@ -221,7 +221,7 @@ function StatusDistribution({ counts, scope }: { counts: StatusCounts; scope: st
   );
 }
 
-type Health = { tone: 'ok' | 'warn' | 'bad'; title: string; detail: string };
+type Health = { tone: 'ok' | 'warn' | 'bad'; title: string; detail: string; deploymentId?: string };
 
 /** Derive health from what the API actually reports — never a hardcoded "all good". */
 function deriveHealth(dashboard: DashboardData, errorRate: number): Health {
@@ -231,7 +231,7 @@ function deriveHealth(dashboard: DashboardData, errorRate: number): Health {
   );
   if (degraded.length > 0) {
     const names = degraded.map((s) => s.server_type.replace(/ \([^)]*\)$/, ''));
-    return { tone: 'warn', title: `${degraded.length} hosted mock${degraded.length === 1 ? '' : 's'} degraded`, detail: names.join(', ') };
+    return { tone: 'warn', title: `${degraded.length} hosted mock${degraded.length === 1 ? '' : 's'} degraded`, detail: names.join(', '), deploymentId: degraded[0].deployment_id };
   }
   const stopped = servers.filter((s) => !s.running);
   if (servers.length > 0 && stopped.length === servers.length) {
@@ -269,8 +269,8 @@ function SystemPanel({ rows, health }: { rows: { label: string; value: ReactNode
         <div className="min-w-0">
           <p className="text-sm font-medium text-foreground">{health.title}</p>
           <p className="truncate text-xs text-muted-foreground">{health.detail}</p>
-          {health.tone !== 'ok' && health.title.includes('hosted mock') && (
-            <Link className="text-xs text-primary hover:underline" to="/hosted-mocks">View hosted mocks</Link>
+          {health.deploymentId && (
+            <Link className="text-xs text-primary hover:underline" to={`/hosted-mocks?deployment=${encodeURIComponent(health.deploymentId)}`}>View {health.detail}</Link>
           )}
         </div>
       </div>

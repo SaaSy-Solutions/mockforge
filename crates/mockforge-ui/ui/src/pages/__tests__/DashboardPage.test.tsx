@@ -216,4 +216,34 @@ describe('DashboardPage', () => {
       ).toBeInTheDocument();
     });
   });
+
+  it('names a degraded hosted mock and links to its deployment details', async () => {
+    const dashboard = makeDashboard({
+      uptime_seconds: 3600,
+      cpu_usage_percent: 10,
+      memory_usage_mb: 512,
+      active_threads: 4,
+      version: '1.0.0',
+    });
+    dashboard.servers = [{
+      server_type: 'Meridian (us-east-1)',
+      running: false,
+      active_connections: 0,
+      total_requests: 12,
+      deployment_id: 'deployment-meridian',
+      health_status: 'unhealthy',
+      deployment_status: 'active',
+    }];
+    vi.mocked(useDashboard, { partial: true }).mockReturnValue({ data: dashboard, isLoading: false, error: null });
+    vi.mocked(useLogs, { partial: true }).mockReturnValue({ data: [] });
+
+    render(<DashboardPage />, { wrapper: createWrapper() });
+
+    expect(await screen.findByText('1 hosted mock degraded')).toBeInTheDocument();
+    expect(screen.getByText('Meridian')).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'View Meridian' })).toHaveAttribute(
+      'href',
+      '/hosted-mocks?deployment=deployment-meridian',
+    );
+  });
 });
