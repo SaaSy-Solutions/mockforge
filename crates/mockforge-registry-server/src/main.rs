@@ -271,9 +271,12 @@ async fn main() -> Result<()> {
     let _orchestrator_handle = orchestrator.start();
     tracing::info!("Deployment orchestrator started");
 
-    // Start health check worker for deployed mocks
-    let health_checker =
-        Arc::new(deployment::health_check::HealthCheckWorker::new(Arc::new(db.pool().clone())));
+    // Start health check worker for deployed mocks. Locally hosted mocks are
+    // probed through the request-path pool, in-process (#1941).
+    let health_checker = Arc::new(deployment::health_check::HealthCheckWorker::new(
+        Arc::new(db.pool().clone()),
+        Arc::new(db.runtime_pool().clone()),
+    ));
     let _health_check_handle = health_checker.start();
     tracing::info!("Health check worker started");
 

@@ -72,6 +72,11 @@ pub enum HealthStatus {
     Healthy,
     Unhealthy,
     Unknown,
+    /// A request allowance refused the probe (HTTP 429) before it reached the
+    /// deployment. That says nothing about whether the deployment works, so it
+    /// is neither `Unhealthy` nor grounds for failing the deployment (#1941).
+    #[serde(rename = "quota_exhausted")]
+    QuotaExhausted,
 }
 
 impl std::fmt::Display for HealthStatus {
@@ -80,6 +85,7 @@ impl std::fmt::Display for HealthStatus {
             HealthStatus::Healthy => write!(f, "healthy"),
             HealthStatus::Unhealthy => write!(f, "unhealthy"),
             HealthStatus::Unknown => write!(f, "unknown"),
+            HealthStatus::QuotaExhausted => write!(f, "quota_exhausted"),
         }
     }
 }
@@ -91,6 +97,7 @@ impl HealthStatus {
             "healthy" => Some(HealthStatus::Healthy),
             "unhealthy" => Some(HealthStatus::Unhealthy),
             "unknown" => Some(HealthStatus::Unknown),
+            "quota_exhausted" => Some(HealthStatus::QuotaExhausted),
             _ => None,
         }
     }

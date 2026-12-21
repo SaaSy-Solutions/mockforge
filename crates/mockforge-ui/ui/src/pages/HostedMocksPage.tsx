@@ -34,6 +34,7 @@ import { getAuthToken } from '@/services/tokenStorage';
 import { isVerifiedOwnerRefusal, verifiedOwnerGateCopy } from '@/services/verifiedOwnerGate';
 import { useWorkspaceStore } from '@/stores/useWorkspaceStore';
 import { isCloudMode } from '@/utils/cloudMode';
+import { hostedMockState, type HostedMockHealth } from '@/utils/hostedMockState';
 import { useI18n } from '@/i18n/I18nProvider';
 import {
   Box,
@@ -93,6 +94,7 @@ import {
   Timeline as TimelineIcon,
   FiberManualRecord as FiberManualRecordIcon,
   Send as SendIcon,
+  Warning as WarningIcon,
 } from '@mui/icons-material';
 
 const FLY_REGIONS: { code: string; label: string }[] = [
@@ -149,7 +151,7 @@ interface Deployment {
   openapi_spec_url?: string;
   region?: string;
   instance_type?: string;
-  health_status: 'healthy' | 'unhealthy' | 'unknown';
+  health_status: HostedMockHealth;
   error_message?: string;
   enabled_protocols?: DeploymentProtocol[];
   upstream_url?: string;
@@ -1498,45 +1500,64 @@ export const HostedMocksPage: React.FC = () => {
     }
   };
 
-  const getStatusColor = (status: Deployment['status']) => {
-    switch (status) {
-      case 'active':
-        return 'success';
-      case 'failed':
-        return 'error';
-      case 'deploying':
-      case 'pending':
-        return 'warning';
-      case 'stopped':
-        return 'default';
-      default:
-        return 'default';
-    }
-  };
+  // Which of a mock's two recorded states to believe (#1941). A running mock
+  // that fails its health check reads "unhealthy", not "active". One whose
+  // organization is out of request allowance reads "quota exhausted": the mock
+  // itself works, and its calls are refused with HTTP 429. Each of those says
+  // so under the chip.
+  const stateOf = (deployment: Deployment) =>
+    hostedMockState(deployment.status, deployment.health_status, deployment.error_message);
 
-  const getStatusIcon = (status: Deployment['status']) => {
-    switch (status) {
+  const getStateIcon = (label: string) => {
+    switch (label) {
       case 'active':
         return <CheckCircleIcon />;
       case 'failed':
+      case 'unhealthy':
         return <ErrorIcon />;
       case 'deploying':
       case 'pending':
         return <PendingIcon />;
+      case 'quota exhausted':
+        return <WarningIcon />;
       default:
         return <StopIcon />;
     }
   };
 
-  const getHealthColor = (health: Deployment['health_status']) => {
-    switch (health) {
-      case 'healthy':
-        return 'success';
-      case 'unhealthy':
-        return 'error';
-      default:
-        return 'default';
-    }
+  // The Status cell: the state that wins, and why when it is not the obvious one.
+  const stateCell = (deployment: Deployment) => {
+    const state = stateOf(deployment);
+    return (
+      <TableCell>
+        <Chip
+          icon={getStateIcon(state.status.label)}
+          label={state.status.label}
+          color={state.status.tone}
+          size="small"
+        />
+        {state.explanation && (
+          <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 0.5, maxWidth: 360 }}>
+            {state.explanation}
+          </Typography>
+        )}
+      </TableCell>
+    );
+  };
+
+  // A deployment's two chips in its details: the state that wins, then its health.
+  const stateChips = (deployment: Deployment) => {
+    const state = stateOf(deployment);
+    return (
+      <>
+        <Chip
+          icon={getStateIcon(state.status.label)}
+          label={state.status.label}
+          color={state.status.tone}
+        />
+        <Chip label={state.health.label} color={state.health.tone} />
+      </>
+    );
   };
 
   return (
@@ -1649,18 +1670,11 @@ export const HostedMocksPage: React.FC = () => {
                         )}
                       </Box>
                     </TableCell>
+                    {stateCell(deployment)}
                     <TableCell>
                       <Chip
-                        icon={getStatusIcon(deployment.status)}
-                        label={deployment.status}
-                        color={getStatusColor(deployment.status) as any}
-                        size="small"
-                      />
-                    </TableCell>
-                    <TableCell>
-                      <Chip
-                        label={deployment.health_status}
-                        color={getHealthColor(deployment.health_status) as any}
+                        label={stateOf(deployment).health.label}
+                        color={stateOf(deployment).health.tone}
                         size="small"
                       />
                     </TableCell>
@@ -2069,17 +2083,8 @@ export const HostedMocksPage: React.FC = () => {
                     {selectedDeployment.slug}
                   </Typography>
                 </Box>
-                <Box sx={{ display: 'flex', gap: 1 }}>
-                  <Chip
-                    icon={getStatusIcon(selectedDeployment.status)}
-                    label={selectedDeployment.status}
-                    color={getStatusColor(selectedDeployment.status) as any}
-                  />
-                  <Chip
-                    label={selectedDeployment.health_status}
-                    color={getHealthColor(selectedDeployment.health_status) as any}
-                  />
-                </Box>
+                {/* The same reading of the two states as the list gives. */}
+                <Box sx={{ display: 'flex', gap: 1 }}>{stateChips(selectedDeployment)}</Box>
               </Box>
             </DialogTitle>
 
@@ -2111,6 +2116,18 @@ export const HostedMocksPage: React.FC = () => {
                     <Typography variant="body1" paragraph>
                       {selectedDeployment.description}
                     </Typography>
+                  )}
+
+                  {/* A running mock that is failing its health check, or whose
+                      organization is out of request allowance, says so here as
+                      it does in the list. A failed one has its reason below. */}
+                  {selectedDeployment.status === 'active' && stateOf(selectedDeployment).explanation && (
+                    <Alert
+                      severity={selectedDeployment.health_status === 'unhealthy' ? 'error' : 'warning'}
+                      sx={{ mb: 2 }}
+                    >
+                      {stateOf(selectedDeployment).explanation}
+                    </Alert>
                   )}
 
                   {selectedDeployment.error_message && (
