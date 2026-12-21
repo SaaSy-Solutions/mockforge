@@ -28,6 +28,7 @@ import { isCloudMode } from '../utils/cloudMode';
 import { PageHeader, MetricCard, Section, EmptyState } from '../components/ui/DesignSystem';
 import { DashboardLoading, ErrorState } from '../components/ui/LoadingStates';
 import { cn } from '../utils/cn';
+import { Link } from 'react-router-dom';
 
 const isCloud = isCloudMode();
 
@@ -225,6 +226,13 @@ type Health = { tone: 'ok' | 'warn' | 'bad'; title: string; detail: string };
 /** Derive health from what the API actually reports — never a hardcoded "all good". */
 function deriveHealth(dashboard: DashboardData, errorRate: number): Health {
   const servers = dashboard.servers ?? [];
+  const degraded = servers.filter((s) =>
+    s.deployment_id && (s.deployment_status === 'failed' || s.health_status === 'unhealthy' || s.health_status === 'quota_exhausted' || s.deployment_status === 'quota_exhausted'),
+  );
+  if (degraded.length > 0) {
+    const names = degraded.map((s) => s.server_type.replace(/ \([^)]*\)$/, ''));
+    return { tone: 'warn', title: `${degraded.length} hosted mock${degraded.length === 1 ? '' : 's'} degraded`, detail: names.join(', ') };
+  }
   const stopped = servers.filter((s) => !s.running);
   if (servers.length > 0 && stopped.length === servers.length) {
     return { tone: 'bad', title: 'No servers running', detail: 'Every configured protocol server is stopped.' };
@@ -261,6 +269,9 @@ function SystemPanel({ rows, health }: { rows: { label: string; value: ReactNode
         <div className="min-w-0">
           <p className="text-sm font-medium text-foreground">{health.title}</p>
           <p className="truncate text-xs text-muted-foreground">{health.detail}</p>
+          {health.tone !== 'ok' && health.title.includes('hosted mock') && (
+            <Link className="text-xs text-primary hover:underline" to="/hosted-mocks">View hosted mocks</Link>
+          )}
         </div>
       </div>
       <dl className="divide-y divide-border text-sm">
