@@ -1,5 +1,15 @@
 # Bench Custom Checks: File Uploads + Cookie/CSRF Chains
 
+## WAF reference comparisons
+
+For the WAF false-positive pack, `mockforge bench --crs VERSION` compares each
+custom check outcome with the selected CRS column. Accepted versions come from
+the reference JSON. `--crs-reference FILE` overrides the default
+`tools/crs-reference.json` beside the checks directory. `--baseline FILE`
+compares outcomes with an earlier JSON bench report and prints changed cases.
+Both comparisons are included in the generated report.
+
+
 `mockforge bench --conformance --conformance-custom <yaml>` runs
 a YAML-defined sequence of HTTP probes against a target. Round 38 of issue
 [#79](https://github.com/SaaSy-Solutions/mockforge/issues/79) extends the
@@ -549,3 +559,11 @@ Reporting under load:
   records how many were dropped. Failure details keep the first 5 per check
   name, and wire-level network events the first 1000. Single-pass runs are not
   capped.
+# WAF reference comparisons
+
+For the WAF false-positive pack, `mockforge bench --crs VERSION` compares each
+custom check outcome with the selected CRS column. Accepted versions come from
+the reference JSON. `--crs-reference FILE` overrides the default
+`tools/crs-reference.json` beside the checks directory. `--baseline FILE`
+compares outcomes with an earlier JSON bench report and prints changed cases.
+Both comparisons are included in the generated report.
