@@ -109,24 +109,52 @@ pub async fn get_usage(
             Ok(shared.unwrap_or((0, requests_limit)))
         })
     }).await?;
-    let organizations = with_org_context(state.db.runtime_pool(), org_ctx.org_id, move |tx| {
-        Box::pin(async move {
-            sqlx::query_as::<_, (Uuid, String, i64)>(
-                "SELECT o.id,o.name,COALESCE(u.requests,0)::bigint FROM organizations o LEFT JOIN usage_counters u ON u.org_id=o.id AND u.period_start=$2 WHERE o.owner_id=(SELECT owner_id FROM organizations WHERE id=$1) ORDER BY o.name"
-            )
-            .bind(org_ctx.org_id)
-            .bind(period_start)
-            .fetch_all(&mut **tx)
-            .await
-            .map_err(Into::into)
-        })
-    }).await?;
-    let deployments = with_org_context(state.db.runtime_pool(), org_ctx.org_id, move |tx| {
-        Box::pin(async move {
-            sqlx::query_as::<_, (Uuid, String, i64)>("SELECT hm.id,hm.name,COALESCE(dm.requests,0)::bigint FROM hosted_mocks hm LEFT JOIN deployment_metrics dm ON dm.hosted_mock_id=hm.id AND dm.period_start=$2 WHERE hm.org_id IN (SELECT id FROM organizations WHERE owner_id=(SELECT owner_id FROM organizations WHERE id=$1)) AND hm.deleted_at IS NULL ORDER BY hm.name")
-                .bind(org_ctx.org_id).bind(period_start).fetch_all(&mut **tx).await.map_err(Into::into)
-        })
-    }).await?;
+    let is_owner = user_id == org_ctx.org.owner_id;
+    let org_ids = if is_owner {
+        state
+            .store
+            .list_organizations_by_user(user_id)
+            .await?
+            .into_iter()
+            .filter(|org| org.owner_id == user_id)
+            .map(|org| org.id)
+            .collect::<Vec<_>>()
+    } else {
+        vec![org_ctx.org_id]
+    };
+    let mut organizations = Vec::with_capacity(org_ids.len());
+    let mut deployments = Vec::new();
+    for org_id in org_ids {
+        let (organization, org_deployments) = with_org_context(state.db.runtime_pool(), org_id, move |tx| {
+            Box::pin(async move {
+                let organization = sqlx::query_as::<_, (Uuid, String, i64)>(
+                    "SELECT o.id,o.name,COALESCE(u.requests,0)::bigint FROM organizations o LEFT JOIN usage_counters u ON u.org_id=o.id AND u.period_start=$2 WHERE o.id=$1",
+                )
+                .bind(org_id)
+                .bind(period_start)
+                .fetch_one(&mut **tx)
+                .await?;
+                let deployments = sqlx::query_as::<_, (Uuid, String, i64)>(
+                    "SELECT hm.id,hm.name,COALESCE(dm.requests,0)::bigint FROM hosted_mocks hm LEFT JOIN deployment_metrics dm ON dm.hosted_mock_id=hm.id AND dm.period_start=$2 WHERE hm.org_id=$1 AND hm.deleted_at IS NULL ORDER BY hm.name",
+                )
+                .bind(org_id)
+                .bind(period_start)
+                .fetch_all(&mut **tx)
+                .await?;
+                Ok((organization, deployments))
+            })
+        }).await?;
+        organizations.push(organization);
+        deployments.extend(org_deployments);
+    }
+    organizations.sort_by(|a, b| a.1.cmp(&b.1));
+    deployments.sort_by(|a, b| a.1.cmp(&b.1));
+    let listed_requests: i64 = organizations.iter().map(|(_, _, requests)| *requests).sum();
+    let other_organizations_requests = if is_owner {
+        0
+    } else {
+        (shared_requests - listed_requests).max(0)
+    };
     Ok(Json(UsageResponse {
         org_id: org_ctx.org_id,
         period_start: usage.period_start,
@@ -177,6 +205,7 @@ pub async fn get_usage(
         plan: org_ctx.org.plan().to_string(),
         shared_requests,
         shared_limit,
+        other_organizations_requests,
         organizations: organizations
             .into_iter()
             .map(|(id, name, requests)| UsageAttribution { id, name, requests })
@@ -234,6 +263,7 @@ pub struct UsageResponse {
     pub plan: String,
     pub shared_requests: i64,
     pub shared_limit: i64,
+    pub other_organizations_requests: i64,
     pub organizations: Vec<UsageAttribution>,
     pub hosted_mocks: Vec<UsageAttribution>,
 }

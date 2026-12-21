@@ -148,6 +148,7 @@ E2E_TESTS=(
   query_token_e2e::
   cross_tenant_chaos_capture_e2e::
   token_scope_e2e::
+  usage_attribution_e2e::
 )
 
 # Server + test env. Values are literals from registry-e2e.yml; none are secret.

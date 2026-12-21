@@ -37,6 +37,7 @@ mod sso_discover;
 mod tenant_isolation_rls;
 mod test_generation_quota_gate_e2e;
 mod token_scope_e2e;
+mod usage_attribution_e2e;
 mod usage_limits_e2e;
 mod workspace_content_e2e;
 
