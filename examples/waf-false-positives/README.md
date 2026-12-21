@@ -153,6 +153,23 @@ blocks may pass yours, and the other way round; that is not a false positive.
 
 ### Large URI and parameter matrices
 
+`mockforge bench` generates the same requests itself (#1951), with no script
+and no YAML file, and reports them like the other custom checks
+(`custom:param-matrix-<phase>-<n>`):
+
+```bash
+mockforge bench --conformance --target https://your-waf.example.com \
+  --uri-start 1 --uri-end 20 --param-start 1 --param-end 50 --param-phase clean
+mockforge bench --conformance --target https://your-waf.example.com \
+  --uri-start 1 --uri-end 20 --param-start 1 --param-end 50 --param-phase attack
+```
+
+`--param-location query|body|both` (default `query`) and
+`--param-expected-status` (default 200) match the script's options. Every request
+is built before the run starts, so one run is capped at 100000 URIs and 2000000
+parameters in all: split a larger matrix into several URI ranges, or use the
+script below, which streams.
+
 `tools/run_param_matrix.py` streams one request at a time, so a run with tens of
 thousands of URIs does not keep the full request set in memory. Each URI gets
 the same numbered query parameter names and body parameter names. Run clean and

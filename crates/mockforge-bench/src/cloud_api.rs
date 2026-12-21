@@ -773,6 +773,7 @@ fn default_bench_command(output_dir: &Path) -> BenchCommand {
         conformance_headers: Vec::new(),
         conformance_all_operations: false,
         conformance_custom: None,
+        param_matrix: None,
         conformance_delay_ms: 0,
         use_k6: false,
         conformance_custom_filter: None,

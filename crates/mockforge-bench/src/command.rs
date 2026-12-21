@@ -309,6 +309,9 @@ pub struct BenchCommand {
     pub conformance_all_operations: bool,
     /// Optional YAML file with custom conformance checks
     pub conformance_custom: Option<PathBuf>,
+    /// #1951 - generated URI/parameter range requests, run as custom
+    /// conformance checks (`--uri-start/--uri-end/--param-start/--param-end`).
+    pub param_matrix: Option<crate::conformance::param_matrix::ParamMatrix>,
     /// Delay in milliseconds between consecutive conformance requests.
     /// Useful when testing against rate-limited APIs.
     pub conformance_delay_ms: u64,
@@ -740,6 +743,39 @@ impl BenchCommand {
     }
 
     /// Execute the bench command
+    /// #1951 - the generated URI/parameter ranges run only through the
+    /// native single-target conformance executor, as a custom-check-only run.
+    fn check_param_matrix_mode(&self) -> Result<()> {
+        let Some(matrix) = &self.param_matrix else {
+            return Ok(());
+        };
+        let conflict = if !self.conformance {
+            Some("it needs --conformance")
+        } else if self.use_k6 {
+            Some("it runs on the native executor, not --use-k6")
+        } else if self.targets_file.is_some() {
+            Some("it does not support --targets-file")
+        } else if self.conformance_self_test {
+            Some("it cannot be combined with --conformance-self-test")
+        } else if !self.spec.is_empty() || self.spec_dir.is_some() {
+            Some("it replaces the spec-driven checks; drop --spec/--spec-dir")
+        } else {
+            None
+        };
+        if let Some(reason) = conflict {
+            return Err(BenchError::Other(format!("--uri-start/--uri-end: {reason}")));
+        }
+        TerminalReporter::print_progress(&format!(
+            "Generated ranges: {} requests to /waf-fp/uri{}..uri{}, parameters p{}..p{} each",
+            matrix.request_count(),
+            matrix.uri_start,
+            matrix.uri_end,
+            matrix.param_start,
+            matrix.param_end
+        ));
+        Ok(())
+    }
+
     pub async fn execute(&self) -> Result<()> {
         // Round 23 — Srikanth flagged that k6 _does_ support per-VU source
         // IPs via `--local-ips` (the round-22 warning that said otherwise
@@ -759,6 +795,7 @@ impl BenchCommand {
         // client can comfortably handle. Pure heuristic; rules of
         // thumb live in book/src/reference/bench-capacity-sizing.md.
         self.advise_capacity();
+        self.check_param_matrix_mode()?;
 
         // Check if we're in multi-target mode
         if let Some(targets_file) = &self.targets_file {
@@ -1329,6 +1366,7 @@ impl BenchCommand {
                 conformance_headers: self.conformance_headers.clone(),
                 conformance_all_operations: false,
                 conformance_custom: None,
+                param_matrix: None,
                 conformance_delay_ms: 0,
                 use_k6: false,
                 conformance_custom_filter: None,
@@ -2965,7 +3003,7 @@ impl BenchCommand {
     /// user authored, and replaying it for a duration proves nothing.
     fn conformance_load_plan(&self) -> Result<Option<crate::conformance::load::LoadPlan>> {
         let in_scope = self.spec.is_empty()
-            && self.conformance_custom.is_some()
+            && (self.conformance_custom.is_some() || self.param_matrix.is_some())
             && !self.conformance_self_test;
         let plan = crate::conformance::load::LoadPlan::resolve(
             self.conformance_load.vus_explicit,
@@ -3636,7 +3674,8 @@ impl BenchCommand {
         // request log. Srikanth on 0.3.183: "In the exported request I
         // see it is sending request to api/conformance/params/hello
         // and some other URLs".
-        let custom_only = annotated_ops.is_none() && self.conformance_custom.is_some();
+        let custom_only = annotated_ops.is_none()
+            && (self.conformance_custom.is_some() || self.param_matrix.is_some());
         executor = if let Some(annotated) = &annotated_ops {
             executor.with_spec_driven_checks(annotated)
         } else if custom_only {
@@ -3644,7 +3683,11 @@ impl BenchCommand {
         } else {
             executor.with_reference_checks()
         };
-        executor = executor.with_custom_checks()?.with_load(load_plan.clone());
+        executor = executor.with_custom_checks()?;
+        if let Some(matrix) = &self.param_matrix {
+            executor = executor.with_custom_checks_from_config(matrix.to_custom_config())?;
+        }
+        executor = executor.with_load(load_plan.clone());
         warn_if_wire_checks_under_load(&executor, load_plan.is_some());
 
         TerminalReporter::print_success(&format!(
@@ -4849,6 +4892,7 @@ mod tests {
             conformance_headers: vec![],
             conformance_all_operations: false,
             conformance_custom: None,
+            param_matrix: None,
             conformance_delay_ms: 0,
             use_k6: false,
             conformance_custom_filter: None,
@@ -5044,6 +5088,7 @@ mod tests {
             conformance_headers: vec![],
             conformance_all_operations: false,
             conformance_custom: None,
+            param_matrix: None,
             conformance_delay_ms: 0,
             use_k6: false,
             conformance_custom_filter: None,
@@ -5142,6 +5187,7 @@ mod tests {
             conformance_headers: vec![],
             conformance_all_operations: false,
             conformance_custom: None,
+            param_matrix: None,
             conformance_delay_ms: 0,
             use_k6: false,
             conformance_custom_filter: None,
@@ -5275,6 +5321,7 @@ mod tests {
             conformance_headers: vec![],
             conformance_all_operations: false,
             conformance_custom: None,
+            param_matrix: None,
             conformance_delay_ms: 0,
             use_k6: false,
             conformance_custom_filter: None,

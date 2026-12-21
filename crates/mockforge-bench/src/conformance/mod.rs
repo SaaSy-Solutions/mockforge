@@ -10,6 +10,7 @@ pub mod executor;
 pub mod generator;
 pub mod har_to_custom;
 pub mod load;
+pub mod param_matrix;
 pub mod per_endpoint_summary;
 pub mod raw_http;
 pub mod report;

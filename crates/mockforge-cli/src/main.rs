@@ -2547,6 +2547,48 @@ enum Commands {
         #[arg(long, value_name = "FILE")]
         baseline: Option<PathBuf>,
 
+        /// First URI number of a generated request range (#1951), inclusive.
+        ///
+        /// Runs the WAF false-positive parameter matrix without a YAML file:
+        /// one POST per URI number n to `/waf-fp/uri<n>`, carrying the
+        /// form-encoded parameters `p<param-start>` .. `p<param-end>` (see
+        /// --param-location). Same requests as
+        /// examples/waf-false-positives/tools/run_param_matrix.py, reported as
+        /// custom conformance checks named `custom:param-matrix-<phase>-<n>`.
+        /// Needs --conformance and --uri-end; native executor only, no --spec.
+        /// At most 100000 requests and 2000000 parameters in all per run.
+        ///
+        /// Example: --conformance --uri-start 1 --uri-end 20 --param-start 1 --param-end 50
+        #[arg(long, value_name = "N", requires = "uri_end")]
+        uri_start: Option<u64>,
+
+        /// Last URI number of a generated request range (#1951), inclusive.
+        #[arg(long, value_name = "N", requires = "uri_start")]
+        uri_end: Option<u64>,
+
+        /// First parameter number in each generated request (#1951), inclusive.
+        /// Default 1 when --param-end is not given either.
+        #[arg(long, value_name = "N", requires = "param_end")]
+        param_start: Option<u64>,
+
+        /// Last parameter number in each generated request (#1951), inclusive.
+        #[arg(long, value_name = "N", requires = "param_start")]
+        param_end: Option<u64>,
+
+        /// Parameter values for a generated range (#1951): `clean` (plain prose)
+        /// or `attack` (benign values that look like SQLi, template, URL and
+        /// traversal attacks, rotated per URI and parameter).
+        #[arg(long, value_name = "PHASE", default_value = "clean")]
+        param_phase: mockforge_bench::conformance::param_matrix::MatrixPhase,
+
+        /// Where a generated range puts its parameters (#1951): query, body or both.
+        #[arg(long, value_name = "WHERE", default_value = "query")]
+        param_location: mockforge_bench::conformance::param_matrix::ParamLocation,
+
+        /// Status a generated range request must get to pass (#1951).
+        #[arg(long, value_name = "CODE", default_value = "200")]
+        param_expected_status: u16,
+
         /// Export all request/response pairs to conformance-requests.json.
         ///
         /// Creates a JSON file in the output directory containing every HTTP
@@ -3932,6 +3974,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
             crs,
             crs_reference,
             baseline,
+            uri_start,
+            uri_end,
+            param_start,
+            param_end,
+            param_phase,
+            param_location,
+            param_expected_status,
             export_requests,
             export_requests_cap,
             validate_requests,
@@ -3969,6 +4018,23 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
 
             // Use empty string for target if targets_file is provided (not used in multi-target mode)
             let target_str = target.unwrap_or_default();
+
+            let param_matrix =
+                match mockforge_bench::conformance::param_matrix::ParamMatrix::from_flags(
+                    uri_start,
+                    uri_end,
+                    param_start,
+                    param_end,
+                    param_phase,
+                    param_location,
+                    param_expected_status,
+                ) {
+                    Ok(m) => m,
+                    Err(e) => {
+                        eprintln!("Error: {}", e);
+                        std::process::exit(1);
+                    }
+                };
 
             let bench_cmd = mockforge_bench::BenchCommand {
                 spec,
@@ -4069,6 +4135,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
                 },
                 conformance_all_operations,
                 conformance_custom,
+                param_matrix,
                 conformance_delay_ms: conformance_delay,
                 use_k6,
                 conformance_custom_filter,
