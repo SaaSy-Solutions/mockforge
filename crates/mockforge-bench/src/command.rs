@@ -2985,6 +2985,16 @@ impl BenchCommand {
 
         TerminalReporter::print_progress("OpenAPI 3.0.0 Conformance Testing Mode");
 
+        // #1950: the CRS and baseline comparisons read one run's report;
+        // per-target reports are not compared, so refuse rather than ignore.
+        if (self.crs.is_some() || self.baseline.is_some()) && self.targets_file.is_some() {
+            return Err(BenchError::Other(
+                "--crs and --baseline compare a single-target run; they can't be used with \
+                 --targets-file"
+                    .into(),
+            ));
+        }
+
         let load_plan = self.conformance_load_plan()?;
         match &load_plan {
             Some(plan) => TerminalReporter::print_progress(&conformance_load_banner(
@@ -3561,6 +3571,11 @@ impl BenchCommand {
 
             let report_path = self.output.join("conformance-report.json");
             if report_path.exists() {
+                if self.crs.is_some() || self.baseline.is_some() {
+                    let mut report_value = crate::conformance::crs::read_json(&report_path)?;
+                    self.apply_waf_comparisons(&mut report_value)?;
+                    std::fs::write(&report_path, serde_json::to_string_pretty(&report_value)?)?;
+                }
                 let report = ConformanceReport::from_file(&report_path)?;
                 report.print_report_with_options(self.conformance_all_operations);
                 self.save_conformance_report(&report, &report_path)?;
@@ -3649,67 +3664,7 @@ impl BenchCommand {
         // Save report
         let report_path = self.output.join("conformance-report.json");
         let mut report_value = report.to_json();
-        if self.crs.is_some() || self.baseline.is_some() {
-            if self.conformance_custom.is_none() {
-                return Err(BenchError::Other(
-                    "--crs and --baseline require --conformance-custom".into(),
-                ));
-            }
-            let current = crate::conformance::crs::custom_outcomes(&report_value);
-            if let Some(version) = &self.crs {
-                let reference_path = self.crs_reference.clone().unwrap_or_else(|| {
-                    self.conformance_custom
-                        .as_ref()
-                        .and_then(|p| p.parent())
-                        .unwrap_or(std::path::Path::new("."))
-                        .join("..")
-                        .join("tools")
-                        .join("crs-reference.json")
-                });
-                let reference = crate::conformance::crs::read_json(&reference_path)?;
-                let comparison =
-                    crate::conformance::crs::compare_crs(&current, &reference, version)?;
-                println!("CRS {version}: case | observed | expected | result");
-                for item in &comparison.cases {
-                    println!(
-                        "{} | {} | {} | {}",
-                        item.case,
-                        if item.observed_blocked {
-                            "blocked"
-                        } else {
-                            "passed"
-                        },
-                        if item.expected_blocked {
-                            "blocked"
-                        } else {
-                            "passed"
-                        },
-                        if item.matches { "match" } else { "MISMATCH" }
-                    );
-                }
-                println!(
-                    "CRS totals: {} matches, {} mismatches, {} missing reference cases",
-                    comparison.matches,
-                    comparison.mismatches,
-                    comparison.missing.len()
-                );
-                report_value["crs_comparison"] = serde_json::to_value(comparison)?;
-            }
-            if let Some(path) = &self.baseline {
-                let baseline = crate::conformance::crs::read_json(path)?;
-                let changed = crate::conformance::crs::compare_baseline(&current, &baseline);
-                println!("Baseline changes: {}", changed.len());
-                for (case, old, new) in &changed {
-                    println!(
-                        "{} | {} -> {}",
-                        case,
-                        if *old { "blocked" } else { "passed" },
-                        if *new { "blocked" } else { "passed" }
-                    );
-                }
-                report_value["baseline_diff"] = serde_json::json!({"changed": changed.iter().map(|(case, old, new)| serde_json::json!({"case":case,"was_blocked":old,"is_blocked":new})).collect::<Vec<_>>()});
-            }
-        }
+        self.apply_waf_comparisons(&mut report_value)?;
         let report_json = serde_json::to_string_pretty(&report_value)
             .map_err(|e| BenchError::Other(format!("Failed to serialize report: {}", e)))?;
         std::fs::write(&report_path, &report_json)
@@ -3748,6 +3703,80 @@ impl BenchCommand {
     }
 
     /// Save conformance report in the requested format (SARIF or JSON copy)
+    /// `--crs` / `--baseline` (#1950): compare a custom-conformance run of the
+    /// WAF false-positive pack with a CRS reference column and/or an earlier
+    /// report, print the result and add it to the JSON report.
+    fn apply_waf_comparisons(&self, report_value: &mut serde_json::Value) -> Result<()> {
+        use crate::conformance::crs;
+        if self.crs.is_none() && self.baseline.is_none() {
+            return Ok(());
+        }
+        let Some(checks) = self.conformance_custom.as_ref() else {
+            return Err(BenchError::Other(
+                "--crs and --baseline require --conformance-custom".into(),
+            ));
+        };
+        let current = crs::custom_outcomes(report_value);
+        if let Some(version) = &self.crs {
+            let reference_path = self.crs_reference.clone().unwrap_or_else(|| {
+                let checks_dir = if checks.is_dir() {
+                    checks.as_path()
+                } else {
+                    checks.parent().unwrap_or(Path::new("."))
+                };
+                checks_dir.join("..").join("tools").join("crs-reference.json")
+            });
+            let reference = crs::read_json(&reference_path)?;
+            let comparison = crs::compare_crs(&current, &reference, version)?;
+            TerminalReporter::print_progress(&format!("CRS {version} reference comparison:"));
+            for item in &comparison.cases {
+                let line = format!(
+                    "  {}: observed {}, reference {}",
+                    item.case,
+                    crs::outcome(item.observed_blocked),
+                    crs::outcome(item.expected_blocked),
+                );
+                if item.matches {
+                    TerminalReporter::print_progress(&line);
+                } else {
+                    TerminalReporter::print_warning(&format!("{line}  MISMATCH"));
+                }
+            }
+            TerminalReporter::print_success(&format!(
+                "CRS {version}: {} match, {} mismatch, {} without a reference entry",
+                comparison.matches,
+                comparison.mismatches,
+                comparison.missing.len()
+            ));
+            report_value["crs_comparison"] = serde_json::to_value(comparison)?;
+        }
+        if let Some(path) = &self.baseline {
+            let baseline = crs::read_json(path)?;
+            let changed = crs::compare_baseline(&current, &baseline);
+            TerminalReporter::print_success(&format!(
+                "Baseline {}: {} case(s) changed",
+                path.display(),
+                changed.len()
+            ));
+            for (case, was, now) in &changed {
+                TerminalReporter::print_warning(&format!(
+                    "  {case}: {} -> {}",
+                    crs::outcome(*was),
+                    crs::outcome(*now)
+                ));
+            }
+            report_value["baseline_diff"] = serde_json::json!({
+                "changed": changed
+                    .iter()
+                    .map(|(case, was, now)| serde_json::json!({
+                        "case": case, "was_blocked": was, "is_blocked": now
+                    }))
+                    .collect::<Vec<_>>()
+            });
+        }
+        Ok(())
+    }
+
     fn save_conformance_report(
         &self,
         report: &crate::conformance::report::ConformanceReport,

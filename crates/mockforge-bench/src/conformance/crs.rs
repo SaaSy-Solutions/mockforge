@@ -22,21 +22,34 @@ pub struct CaseComparison {
     pub matches: bool,
 }
 
+/// Per-case blocked flag from a conformance report, the way
+/// `tools/crs_verify.py` reads it: a case is blocked when any of its checks
+/// failed, and `name:header:...` / `name:body:...` sub-checks fold into their
+/// case.
 pub fn custom_outcomes(report: &Value) -> BTreeMap<String, bool> {
-    report
-        .get("checks")
-        .and_then(Value::as_object)
-        .into_iter()
-        .flatten()
-        .filter_map(|(name, result)| {
-            let case = name.strip_prefix("custom:")?;
-            if case.contains(":header:") || case.contains(":body:") {
-                return None;
-            }
-            let fails = result.get("fails").and_then(Value::as_u64).unwrap_or(0);
-            Some((case.to_owned(), fails > 0))
-        })
-        .collect()
+    let mut outcomes = BTreeMap::new();
+    let checks = report.get("checks").and_then(Value::as_object).into_iter().flatten();
+    for (name, result) in checks {
+        let Some(name) = name.strip_prefix("custom:") else {
+            continue;
+        };
+        let case = [":header:", ":body:"]
+            .iter()
+            .filter_map(|sep| name.find(sep))
+            .min()
+            .map_or(name, |at| &name[..at]);
+        let failed = result.get("fails").and_then(Value::as_u64).unwrap_or(0) > 0;
+        *outcomes.entry(case.to_owned()).or_insert(false) |= failed;
+    }
+    outcomes
+}
+
+pub fn outcome(blocked: bool) -> &'static str {
+    if blocked {
+        "blocked"
+    } else {
+        "passed"
+    }
 }
 
 pub fn compare_crs(
@@ -136,6 +149,21 @@ mod tests {
             vec!["absent"]
         );
     }
+    #[test]
+    fn sub_check_failures_fold_into_their_case() {
+        let report = serde_json::json!({"checks":{
+            "custom:alpha":{"passes":1,"fails":0},
+            "custom:alpha:header:content-type":{"passes":0,"fails":1},
+            "custom:beta":{"passes":1,"fails":0},
+            "custom:beta:body:echo":{"passes":1,"fails":0},
+            "spec:ignored":{"passes":0,"fails":1}
+        }});
+        let outcomes = custom_outcomes(&report);
+        assert_eq!(outcomes.get("alpha"), Some(&true));
+        assert_eq!(outcomes.get("beta"), Some(&false));
+        assert_eq!(outcomes.len(), 2);
+    }
+
     #[test]
     fn baseline_reports_changed_outcome() {
         let current = custom_outcomes(&report(true));
