@@ -96,6 +96,7 @@ pub async fn get_usage(
 
     // Effective limits = plan defaults + custom org quota overrides
     let limits = effective_limits(&state, &org_ctx.org).await?;
+    let requests_limit = limits.get("requests_per_30d").and_then(|v| v.as_i64()).unwrap_or(10000);
 
     // Build response with usage and limits
     let period_start = usage.period_start;
@@ -105,7 +106,7 @@ pub async fn get_usage(
                 .bind(org_ctx.org_id).fetch_one(&mut **tx).await?;
             let shared: Option<(i64, i64)> = sqlx::query_as("SELECT requests,granted_requests FROM free_hosted_request_periods WHERE owner_user_id=$1 AND period_start=$2")
                 .bind(owner).bind(period_start).fetch_optional(&mut **tx).await?;
-            Ok(shared.unwrap_or((0, limits.get("requests_per_30d").and_then(|v| v.as_i64()).unwrap_or(10000))))
+            Ok(shared.unwrap_or((0, requests_limit)))
         })
     }).await?;
     let organizations = with_org_context(state.db.runtime_pool(), org_ctx.org_id, move |tx| {
@@ -133,7 +134,7 @@ pub async fn get_usage(
         usage: UsageBreakdown {
             requests: UsageMetric {
                 used: usage.requests,
-                limit: limits.get("requests_per_30d").and_then(|v| v.as_i64()).unwrap_or(10000),
+                limit: requests_limit,
                 unit: "requests".to_string(),
             },
             storage: UsageMetric {
