@@ -34,8 +34,11 @@ them, unchanged, against fixture rows.
      -f crates/mockforge-registry-server/ops/2026-12-probe-inflated-usage/reset.sql
    ```
 
-4. A later report may show usage recorded after the repair. The reset audit
-   makes a later run skip organizations already repaired for this period.
+4. Run it once. The first run records itself in
+   `probe_inflated_usage_repair_runs`, and running `reset.sql` again for
+   December 2026 changes nothing, so usage recorded after the repair, including
+   that of organizations that became Free or started later, is never released.
+   A later report showing usage is expected.
 
 Both files connect as the registry's owner role (`DATABASE_URL`), which is the
 role that bypasses row-level security. The period is written into the files as
@@ -70,8 +73,9 @@ One transaction, nothing else:
 
 The last row undoes the other half of the bug: the old checker read its own
 refused probe as a liveness failure. The new checker looks at each reactivated
-mock within 30 seconds and fails it again, with the reason in its deployment
-log, if it really is not working.
+mock within 30 seconds, marks it unhealthy if it really is not working, and
+fails it again after 15 minutes, with the reason in its deployment log. Mocks
+without reserved capacity are left failed.
 
 Not changed:
 

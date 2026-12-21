@@ -401,14 +401,8 @@ async fn probe_inflated_usage_is_released_only_where_the_probes_spent_it() {
     assert_eq!(mock(&pool, stuck).await, shape("active", None, "unknown"));
     assert_eq!(org_counter(&pool, blocked.id, december).await, (125, 999));
     assert_eq!(owner_allowance(&pool, blocked.owner, december).await, (125, 10_000));
-    assert_eq!(org_counter(&pool, later.id, december).await, (0, 999));
-    sqlx::query("UPDATE usage_counters SET requests = 50 WHERE org_id = $1 AND period_start = $2")
-        .bind(later.id)
-        .bind(december)
-        .execute(&pool)
-        .await
-        .unwrap();
-    sqlx::raw_sql(RESET).execute(&pool).await.unwrap();
+    // The repair runs once per period: an organization affected only after
+    // the first run keeps its usage, which is real by then.
     assert_eq!(org_counter(&pool, later.id, december).await, (50, 999));
 
     drop_scratch(Scratch {

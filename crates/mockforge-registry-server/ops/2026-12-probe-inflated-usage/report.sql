@@ -15,10 +15,12 @@
 -- One row per organization that needs something released, with what reset.sql
 -- will do to it:
 --
---   org_requests      usage_counters.requests for the period. reset.sql sets
---                     it to 0. This is the counter the hard cap reads.
+--   org_requests      usage_counters.requests for the period. reset.sql
+--                     subtracts this once. This is the counter the hard cap
+--                     reads.
 --   owner_requests    free_hosted_request_periods.requests, the allowance the
---                     owner's organizations share. reset.sql sets it to 0.
+--                     owner's organizations share. reset.sql subtracts it
+--                     once.
 --                     The same number shows on every organization of that
 --                     owner, so do not total this column.
 --   owner_granted     The allowance itself. Not changed.
@@ -35,7 +37,8 @@ period AS (
 ),
 probed AS (
     -- Mocks the registry served itself, so requested through its metered route.
-    SELECT hm.id, hm.org_id, hm.status, hm.error_message, hm.deleted_at, hm.deletion_requested_at
+    SELECT hm.id, hm.org_id, hm.status, hm.error_message, hm.deleted_at, hm.deletion_requested_at,
+           hm.capacity_reserved
     FROM hosted_mocks hm
     WHERE hm.metadata_json->>'hosting_backend' = 'multitenant'
        OR hm.deployment_url LIKE '%/mocks/%'
@@ -81,6 +84,8 @@ stuck AS (
       )
       AND probed.deleted_at IS NULL
       AND probed.deletion_requested_at IS NULL
+      -- Without reserved capacity it would sit active, refusing requests.
+      AND probed.capacity_reserved
 )
 -- affected-orgs: end
 SELECT

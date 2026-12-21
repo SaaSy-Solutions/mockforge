@@ -9,13 +9,15 @@
 --
 -- For exactly the organizations report.sql lists, in one transaction:
 --
---   1. usage_counters.requests for the period is set to 0.
+--   1. usage_counters.requests for the period drops by what it was at the
+--      start of the run (so to 0, keeping anything recorded during the run).
 --   2. free_hosted_request_periods.requests for the period, the allowance the
---      owner's organizations share, is set to 0.
+--      owner's organizations share, drops the same way.
 --   3. Mocks marked failed with 'Service unhealthy for more than 15 minutes'
---      are active again. The registry's health checker looks at each within 30
---      seconds and fails it again, with the reason in its log, if it really is
---      not working.
+--      are active again, if they still have reserved capacity. The registry's
+--      health checker probes each within 30 seconds, marks it unhealthy if it
+--      really is not working, and fails it again after 15 minutes, with the
+--      reason in its log.
 --
 -- Real requests from the period are released along with the probes: nothing
 -- recorded which was which. That favors the customer, and only for Free usage,
@@ -26,8 +28,26 @@
 -- organizations), egress bytes, granted requests, per-mock metrics, request
 -- captures and deployment logs.
 --
--- All or nothing. The audit row prevents a later run from touching new usage.
+-- All or nothing, and once per period: the first run records itself in
+-- probe_inflated_usage_repair_runs, and any later run for December 2026
+-- changes nothing. An organization that only became Free, or only started,
+-- after the first run keeps its usage, which is real by then.
 BEGIN;
+
+CREATE TABLE IF NOT EXISTS probe_inflated_usage_repair_runs (
+    period_start DATE PRIMARY KEY,
+    ran_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+-- A concurrent second run blocks on this key until the first commits, then
+-- inserts nothing.
+CREATE TEMP TABLE probe_inflated_this_run ON COMMIT DROP AS
+WITH claimed AS (
+    INSERT INTO probe_inflated_usage_repair_runs (period_start)
+    VALUES (DATE '2026-12-01')
+    ON CONFLICT (period_start) DO NOTHING
+    RETURNING period_start
+)
+SELECT period_start FROM claimed;
 
 CREATE TABLE IF NOT EXISTS probe_inflated_usage_repair_audit (
     period_start DATE NOT NULL,
@@ -54,7 +74,8 @@ period AS (
 ),
 probed AS (
     -- Mocks the registry served itself, so requested through its metered route.
-    SELECT hm.id, hm.org_id, hm.status, hm.error_message, hm.deleted_at, hm.deletion_requested_at
+    SELECT hm.id, hm.org_id, hm.status, hm.error_message, hm.deleted_at, hm.deletion_requested_at,
+           hm.capacity_reserved
     FROM hosted_mocks hm
     WHERE hm.metadata_json->>'hosting_backend' = 'multitenant'
        OR hm.deployment_url LIKE '%/mocks/%'
@@ -100,12 +121,15 @@ stuck AS (
       )
       AND probed.deleted_at IS NULL
       AND probed.deletion_requested_at IS NULL
+      -- Without reserved capacity it would sit active, refusing requests.
+      AND probed.capacity_reserved
 )
 -- affected-orgs: end
 SELECT affected.org_id, affected.owner_id, stuck.id AS stuck_mock_id
 FROM affected
 LEFT JOIN stuck ON stuck.org_id = affected.org_id
-WHERE NOT EXISTS (SELECT 1 FROM probe_inflated_usage_repair_audit a
+WHERE EXISTS (SELECT 1 FROM probe_inflated_this_run)
+  AND NOT EXISTS (SELECT 1 FROM probe_inflated_usage_repair_audit a
                   WHERE a.period_start = DATE '2026-12-01' AND a.org_id = affected.org_id);
 
 CREATE TEMP TABLE probe_inflated_usage_new_audit ON COMMIT DROP AS
@@ -158,6 +182,8 @@ SET status = 'active',
     health_status = 'unknown',
     updated_at = NOW()
 FROM probe_inflated_usage released
+JOIN probe_inflated_usage_new_audit audit
+  ON audit.period_start = DATE '2026-12-01' AND audit.org_id = released.org_id
 WHERE hm.id = released.stuck_mock_id;
 
 COMMIT;
