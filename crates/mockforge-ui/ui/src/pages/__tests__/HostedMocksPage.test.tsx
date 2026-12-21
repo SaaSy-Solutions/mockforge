@@ -1034,3 +1034,138 @@ describe('Hosted mock outbound webhook simulation', () => {
     expect(within(dialog).getByText('12 ms')).toBeVisible();
   });
 });
+
+// #1941: a mock showed as "active" and "unhealthy" at the same time, and
+// nothing said which to believe. The platform's own health probe had been
+// refused by the organization's spent request allowance, and the checker took
+// that refusal for a liveness failure. The registry now records that outcome
+// as `quota_exhausted`, and the list shows the state that wins and says why.
+describe('Hosted mock status and health', () => {
+  const ADDRESS = 'https://meridian-claims-api.mocks.example.test';
+
+  function mock(overrides: Record<string, unknown> = {}) {
+    return {
+      id: 'dep-1',
+      org_id: 'org-1',
+      name: 'Claims',
+      slug: 'claims',
+      status: 'active',
+      health_status: 'healthy',
+      deployment_url: ADDRESS,
+      region: 'iad',
+      instance_type: 'shared-cpu-1x',
+      enabled_protocols: ['http'],
+      created_at: '2026-12-17T12:00:00Z',
+      updated_at: '2026-12-17T12:00:00Z',
+      ...overrides,
+    };
+  }
+
+  /** List these deployments and wait for the first one's row. */
+  async function listWith(...deployments: ReturnType<typeof mock>[]) {
+    respondWith((url, init) => ({
+      body: init?.method === 'POST' ? [] : url === '/api/v1/hosted-mocks' ? deployments : [],
+    }));
+    render(<MemoryRouter><I18nProvider><HostedMocksPage /></I18nProvider></MemoryRouter>);
+    const row = (await screen.findByText('Claims')).closest('tr');
+    if (!row) throw new Error('the deployment has no row');
+    return within(row);
+  }
+
+  beforeEach(() => {
+    vi.stubGlobal('fetch', vi.fn());
+  });
+
+  it('shows a healthy running mock as active and healthy, with nothing to explain', async () => {
+    const row = await listWith(mock());
+
+    expect(row.getByText('active')).toBeVisible();
+    expect(row.getByText('healthy')).toBeVisible();
+    expect(row.queryByText(/health check|request allowance/)).not.toBeInTheDocument();
+  });
+
+  it('shows a running mock that has not been checked yet as active', async () => {
+    const row = await listWith(mock({ health_status: 'unknown' }));
+
+    expect(row.getByText('active')).toBeVisible();
+    expect(row.getByText('not checked yet')).toBeVisible();
+  });
+
+  it('reads a running mock that fails its health check as unhealthy, not active, and says why', async () => {
+    const row = await listWith(mock({ health_status: 'unhealthy' }));
+
+    // Health wins: being deployed does not help anyone calling the mock.
+    expect(row.queryByText('active')).not.toBeInTheDocument();
+    expect(row.getAllByText('unhealthy')).toHaveLength(2);
+    expect(row.getByText(/deployed but failing its health check/)).toBeVisible();
+    expect(row.getByText(/The Events and Logs tabs say why/)).toBeVisible();
+  });
+
+  it('reads a running mock whose organization is out of request allowance as quota exhausted, not unhealthy', async () => {
+    const row = await listWith(mock({ health_status: 'quota_exhausted' }));
+
+    expect(row.getByText('quota exhausted')).toBeVisible();
+    expect(row.queryByText('active')).not.toBeInTheDocument();
+    expect(row.queryByText('unhealthy')).not.toBeInTheDocument();
+    expect(row.getByText('not checked')).toBeVisible();
+    expect(row.getByText(/used up its request allowance/)).toBeVisible();
+    expect(row.getByText(/refused with HTTP 429/)).toBeVisible();
+    expect(row.getByText(/answered again when the allowance resets or the plan is upgraded/)).toBeVisible();
+  });
+
+  // A mock that is not running has no health, whatever an earlier probe found.
+  it.each(['stopped', 'failed', 'deleting'])(
+    'gives no health to a mock that is %s',
+    async (status) => {
+      const row = await listWith(mock({ status, health_status: 'unhealthy' }));
+
+      expect(row.getByText(status)).toBeVisible();
+      expect(row.getByText('not running')).toBeVisible();
+      expect(row.queryByText('unhealthy')).not.toBeInTheDocument();
+    },
+  );
+
+  it.each(['pending', 'deploying'])(
+    'says health is not checked yet for a mock that is %s',
+    async (status) => {
+      const row = await listWith(mock({ status, health_status: 'healthy' }));
+
+      expect(row.getByText(status)).toBeVisible();
+      expect(row.getByText('not checked yet')).toBeVisible();
+      expect(row.queryByText('healthy')).not.toBeInTheDocument();
+    },
+  );
+
+  // "Deployment failed with no logs": the reason is on the row, not only in
+  // the details.
+  it('shows why a deployment failed on its row', async () => {
+    const reason =
+      'Unhealthy for more than 15 minutes: the mock answered /health/live with HTTP 503 Service Unavailable. Redeploy the mock to try again.';
+    const row = await listWith(mock({ status: 'failed', health_status: 'unhealthy', error_message: reason }));
+
+    expect(row.getByText('failed')).toBeVisible();
+    expect(row.getByText(reason)).toBeVisible();
+    // The reason is shown once: the row does not repeat the stale health.
+    expect(row.queryByText('unhealthy')).not.toBeInTheDocument();
+  });
+
+  it('gives the details the same reading, and explains an exhausted allowance there too', async () => {
+    vi.stubGlobal('EventSource', class {
+      onopen: (() => void) | null = null;
+      onerror: ((event: Event) => void) | null = null;
+      addEventListener = vi.fn();
+      close = vi.fn();
+    });
+    respondWith((url) => ({ body: url === '/api/v1/hosted-mocks' ? [mock({ health_status: 'quota_exhausted' })] : [] }));
+    render(<MemoryRouter><I18nProvider><HostedMocksPage /></I18nProvider></MemoryRouter>);
+
+    await userEvent.click(await screen.findByRole('button', { name: 'View details for Claims' }));
+    const dialog = await screen.findByRole('dialog');
+
+    expect(await within(dialog).findByText('quota exhausted')).toBeVisible();
+    expect(within(dialog).getByText('not checked')).toBeVisible();
+    const notice = await within(dialog).findByText(/refused with HTTP 429/);
+    expect(notice.closest('[role="alert"]')).not.toBeNull();
+    expect(within(dialog).queryByText('unhealthy')).not.toBeInTheDocument();
+  });
+});
