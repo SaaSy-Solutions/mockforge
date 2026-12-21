@@ -14,7 +14,7 @@ use uuid::Uuid;
 
 use crate::{
     error::{ApiError, ApiResult},
-    middleware::{resolve_org_context, AuthUser},
+    middleware::{resolve_org_context, AuthType, AuthUser},
     models::{Organization, UsageAlert, UsageCounter},
     store::with_org_context,
     AppState,
@@ -84,6 +84,7 @@ pub(crate) fn merge_quota_overrides(limits: &mut serde_json::Value, overrides: &
 pub async fn get_usage(
     State(state): State<AppState>,
     AuthUser(user_id): AuthUser,
+    axum::Extension(auth_type): axum::Extension<AuthType>,
     headers: HeaderMap,
 ) -> ApiResult<Json<UsageResponse>> {
     // Resolve org context
@@ -100,7 +101,8 @@ pub async fn get_usage(
 
     // Build response with usage and limits
     let period_start = usage.period_start;
-    let (shared_requests, shared_limit) = with_org_context(state.db.runtime_pool(), org_ctx.org_id, move |tx| {
+    let shared_pool = if org_ctx.org.plan() == crate::models::Plan::Free {
+        Some(with_org_context(state.db.runtime_pool(), org_ctx.org_id, move |tx| {
         Box::pin(async move {
             let owner: Uuid = sqlx::query_scalar("SELECT owner_id FROM organizations WHERE id=$1")
                 .bind(org_ctx.org_id).fetch_one(&mut **tx).await?;
@@ -108,8 +110,13 @@ pub async fn get_usage(
                 .bind(owner).bind(period_start).fetch_optional(&mut **tx).await?;
             Ok(shared.unwrap_or((0, requests_limit)))
         })
-    }).await?;
-    let is_owner = user_id == org_ctx.org.owner_id;
+    }).await?)
+    } else {
+        None
+    };
+    let (shared_requests, shared_limit) =
+        shared_pool.map_or((None, None), |(requests, limit)| (Some(requests), Some(limit)));
+    let is_owner = user_id == org_ctx.org.owner_id && !matches!(auth_type, AuthType::ApiToken);
     let org_ids = if is_owner {
         state
             .store
@@ -150,11 +157,13 @@ pub async fn get_usage(
     organizations.sort_by(|a, b| a.1.cmp(&b.1));
     deployments.sort_by(|a, b| a.1.cmp(&b.1));
     let listed_requests: i64 = organizations.iter().map(|(_, _, requests)| *requests).sum();
-    let other_organizations_requests = if is_owner {
-        0
-    } else {
-        (shared_requests - listed_requests).max(0)
-    };
+    let other_organizations_requests = shared_requests.map(|requests| {
+        if is_owner {
+            0
+        } else {
+            (requests - listed_requests).max(0)
+        }
+    });
     Ok(Json(UsageResponse {
         org_id: org_ctx.org_id,
         period_start: usage.period_start,
@@ -261,9 +270,9 @@ pub struct UsageResponse {
     pub period_end: chrono::NaiveDate,
     pub usage: UsageBreakdown,
     pub plan: String,
-    pub shared_requests: i64,
-    pub shared_limit: i64,
-    pub other_organizations_requests: i64,
+    pub shared_requests: Option<i64>,
+    pub shared_limit: Option<i64>,
+    pub other_organizations_requests: Option<i64>,
     pub organizations: Vec<UsageAttribution>,
     pub hosted_mocks: Vec<UsageAttribution>,
 }

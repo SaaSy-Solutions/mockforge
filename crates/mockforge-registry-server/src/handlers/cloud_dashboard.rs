@@ -113,10 +113,10 @@ struct ActiveDeployment {
     id: Uuid,
     name: String,
     deployment_url: Option<String>,
-    region: String,
+    region: Option<String>,
     created_at: chrono::DateTime<chrono::Utc>,
     requests: Option<i64>,
-    health_status: String,
+    health_status: Option<String>,
     status: String,
 }
 
@@ -385,22 +385,30 @@ async fn list_active_deployment_servers(pool: &sqlx::PgPool, org_id: Uuid) -> Ve
         })
     })
     .await
-    .unwrap_or_default();
+    .unwrap_or_else(|error| {
+        tracing::error!(%error, %org_id, "failed to list hosted mock dashboard deployments");
+        Vec::new()
+    });
 
     let now = chrono::Utc::now();
     rows.into_iter()
         .map(|r| {
-            let uptime = (now - r.created_at).num_seconds().max(0) as u64;
+            let uptime =
+                (r.status == "active").then(|| (now - r.created_at).num_seconds().max(0) as u64);
             ServerStatus {
-                server_type: format!("{} ({})", r.name, r.region),
+                server_type: format!(
+                    "{} ({})",
+                    r.name,
+                    r.region.unwrap_or_else(|| "unknown".to_string())
+                ),
                 address: r.deployment_url,
                 running: r.status == "active",
                 start_time: Some(r.created_at),
-                uptime_seconds: Some(uptime),
+                uptime_seconds: uptime,
                 active_connections: 0,
                 total_requests: r.requests.unwrap_or(0).max(0) as u64,
                 deployment_id: Some(r.id),
-                health_status: Some(r.health_status),
+                health_status: r.health_status,
                 deployment_status: Some(r.status),
             }
         })

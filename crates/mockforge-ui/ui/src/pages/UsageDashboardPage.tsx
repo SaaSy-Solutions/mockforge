@@ -34,9 +34,9 @@ interface UsageResponse {
     ai_tokens: UsageMetric;
   };
   plan: string;
-  shared_requests: number;
-  shared_limit: number;
-  other_organizations_requests: number;
+  shared_requests: number | null;
+  shared_limit: number | null;
+  other_organizations_requests: number | null;
   organizations: Array<{ id: string; name: string; requests: number }>;
   hosted_mocks: Array<{ id: string; name: string; requests: number }>;
 }
@@ -337,16 +337,16 @@ export function UsageDashboardPage() {
 
         {/* Current Usage Tab */}
         <TabsContent value="current" className="space-y-4">
-          <Card>
+          {usage.shared_requests !== null && usage.shared_limit !== null && <Card>
             <CardHeader><CardTitle>Owner shared request pool</CardTitle><CardDescription>Requests this period, shared across your organizations</CardDescription></CardHeader>
             <CardContent><p className="text-2xl font-semibold">{formatNumber(usage.shared_requests)} / {formatNumber(usage.shared_limit)}</p>
               <p className="mt-1 text-sm text-muted-foreground">{formatUsagePeriod(usage.period_start, usage.period_end)}</p>
               <div className="mt-4 grid gap-4 md:grid-cols-2">
-                <div><h3 className="mb-2 font-medium">By organization</h3>{usage.organizations.map((item) => <p key={item.id} className="flex justify-between text-sm"><span>{item.name}</span><span>{formatNumber(item.requests)}</span></p>)}{usage.other_organizations_requests > 0 && <p className="flex justify-between text-sm"><span>Other organizations</span><span>{formatNumber(usage.other_organizations_requests)}</span></p>}</div>
+                <div><h3 className="mb-2 font-medium">By organization</h3>{usage.organizations.map((item) => <p key={item.id} className="flex justify-between text-sm"><span>{item.name}</span><span>{formatNumber(item.requests)}</span></p>)}{usage.other_organizations_requests !== null && usage.other_organizations_requests > 0 && <p className="flex justify-between text-sm"><span>Other organizations</span><span>{formatNumber(usage.other_organizations_requests)}</span></p>}</div>
                 {usage.hosted_mocks.length > 0 && <div><h3 className="mb-2 font-medium">By hosted mock</h3>{usage.hosted_mocks.map((item) => <p key={item.id} className="flex justify-between text-sm"><span>{item.name}</span><span>{formatNumber(item.requests)}</span></p>)}</div>}
               </div>
             </CardContent>
-          </Card>
+          </Card>}
           <div className="grid gap-4 md:grid-cols-2">
             {/* Requests */}
             <UsageCard

@@ -24,6 +24,7 @@ async fn register(
     let response = client.post(format!("{base}/api/v1/auth/register"))
         .json(&json!({"username": username, "email": format!("{username}@test.local"), "password": "SecureP@ssw0rd!2024"}))
         .send().await.unwrap();
+    assert_eq!(response.status(), reqwest::StatusCode::OK);
     let body: Value = response.json().await.unwrap();
     let token = body["access_token"]
         .as_str()
@@ -94,7 +95,8 @@ async fn owner_and_member_usage_attribution_obeys_org_rls() {
         .await
         .unwrap();
     let body: Value = response.json().await.unwrap();
-    assert_eq!(body["organizations"].as_array().unwrap().len(), 2, "{body}");
+    // Registration also creates the owner's personal org, so the owner owns three.
+    assert_eq!(body["organizations"].as_array().unwrap().len(), 3, "{body}");
     assert_eq!(body["hosted_mocks"].as_array().unwrap().len(), 2, "{body}");
     assert_eq!(body["other_organizations_requests"], 0);
     assert!(body["organizations"]
@@ -107,6 +109,29 @@ async fn owner_and_member_usage_attribution_obeys_org_rls() {
         .unwrap()
         .iter()
         .any(|item| item["id"] == mock_b.to_string() && item["requests"] == 170));
+
+    let mint = client
+        .post(format!("{base}/api/v1/tokens"))
+        .header("Authorization", format!("Bearer {token}"))
+        .header("X-Organization-Id", org_a.to_string())
+        .json(&json!({"name":"usage scope test","scopes":["read:usage"]}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(mint.status(), reqwest::StatusCode::OK);
+    let mint_body: Value = mint.json().await.unwrap();
+    let api_token = mint_body["token"].as_str().unwrap();
+    let scoped = client
+        .get(format!("{base}/api/v1/usage"))
+        .header("Authorization", format!("Bearer {api_token}"))
+        .header("X-Organization-Id", org_a.to_string())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(scoped.status(), reqwest::StatusCode::OK);
+    let scoped_body: Value = scoped.json().await.unwrap();
+    assert_eq!(scoped_body["organizations"].as_array().unwrap().len(), 1, "{scoped_body}");
+    assert!(!scoped_body.to_string().contains("Usage Secret Org B"));
 
     let (member, member_id, _) = register(&client, &base, &pool, "usage_member").await;
     sqlx::query("INSERT INTO org_members(org_id,user_id,role) VALUES($1,$2,'member')")
@@ -122,12 +147,31 @@ async fn owner_and_member_usage_attribution_obeys_org_rls() {
         .send()
         .await
         .unwrap();
+    assert_eq!(response.status(), reqwest::StatusCode::OK);
     let body: Value = response.json().await.unwrap();
     let text = body.to_string();
     assert_eq!(body["organizations"].as_array().unwrap().len(), 1, "{body}");
     assert_eq!(body["hosted_mocks"].as_array().unwrap().len(), 1, "{body}");
     assert!(!text.contains("Usage Secret Org B") && !text.contains("Usage Secret Mock B"));
     assert_eq!(body["other_organizations_requests"], 17);
+
+    sqlx::query("UPDATE organizations SET plan='pro' WHERE id=$1")
+        .bind(org_a)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let paid = client
+        .get(format!("{base}/api/v1/usage"))
+        .header("Authorization", format!("Bearer {token}"))
+        .header("X-Organization-Id", org_a.to_string())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(paid.status(), reqwest::StatusCode::OK);
+    let paid_body: Value = paid.json().await.unwrap();
+    assert!(paid_body["shared_requests"].is_null());
+    assert!(paid_body["shared_limit"].is_null());
+    assert!(paid_body["other_organizations_requests"].is_null());
     assert!(body["hosted_mocks"]
         .as_array()
         .unwrap()
@@ -150,6 +194,7 @@ async fn dashboard_lists_failed_current_org_mock_only() {
         .send()
         .await
         .unwrap();
+    assert_eq!(response.status(), reqwest::StatusCode::OK);
     let body: Value = response.json().await.unwrap();
     let servers = body["servers"].as_array().unwrap();
     let failed = servers
@@ -160,4 +205,24 @@ async fn dashboard_lists_failed_current_org_mock_only() {
     assert_eq!(failed["health_status"], "unhealthy");
     assert_eq!(failed["deployment_status"], "failed");
     assert!(!body.to_string().contains("Dashboard Other Org Mock"));
+
+    let pending_id = seed_usage(&pool, org_a, 4, "Dashboard Pending Mock", "pending").await;
+    let response = client
+        .get(format!("{base}/api/v1/dashboard"))
+        .header("Authorization", format!("Bearer {token}"))
+        .header("X-Organization-Id", org_a.to_string())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), reqwest::StatusCode::OK);
+    let body: Value = response.json().await.unwrap();
+    let pending = body["servers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["deployment_id"] == pending_id.to_string())
+        .expect("pending mock missing");
+    assert_eq!(pending["deployment_status"], "pending");
+    assert_eq!(pending["running"], false);
+    assert!(pending["uptime_seconds"].is_null());
 }

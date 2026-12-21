@@ -221,7 +221,7 @@ function StatusDistribution({ counts, scope }: { counts: StatusCounts; scope: st
   );
 }
 
-type Health = { tone: 'ok' | 'warn' | 'bad'; title: string; detail: string; deploymentId?: string };
+type Health = { tone: 'ok' | 'neutral' | 'warn' | 'bad'; title: string; detail: string; deploymentId?: string };
 
 /** Derive health from what the API actually reports — never a hardcoded "all good". */
 function deriveHealth(dashboard: DashboardData, errorRate: number): Health {
@@ -232,6 +232,11 @@ function deriveHealth(dashboard: DashboardData, errorRate: number): Health {
   if (degraded.length > 0) {
     const names = degraded.map((s) => s.server_type.replace(/ \([^)]*\)$/, ''));
     return { tone: 'warn', title: `${degraded.length} hosted mock${degraded.length === 1 ? '' : 's'} degraded`, detail: names.join(', '), deploymentId: degraded[0].deployment_id };
+  }
+  const deploying = servers.filter((s) => s.deployment_id && (s.deployment_status === 'pending' || s.deployment_status === 'deploying'));
+  if (deploying.length > 0) {
+    const names = deploying.map((s) => s.server_type.replace(/ \([^)]*\)$/, ''));
+    return { tone: 'neutral', title: `${deploying.length} hosted mock${deploying.length === 1 ? '' : 's'} deploying`, detail: names.join(', ') };
   }
   const stopped = servers.filter((s) => !s.running);
   if (servers.length > 0 && stopped.length === servers.length) {
@@ -256,6 +261,7 @@ function deriveHealth(dashboard: DashboardData, errorRate: number): Health {
 
 const healthStyles: Record<Health['tone'], { icon: typeof CheckCircle2; className: string }> = {
   ok: { icon: CheckCircle2, className: 'text-success-600 dark:text-success-400' },
+  neutral: { icon: CheckCircle2, className: 'text-muted-foreground' },
   warn: { icon: AlertTriangle, className: 'text-warning-600 dark:text-warning-400' },
   bad: { icon: XCircle, className: 'text-danger-600 dark:text-danger-400' },
 };
