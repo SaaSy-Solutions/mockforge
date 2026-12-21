@@ -34,7 +34,8 @@ them, unchanged, against fixture rows.
      -f crates/mockforge-registry-server/ops/2026-12-probe-inflated-usage/reset.sql
    ```
 
-4. Run `report.sql` again. It should print no rows.
+4. A later report may show usage recorded after the repair. The reset audit
+   makes a later run skip organizations already repaired for this period.
 
 Both files connect as the registry's owner role (`DATABASE_URL`), which is the
 role that bypasses row-level security. The period is written into the files as
@@ -44,9 +45,9 @@ role that bypasses row-level security. The period is written into the files as
 
 An organization is affected when all three hold:
 
-- it is held to the Free hard cap: its plan is Free, or it is a paid plan with
-  no subscription that is active or trialing (such an organization's requests
-  are admitted exactly like Free);
+- it is held to the Free hard cap: its stored plan is Free, or it has a
+  subscription that is neither active nor trialing nor past due within its
+  24-hour grace period. A paid plan with no subscription remains paid;
 - it owns a mock the registry served itself, so probed through its metered
   route (`hosting_backend` is `multitenant`, or one of its URLs is a
   `/mocks/...` address);
@@ -63,8 +64,8 @@ One transaction, nothing else:
 
 | Table and column | Change |
 | --- | --- |
-| `usage_counters.requests`, December 2026 | set to 0 for each affected organization |
-| `free_hosted_request_periods.requests`, December 2026 | set to 0 for each affected owner's shared allowance |
+| `usage_counters.requests`, December 2026 | subtract the first-run count, once per affected organization |
+| `free_hosted_request_periods.requests`, December 2026 | subtract the first-run count, once per owner |
 | `hosted_mocks` | `active` again for mocks marked failed with `Service unhealthy for more than 15 minutes` |
 
 The last row undoes the other half of the bug: the old checker read its own
@@ -75,8 +76,9 @@ log, if it really is not working.
 Not changed:
 
 - any other period;
-- organizations outside the report, including paid plans with a live
-  subscription and billing-exempt organizations;
+- organizations outside the report, including paid plans with no subscription,
+  paid plans with an active/trialing subscription or in-grace `past_due`, and
+  billing-exempt organizations;
 - `egress_bytes`, `granted_requests`, `deployment_metrics`,
   `runtime_captures` and `deployment_logs`.
 
@@ -85,8 +87,9 @@ Not changed:
 - Real requests from December are released along with the probes. Nothing
   recorded which was which, and Free usage is not billed, so the customer is
   favored.
-- Paid organizations with a live subscription also had probes counted against
-  their soft limit (one per 30 seconds per locally hosted mock). They are left
+- Paid organizations also had probes counted against their soft limit (one per
+  30 seconds per locally hosted mock). This includes manual paid plans without
+  a subscription and plans in the `past_due` grace period. They are left
   alone: resetting them would erase real usage from a paid account. The
   inflation is bounded and expires with the period.
 - If request capture (#1933) ran in production before the fix, probe requests

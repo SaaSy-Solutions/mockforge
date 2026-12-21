@@ -333,10 +333,9 @@ async fn platform_probes_never_spend_the_free_request_allowance() {
     assert_eq!(refusal["current"], 6);
     assert_eq!(refusal["max"], 6);
 
-    // Out of allowance, the mock is still healthy: the platform's probe is
-    // not refused, and no bad state was ever recorded for it.
+    // Out of allowance, the local mock reports the same customer-visible cap.
     sweep(&state, &checker, deployment.id, start, 200, 201).await;
-    assert_eq!(recorded(&state, deployment.id).await, up_and_healthy());
+    assert_eq!(recorded(&state, deployment.id).await, up_and("quota_exhausted"));
     let complaints: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM deployment_logs
          WHERE hosted_mock_id = $1 AND level IN ('warning', 'error')",
@@ -345,7 +344,26 @@ async fn platform_probes_never_spend_the_free_request_allowance() {
     .fetch_one(state.db.pool())
     .await
     .unwrap();
-    assert_eq!(complaints, 0);
+    assert_eq!(complaints, 1);
+
+    // Reservation and deletion eligibility match the public local route.
+    sqlx::query("UPDATE hosted_mocks SET capacity_reserved = FALSE WHERE id = $1")
+        .bind(deployment.id)
+        .execute(state.db.pool())
+        .await
+        .unwrap();
+    checker
+        .check_deployment(&current(&state, deployment.id).await, start)
+        .await
+        .unwrap();
+    assert_eq!(recorded(&state, deployment.id).await.2, "quota_exhausted");
+    sqlx::query("UPDATE hosted_mocks SET capacity_reserved = TRUE, deletion_requested_at = NOW() WHERE id = $1")
+        .bind(deployment.id).execute(state.db.pool()).await.unwrap();
+    checker
+        .check_deployment(&current(&state, deployment.id).await, start)
+        .await
+        .unwrap();
+    assert_eq!(recorded(&state, deployment.id).await.2, "quota_exhausted");
 }
 
 #[tokio::test]

@@ -34,9 +34,15 @@ CREATE TABLE IF NOT EXISTS probe_inflated_usage_repair_audit (
     org_id UUID NOT NULL,
     owner_id UUID NOT NULL,
     org_requests_at_repair BIGINT NOT NULL,
-    owner_requests_at_repair BIGINT NOT NULL,
     repaired_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     PRIMARY KEY (period_start, org_id)
+);
+CREATE TABLE IF NOT EXISTS probe_inflated_usage_owner_repair_audit (
+    period_start DATE NOT NULL,
+    owner_id UUID NOT NULL,
+    requests_at_repair BIGINT NOT NULL,
+    repaired_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    PRIMARY KEY (period_start, owner_id)
 );
 
 -- The block between the markers is the one report.sql lists rows with.
@@ -55,17 +61,20 @@ probed AS (
        OR hm.health_check_url LIKE '%/mocks/%'
 ),
 affected AS (
-    -- Match resolve_effective_plan, including its 24h past_due grace window.
+    -- Match resolve_effective_plan: Free stays Free; paid plans without a
+    -- subscription stay paid; active/trialing and in-grace past_due stay paid.
     SELECT o.id AS org_id, o.owner_id
     FROM organizations o
     WHERE NOT o.billing_exempt
       AND (
           o.plan = 'free'
-          OR EXISTS (SELECT 1 FROM subscriptions s WHERE s.org_id = o.id
-                     AND s.status NOT IN ('active', 'trialing', 'past_due'))
-          OR EXISTS (SELECT 1 FROM subscriptions s WHERE s.org_id = o.id
-                     AND s.status = 'past_due'
-                     AND s.updated_at < NOW() - INTERVAL '24 hours')
+          OR (EXISTS (SELECT 1 FROM subscriptions s WHERE s.org_id = o.id)
+              AND NOT EXISTS (
+                  SELECT 1 FROM subscriptions s
+                  WHERE s.org_id = o.id
+                    AND (s.status IN ('active', 'trialing')
+                         OR (s.status = 'past_due' AND s.updated_at >= NOW() - INTERVAL '24 hours'))
+              ))
       )
       AND EXISTS (SELECT 1 FROM probed WHERE probed.org_id = o.id)
 ),
@@ -76,6 +85,12 @@ stuck AS (
     JOIN affected ON affected.org_id = probed.org_id
     WHERE probed.status = 'failed'
       AND probed.error_message = 'Service unhealthy for more than 15 minutes'
+      AND EXISTS (
+          SELECT 1 FROM deployment_logs l
+          WHERE l.hosted_mock_id = probed.id
+            AND l.created_at >= TIMESTAMPTZ '2026-12-01 00:00:00+00'
+            AND l.message LIKE '%Service marked as failed after being unhealthy for more than 15 minutes%'
+      )
       AND EXISTS (
           SELECT 1 FROM usage_counters u
           JOIN free_hosted_request_periods p
@@ -93,26 +108,47 @@ LEFT JOIN stuck ON stuck.org_id = affected.org_id
 WHERE NOT EXISTS (SELECT 1 FROM probe_inflated_usage_repair_audit a
                   WHERE a.period_start = DATE '2026-12-01' AND a.org_id = affected.org_id);
 
+CREATE TEMP TABLE probe_inflated_usage_new_audit ON COMMIT DROP AS
+WITH inserted AS (
 INSERT INTO probe_inflated_usage_repair_audit
-    (period_start, org_id, owner_id, org_requests_at_repair, owner_requests_at_repair)
+    (period_start, org_id, owner_id, org_requests_at_repair)
 SELECT DISTINCT DATE '2026-12-01', released.org_id, released.owner_id,
-       COALESCE(u.requests, 0), COALESCE(p.requests, 0)
+       COALESCE(u.requests, 0)
 FROM probe_inflated_usage released
 LEFT JOIN usage_counters u ON u.org_id = released.org_id AND u.period_start = DATE '2026-12-01'
-LEFT JOIN free_hosted_request_periods p ON p.owner_user_id = released.owner_id AND p.period_start = DATE '2026-12-01'
-ON CONFLICT (period_start, org_id) DO NOTHING;
+ON CONFLICT (period_start, org_id) DO NOTHING
+RETURNING period_start, org_id, owner_id, org_requests_at_repair
+)
+SELECT * FROM inserted;
+
+CREATE TEMP TABLE probe_inflated_owner_new_audit ON COMMIT DROP AS
+WITH inserted AS (
+    INSERT INTO probe_inflated_usage_owner_repair_audit (period_start, owner_id, requests_at_repair)
+    SELECT DATE '2026-12-01', owners.owner_id, COALESCE(p.requests, 0)
+    FROM (SELECT DISTINCT owner_id FROM probe_inflated_usage_new_audit) owners
+    LEFT JOIN free_hosted_request_periods p
+      ON p.owner_user_id = owners.owner_id AND p.period_start = DATE '2026-12-01'
+    ON CONFLICT (period_start, owner_id) DO NOTHING
+    RETURNING period_start, owner_id, requests_at_repair
+)
+SELECT * FROM inserted;
 
 UPDATE usage_counters u
-SET requests = 0
+SET requests = GREATEST(u.requests - audit.org_requests_at_repair, 0)
 FROM probe_inflated_usage released
+JOIN probe_inflated_usage_new_audit audit
+  ON audit.period_start = DATE '2026-12-01' AND audit.org_id = released.org_id
 WHERE u.org_id = released.org_id
   AND u.period_start = DATE '2026-12-01'
   AND u.requests > 0;
 
 UPDATE free_hosted_request_periods p
-SET requests = 0
-FROM probe_inflated_usage released
-WHERE p.owner_user_id = released.owner_id
+SET requests = GREATEST(p.requests - audit.requests_at_repair, 0)
+FROM (SELECT owner_id, requests_at_repair
+      FROM probe_inflated_owner_new_audit a
+      WHERE a.period_start = DATE '2026-12-01'
+        AND a.requests_at_repair > 0) audit
+WHERE p.owner_user_id = audit.owner_id
   AND p.period_start = DATE '2026-12-01'
   AND p.requests > 0;
 

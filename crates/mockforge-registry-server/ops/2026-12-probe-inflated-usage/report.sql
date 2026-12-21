@@ -49,16 +49,13 @@ affected AS (
     WHERE NOT o.billing_exempt
       AND (
           o.plan = 'free'
-          OR EXISTS (
-              SELECT 1 FROM subscriptions s
-              WHERE s.org_id = o.id
-                AND s.status NOT IN ('active', 'trialing', 'past_due')
-          )
-          OR EXISTS (
-              SELECT 1 FROM subscriptions s
-              WHERE s.org_id = o.id AND s.status = 'past_due'
-                AND s.updated_at < NOW() - INTERVAL '24 hours'
-          )
+          OR (EXISTS (SELECT 1 FROM subscriptions s WHERE s.org_id = o.id)
+              AND NOT EXISTS (
+                  SELECT 1 FROM subscriptions s
+                  WHERE s.org_id = o.id
+                    AND (s.status IN ('active', 'trialing')
+                         OR (s.status = 'past_due' AND s.updated_at >= NOW() - INTERVAL '24 hours'))
+              ))
       )
       AND EXISTS (SELECT 1 FROM probed WHERE probed.org_id = o.id)
 ),
@@ -70,11 +67,10 @@ stuck AS (
     WHERE probed.status = 'failed'
       AND probed.error_message = 'Service unhealthy for more than 15 minutes'
       AND EXISTS (
-          SELECT 1 FROM usage_counters u
-          JOIN free_hosted_request_periods p
-            ON p.owner_user_id = affected.owner_id AND p.period_start = DATE '2026-12-01'
-          WHERE u.org_id = probed.org_id AND u.period_start = DATE '2026-12-01'
-            AND u.requests >= p.granted_requests
+          SELECT 1 FROM deployment_logs l
+          WHERE l.hosted_mock_id = probed.id
+            AND l.created_at >= TIMESTAMPTZ '2026-12-01 00:00:00+00'
+            AND l.message LIKE '%Service marked as failed after being unhealthy for more than 15 minutes%'
       )
       AND EXISTS (
           SELECT 1 FROM usage_counters u
@@ -102,9 +98,7 @@ LEFT JOIN usage_counters u
 LEFT JOIN free_hosted_request_periods p
        ON p.owner_user_id = affected.owner_id
       AND p.period_start = (SELECT start FROM period)
-WHERE NOT EXISTS (SELECT 1 FROM probe_inflated_usage_repair_audit a
-                  WHERE a.period_start = DATE '2026-12-01' AND a.org_id = affected.org_id)
-  AND (COALESCE(u.requests, 0) > 0
+WHERE (COALESCE(u.requests, 0) > 0
    OR COALESCE(p.requests, 0) > 0
    OR EXISTS (SELECT 1 FROM stuck WHERE stuck.org_id = affected.org_id))
 ORDER BY o.plan, affected.org_id;

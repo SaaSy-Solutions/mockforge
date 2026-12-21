@@ -245,7 +245,7 @@ impl HealthCheckWorker {
     }
 
     async fn probe_in_process(&self, deployment: &HostedMock) -> Outcome {
-        let reserved: Result<bool, _> = sqlx::query_scalar(
+        let reserved: Result<Option<bool>, _> = sqlx::query_scalar(
             "SELECT capacity_reserved AND deletion_requested_at IS NULL FROM hosted_mocks WHERE id = $1 AND org_id = $2",
         )
         .bind(deployment.id)
@@ -253,10 +253,22 @@ impl HealthCheckWorker {
         .fetch_optional(self.db.as_ref())
         .await;
         if !matches!(reserved, Ok(Some(true))) {
-            return Outcome::Unhealthy {
-                reason: "could not be served (service unavailable)".to_string(),
-            };
+            return Outcome::Unprobeable;
         }
+        if let Some((used, granted)) = free_allowance(self.db.as_ref(), deployment.org_id).await {
+            if used >= granted {
+                return Outcome::QuotaExhausted {
+                    reason: quota_exhausted_message(&QuotaRefusal {
+                        current: Some(used),
+                        max: Some(granted),
+                    }),
+                };
+            }
+        }
+        self.probe_local_runtime(deployment).await
+    }
+
+    async fn probe_local_runtime(&self, deployment: &HostedMock) -> Outcome {
         // The same body cap as the deployment's customer requests, so the
         // probe reuses the router they compiled instead of evicting it.
         let limits = resolve_proxy_limits(self.db.as_ref(), deployment.org_id).await;
@@ -549,6 +561,47 @@ impl HealthCheckWorker {
     }
 }
 
+async fn free_allowance(pool: &PgPool, org_id: Uuid) -> Option<(i64, i64)> {
+    let row = sqlx::query_as::<_, (Uuid, String, i64, Option<i64>, bool, bool)>(
+        "SELECT o.owner_id, o.plan, COALESCE(u.requests, 0),
+                NULLIF(o.limits_json->>'requests_per_30d', '')::bigint,
+                EXISTS (SELECT 1 FROM subscriptions s WHERE s.org_id = o.id),
+                EXISTS (SELECT 1 FROM subscriptions s WHERE s.org_id = o.id
+                        AND (s.status IN ('active', 'trialing') OR
+                             (s.status = 'past_due' AND s.updated_at >= NOW() - INTERVAL '24 hours')))
+         FROM organizations o
+         LEFT JOIN usage_counters u ON u.org_id = o.id
+           AND u.period_start = DATE_TRUNC('month', NOW() AT TIME ZONE 'UTC')::date
+         WHERE o.id = $1",
+    )
+    .bind(org_id)
+    .fetch_optional(pool)
+    .await
+    .ok()??;
+    let effective_free = row.1 == "free" || (row.4 && !row.5);
+    if !effective_free {
+        return None;
+    }
+    let allowance = sqlx::query_as::<_, (i64, i64)>(
+        "SELECT p.requests, p.granted_requests
+         FROM free_hosted_request_periods p
+         WHERE p.owner_user_id = $1
+           AND p.period_start = DATE_TRUNC('month', NOW() AT TIME ZONE 'UTC')::date",
+    )
+    .bind(row.0)
+    .fetch_optional(pool)
+    .await
+    .ok()?;
+    match allowance {
+        Some((used, granted)) if granted >= 0 && used >= granted => Some((used, granted)),
+        _ if row.3.is_some_and(|limit| limit >= 0 && row.2 >= limit) => {
+            let limit = row.3.unwrap_or_default();
+            Some((row.2, limit))
+        }
+        _ => None,
+    }
+}
+
 /// Where a provider-hosted deployment's liveness route can be requested
 /// without metering, or `None` when it cannot (#1941).
 fn liveness_address(deployment: &HostedMock) -> Option<String> {
@@ -671,7 +724,7 @@ mod tests {
         local.health_check_url = Some(format!("{base}/mocks/o/s/health/live"));
         let worker = worker(Duration::from_secs(5));
 
-        assert_eq!(worker.probe(&local).await, Outcome::Healthy);
+        assert_eq!(worker.probe_local_runtime(&local).await, Outcome::Healthy);
         assert_eq!(hits.load(Ordering::SeqCst), 0, "the probe went over HTTP");
     }
 
@@ -685,7 +738,7 @@ mod tests {
             { "path": "/health/live", "method": "GET", "response": { "status": 503, "body": { "detail": "starting" } } }
         ] });
         assert_eq!(
-            worker.probe(&failing).await,
+            worker.probe_local_runtime(&failing).await,
             Outcome::Unhealthy {
                 reason: "answered /health/live with HTTP 503 Service Unavailable".to_string()
             }
@@ -701,7 +754,7 @@ mod tests {
             .collect();
         unservable.config_json = json!({ "routes": routes });
         assert_eq!(
-            worker.probe(&unservable).await,
+            worker.probe_local_runtime(&unservable).await,
             Outcome::Unhealthy {
                 reason: "could not be served (HTTP 503 Service Unavailable)".to_string()
             }

@@ -65,6 +65,7 @@ async fn scratch_tables() -> Scratch {
         "hosted_mocks",
         "usage_counters",
         "free_hosted_request_periods",
+        "deployment_logs",
     ] {
         sqlx::query(&format!("CREATE TABLE {schema}.{table} (LIKE public.{table} INCLUDING ALL)"))
             .execute(state.db.pool())
@@ -254,7 +255,9 @@ async fn probe_inflated_usage_is_released_only_where_the_probes_spent_it() {
     // old checker has failed the mock.
     let blocked = org(&pool, "free").await;
     let stuck = probed_mock(&pool, blocked.id, "failed", true).await;
-    counted(&pool, &blocked, december, 10_000).await;
+    counted(&pool, &blocked, december, 10_001).await;
+    sqlx::query("INSERT INTO deployment_logs (hosted_mock_id, level, message, created_at) VALUES ($1, 'error', 'Service marked as failed after being unhealthy for more than 15 minutes: the probe was refused', NOW())")
+        .bind(stuck).execute(&pool).await.unwrap();
     counted(&pool, &blocked, november, 4_096).await;
 
     // A Free mock its owner stopped. Usage to release, nothing to reactivate.
@@ -262,8 +265,7 @@ async fn probe_inflated_usage_is_released_only_where_the_probes_spent_it() {
     let stopped = probed_mock(&pool, drained.id, "stopped", false).await;
     counted(&pool, &drained, december, 6_000).await;
 
-    // A Pro organization without a live subscription. Its requests are
-    // admitted like Free, so its mock was probed and blocked the same way.
+    // A manual Pro organization without a subscription stays paid.
     let lapsed = org(&pool, "pro").await;
     probed_mock(&pool, lapsed.id, "active", false).await;
     counted(&pool, &lapsed, december, 7_000).await;
@@ -284,6 +286,28 @@ async fn probe_inflated_usage_is_released_only_where_the_probes_spent_it() {
     .unwrap();
     let paid_stuck = probed_mock(&pool, paying.id, "failed", true).await;
     counted(&pool, &paying, december, 5_000).await;
+
+    let manual_paid = org(&pool, "pro").await;
+    probed_mock(&pool, manual_paid.id, "active", false).await;
+    counted(&pool, &manual_paid, december, 2_000).await;
+    let grace_paid = org(&pool, "team").await;
+    let grace_tag = Uuid::new_v4().simple().to_string();
+    sqlx::query(
+        "INSERT INTO subscriptions (org_id, stripe_subscription_id, stripe_customer_id, price_id, plan, status, current_period_start, current_period_end, updated_at)
+         VALUES ($1, $2, $3, 'price_test', 'team', 'past_due', NOW(), NOW() + INTERVAL '30 days', NOW())",
+    )
+    .bind(grace_paid.id)
+    .bind(format!("sub_repair_{grace_tag}"))
+    .bind(format!("cus_repair_{grace_tag}"))
+    .execute(&pool).await.unwrap();
+    probed_mock(&pool, grace_paid.id, "active", false).await;
+    counted(&pool, &grace_paid, december, 2_100).await;
+
+    let october_failed = org(&pool, "free").await;
+    let october_mock = probed_mock(&pool, october_failed.id, "failed", true).await;
+    sqlx::query("INSERT INTO deployment_logs (hosted_mock_id, level, message, created_at) VALUES ($1, 'error', 'Service marked as failed after being unhealthy for more than 15 minutes: old probe', TIMESTAMPTZ '2026-10-15 00:00:00+00')")
+        .bind(october_mock).execute(&pool).await.unwrap();
+    counted(&pool, &october_failed, december, 100).await;
 
     // Free with counted requests, but no mock the platform probed.
     let unprobed = org(&pool, "free").await;
@@ -306,22 +330,25 @@ async fn probe_inflated_usage_is_released_only_where_the_probes_spent_it() {
     // Read first: exactly the three organizations that need something released.
     let before = report(&pool).await;
     let listed: HashSet<Uuid> = before.iter().map(|row| row.0).collect();
-    assert_eq!(listed, HashSet::from([blocked.id, drained.id, lapsed.id]));
+    assert_eq!(listed, HashSet::from([blocked.id, drained.id, october_failed.id]));
+    assert!(!listed.contains(&lapsed.id));
+    assert!(!listed.contains(&manual_paid.id));
+    assert!(!listed.contains(&grace_paid.id));
     let row = |org: Uuid| before.iter().find(|row| row.0 == org).cloned();
     assert_eq!(
         row(blocked.id),
-        Some(release(blocked.id, "free", 10_000, 10_000, Some(10_000), 1))
+        Some(release(blocked.id, "free", 10_001, 10_001, Some(10_000), 1))
     );
     assert_eq!(
         row(drained.id),
         Some(release(drained.id, "free", 6_000, 6_000, Some(10_000), 0))
     );
-    assert_eq!(row(lapsed.id), Some(release(lapsed.id, "pro", 7_000, 7_000, Some(10_000), 0)));
+    assert_eq!(row(october_failed.id).map(|r| r.5), Some(0));
 
     sqlx::raw_sql(RESET).execute(&pool).await.unwrap();
 
     // Released: the period's requests, for the organization and its owner.
-    for released in [&blocked, &drained, &lapsed] {
+    for released in [&blocked, &drained] {
         assert_eq!(org_counter(&pool, released.id, december).await, (0, 999));
         assert_eq!(owner_allowance(&pool, released.owner, december).await, (0, 10_000));
     }
@@ -331,7 +358,12 @@ async fn probe_inflated_usage_is_released_only_where_the_probes_spent_it() {
     assert_eq!(owner_allowance(&pool, blocked.owner, november).await, (4_096, 10_000));
 
     // Untouched: anyone outside the report.
-    for kept in [(&paying, 5_000), (&unprobed, 3_000), (&exempt, 8_000)] {
+    for kept in [
+        (&paying, 5_000),
+        (&lapsed, 7_000),
+        (&unprobed, 3_000),
+        (&exempt, 8_000),
+    ] {
         assert_eq!(org_counter(&pool, kept.0.id, december).await, (kept.1, 999));
         assert_eq!(owner_allowance(&pool, kept.0.owner, december).await, (kept.1, 10_000));
     }
@@ -340,17 +372,44 @@ async fn probe_inflated_usage_is_released_only_where_the_probes_spent_it() {
     assert_eq!(mock(&pool, stuck).await, shape("active", None, "unknown"));
     // A mock that was not failed stays as it was.
     assert_eq!(mock(&pool, stopped).await, shape("stopped", None, "unknown"));
+    assert_eq!(mock(&pool, october_mock).await, shape("failed", Some(PROBE_FAILURE), "unknown"));
     // A paying or exempt organization's failed mock is its owner's to retry.
     for kept in [paid_stuck, exempt_stuck] {
         assert_eq!(mock(&pool, kept).await, shape("failed", Some(PROBE_FAILURE), "unknown"));
     }
 
-    // Nothing is left to release, and running the repair again changes nothing.
-    assert!(report(&pool).await.is_empty());
+    // The report shows current usage; reset's audit prevents releasing it again.
+    sqlx::query("UPDATE usage_counters SET requests = 125 WHERE org_id = $1 AND period_start = $2")
+        .bind(blocked.id)
+        .bind(december)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE free_hosted_request_periods SET requests = 125 WHERE owner_user_id = $1 AND period_start = $2")
+        .bind(blocked.owner).bind(december).execute(&pool).await.unwrap();
+    let later = Org {
+        id: Uuid::new_v4(),
+        owner: blocked.owner,
+    };
+    sqlx::query("INSERT INTO organizations (id, name, slug, owner_id, plan) VALUES ($1, 'Later repair fixture', $2, $3, 'free')")
+        .bind(later.id).bind(format!("repair-{}", later.id.simple())).bind(later.owner).execute(&pool).await.unwrap();
+    probed_mock(&pool, later.id, "active", false).await;
+    sqlx::query("INSERT INTO usage_counters (org_id, period_start, requests, egress_bytes) VALUES ($1, $2, 50, 999)")
+        .bind(later.id).bind(december).execute(&pool).await.unwrap();
     sqlx::raw_sql(RESET).execute(&pool).await.unwrap();
-    assert!(report(&pool).await.is_empty());
     assert_eq!(org_counter(&pool, blocked.id, november).await, (4_096, 999));
     assert_eq!(mock(&pool, stuck).await, shape("active", None, "unknown"));
+    assert_eq!(org_counter(&pool, blocked.id, december).await, (125, 999));
+    assert_eq!(owner_allowance(&pool, blocked.owner, december).await, (125, 10_000));
+    assert_eq!(org_counter(&pool, later.id, december).await, (0, 999));
+    sqlx::query("UPDATE usage_counters SET requests = 50 WHERE org_id = $1 AND period_start = $2")
+        .bind(later.id)
+        .bind(december)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::raw_sql(RESET).execute(&pool).await.unwrap();
+    assert_eq!(org_counter(&pool, later.id, december).await, (50, 999));
 
     drop_scratch(Scratch {
         pool,
