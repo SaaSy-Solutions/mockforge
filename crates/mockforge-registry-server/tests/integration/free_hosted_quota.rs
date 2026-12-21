@@ -147,3 +147,6 @@ mod tenant_boundaries;
 
 #[path = "free_hosted_quota/deployment_workspace.rs"]
 mod deployment_workspace;
+
+#[path = "free_hosted_quota/usage_repair.rs"]
+mod usage_repair;
