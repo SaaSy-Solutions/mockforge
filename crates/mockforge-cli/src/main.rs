@@ -2008,10 +2008,9 @@ enum Commands {
         #[arg(long, default_value = "10")]
         vus: u32,
 
-        /// Target requests-per-second (open-model load). When set, switches the
-        /// k6 executor from `ramping-vus` (which produces an implicit RPS
-        /// limited by VU sleep time) to `constant-arrival-rate`, which fires
-        /// `--rps` requests per second regardless of how long each one takes.
+        /// Target HTTP requests-per-second (open-model load). When set, switches
+        /// the k6 executor to `constant-arrival-rate`; the iteration rate is
+        /// adjusted for the number of operations sent by each iteration.
         /// Useful for stressing rate limits and observing chaos at a fixed
         /// throughput. `--vus` becomes the *max* pre-allocated VU pool.
         /// Issue #79 — Srikanth's round-3 reply.
@@ -2021,7 +2020,8 @@ enum Commands {
         /// Connections-per-second target. When set, disables k6's HTTP keep-
         /// alive so every request opens a fresh TCP/TLS connection — useful
         /// for stressing connection-limit / connection-error chaos. Combined
-        /// with `--rps`, the effective new-connection rate equals `--rps`.
+        /// with `--rps`, the effective new-connection rate follows the requested
+        /// HTTP request rate.
         /// Without `--rps`, the rate is bounded by VUs × (1 / request latency).
         /// Issue #79.
         #[arg(long)]

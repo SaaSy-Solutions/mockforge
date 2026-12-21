@@ -45,10 +45,14 @@ pub struct K6ScriptTemplateData {
     /// `curl --data-binary @file -H "Transfer-Encoding: chunked"` or a custom
     /// hyper/reqwest harness.
     pub chunked_request_bodies: bool,
-    /// Optional target RPS. When `Some(n)`, the script switches the executor
-    /// from `ramping-vus` to `constant-arrival-rate` at `n` requests/sec.
-    /// Issue #79.
+    /// Requested HTTP requests per second (`--rps`). When `Some(n)`, the
+    /// script uses `constant-arrival-rate` with `rate: n` per
+    /// `rps_time_unit_secs` seconds. Issue #79, #1948.
     pub target_rps: Option<u32>,
+    /// k6 `timeUnit` for `--rps`, in seconds: the number of requests one
+    /// iteration sends. k6 counts iterations, so `rate: R` per `N` seconds with
+    /// N requests per iteration is exactly R requests per second (#1948).
+    pub rps_time_unit_secs: usize,
     /// When true, the generated script sets `noConnectionReuse: true` on every
     /// request so each one opens a fresh TCP/TLS connection. Used to drive
     /// connections-per-second load. Issue #79.
@@ -223,6 +227,13 @@ pub const MAX_CONCURRENCY_HUGE_SPEC: usize = 3;
 
 /// Op-count at/above which the huge-spec concurrency default applies.
 pub const HUGE_SPEC_OPS_THRESHOLD: usize = 500;
+
+/// k6 iterations per second for a requested request rate (#1948). Rounded up
+/// for VU sizing; the script itself holds the exact rate via `timeUnit`.
+pub fn iterations_per_second(requests_per_second: u32, operations_per_iteration: usize) -> u32 {
+    let operations = operations_per_iteration.max(1) as u64;
+    (u64::from(requests_per_second).div_ceil(operations).max(1)).min(u64::from(u32::MAX)) as u32
+}
 
 /// Resolve whether the rendered script should emit per-operation metrics.
 ///
@@ -620,6 +631,8 @@ impl K6ScriptGenerator {
                 .collect();
         let has_dynamic_values = !all_placeholders.is_empty();
 
+        let rps_time_unit_secs = operations.len().max(1);
+
         Ok(K6ScriptTemplateData {
             base_url: self.config.target_url.clone(),
             stages: stages
@@ -644,6 +657,7 @@ impl K6ScriptGenerator {
             has_custom_headers: !self.config.custom_headers.is_empty(),
             chunked_request_bodies: self.config.chunked_request_bodies,
             target_rps: self.config.target_rps,
+            rps_time_unit_secs,
             no_keep_alive: self.config.no_keep_alive,
             duration_secs: self.config.duration_secs,
             max_vus: self.config.max_vus,
@@ -1489,7 +1503,7 @@ export default function() {
         );
         assert!(
             script.contains("rate: 100,"),
-            "constant-arrival-rate must use the configured --rps as `rate`"
+            "one operation per iteration keeps the iteration rate at 100"
         );
         assert!(
             script.contains("duration: '600s'"),
@@ -1522,6 +1536,58 @@ export default function() {
                 line,
             );
         }
+    }
+
+    #[test]
+    fn request_rate_to_iteration_rate_rounds_up_and_has_minimum_one() {
+        assert_eq!(iterations_per_second(100, 1), 100);
+        assert_eq!(iterations_per_second(12_000, 19), 632);
+        assert_eq!(iterations_per_second(3, 19), 1);
+        assert_eq!(iterations_per_second(20, 19), 2);
+    }
+
+    #[test]
+    fn multi_operation_render_holds_the_request_rate_exactly() {
+        use crate::spec_parser::ApiOperation;
+        use openapiv3::Operation;
+
+        let templates = (0..19)
+            .map(|index| RequestTemplate {
+                operation: ApiOperation {
+                    method: "get".to_string(),
+                    path: format!("/item-{index}"),
+                    operation: Operation::default(),
+                    operation_id: Some(format!("item{index}")),
+                },
+                path_params: HashMap::new(),
+                query_params: HashMap::new(),
+                headers: HashMap::new(),
+                body: None,
+            })
+            .collect();
+        let config = K6Config {
+            target_url: "https://api.example.com".to_string(),
+            base_path: None,
+            scenario: LoadScenario::Constant,
+            duration_secs: 10,
+            max_vus: 10,
+            threshold_percentile: "p(95)".to_string(),
+            threshold_ms: 500,
+            max_error_rate: 0.05,
+            auth_header: None,
+            custom_headers: HashMap::new(),
+            skip_tls_verify: false,
+            security_testing_enabled: false,
+            chunked_request_bodies: false,
+            target_rps: Some(12_000),
+            no_keep_alive: false,
+            geo_source_ips: Vec::new(),
+            geo_source_headers: Vec::new(),
+        };
+        let script = K6ScriptGenerator::new(config, templates).generate().unwrap();
+        // 12000 requests per 19 s of iterations = 12000 requests/s exactly.
+        assert!(script.contains("rate: 12000,"), "{script}");
+        assert!(script.contains("timeUnit: '19s',"), "{script}");
     }
 
     /// Companion to the test above: confirm `--cps` flips `noConnectionReuse`
