@@ -42,18 +42,22 @@ probed AS (
        OR hm.health_check_url LIKE '%/mocks/%'
 ),
 affected AS (
-    -- Organizations held to the Free hard cap, which own a probed mock. A
-    -- paid plan without a live subscription is admitted exactly like Free.
+    -- Match resolve_effective_plan: Free stays Free; paid plans without a
+    -- subscription stay paid; active/trialing and in-grace past_due stay paid.
     SELECT o.id AS org_id, o.owner_id
     FROM organizations o
     WHERE NOT o.billing_exempt
       AND (
           o.plan = 'free'
-          OR NOT EXISTS (
-              SELECT 1
-              FROM subscriptions s
+          OR EXISTS (
+              SELECT 1 FROM subscriptions s
               WHERE s.org_id = o.id
-                AND s.status IN ('active', 'trialing')
+                AND s.status NOT IN ('active', 'trialing', 'past_due')
+          )
+          OR EXISTS (
+              SELECT 1 FROM subscriptions s
+              WHERE s.org_id = o.id AND s.status = 'past_due'
+                AND s.updated_at < NOW() - INTERVAL '24 hours'
           )
       )
       AND EXISTS (SELECT 1 FROM probed WHERE probed.org_id = o.id)
@@ -65,6 +69,20 @@ stuck AS (
     JOIN affected ON affected.org_id = probed.org_id
     WHERE probed.status = 'failed'
       AND probed.error_message = 'Service unhealthy for more than 15 minutes'
+      AND EXISTS (
+          SELECT 1 FROM usage_counters u
+          JOIN free_hosted_request_periods p
+            ON p.owner_user_id = affected.owner_id AND p.period_start = DATE '2026-12-01'
+          WHERE u.org_id = probed.org_id AND u.period_start = DATE '2026-12-01'
+            AND u.requests >= p.granted_requests
+      )
+      AND EXISTS (
+          SELECT 1 FROM usage_counters u
+          JOIN free_hosted_request_periods p
+            ON p.owner_user_id = affected.owner_id AND p.period_start = DATE '2026-12-01'
+          WHERE u.org_id = probed.org_id AND u.period_start = DATE '2026-12-01'
+            AND u.requests >= p.granted_requests
+      )
       AND probed.deleted_at IS NULL
       AND probed.deletion_requested_at IS NULL
 )
@@ -84,7 +102,9 @@ LEFT JOIN usage_counters u
 LEFT JOIN free_hosted_request_periods p
        ON p.owner_user_id = affected.owner_id
       AND p.period_start = (SELECT start FROM period)
-WHERE COALESCE(u.requests, 0) > 0
+WHERE NOT EXISTS (SELECT 1 FROM probe_inflated_usage_repair_audit a
+                  WHERE a.period_start = DATE '2026-12-01' AND a.org_id = affected.org_id)
+  AND (COALESCE(u.requests, 0) > 0
    OR COALESCE(p.requests, 0) > 0
-   OR EXISTS (SELECT 1 FROM stuck WHERE stuck.org_id = affected.org_id)
+   OR EXISTS (SELECT 1 FROM stuck WHERE stuck.org_id = affected.org_id))
 ORDER BY o.plan, affected.org_id;

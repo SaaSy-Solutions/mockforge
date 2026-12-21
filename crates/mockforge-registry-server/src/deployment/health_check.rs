@@ -245,6 +245,18 @@ impl HealthCheckWorker {
     }
 
     async fn probe_in_process(&self, deployment: &HostedMock) -> Outcome {
+        let reserved: Result<bool, _> = sqlx::query_scalar(
+            "SELECT capacity_reserved AND deletion_requested_at IS NULL FROM hosted_mocks WHERE id = $1 AND org_id = $2",
+        )
+        .bind(deployment.id)
+        .bind(deployment.org_id)
+        .fetch_optional(self.db.as_ref())
+        .await;
+        if !matches!(reserved, Ok(Some(true))) {
+            return Outcome::Unhealthy {
+                reason: "could not be served (service unavailable)".to_string(),
+            };
+        }
         // The same body cap as the deployment's customer requests, so the
         // probe reuses the router they compiled instead of evicting it.
         let limits = resolve_proxy_limits(self.db.as_ref(), deployment.org_id).await;

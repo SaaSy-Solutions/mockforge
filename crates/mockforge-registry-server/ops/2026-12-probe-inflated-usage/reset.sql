@@ -26,8 +26,18 @@
 -- organizations), egress bytes, granted requests, per-mock metrics, request
 -- captures and deployment logs.
 --
--- All or nothing. Running it again changes nothing.
+-- All or nothing. The audit row prevents a later run from touching new usage.
 BEGIN;
+
+CREATE TABLE IF NOT EXISTS probe_inflated_usage_repair_audit (
+    period_start DATE NOT NULL,
+    org_id UUID NOT NULL,
+    owner_id UUID NOT NULL,
+    org_requests_at_repair BIGINT NOT NULL,
+    owner_requests_at_repair BIGINT NOT NULL,
+    repaired_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    PRIMARY KEY (period_start, org_id)
+);
 
 -- The block between the markers is the one report.sql lists rows with.
 CREATE TEMP TABLE probe_inflated_usage ON COMMIT DROP AS
@@ -45,19 +55,17 @@ probed AS (
        OR hm.health_check_url LIKE '%/mocks/%'
 ),
 affected AS (
-    -- Organizations held to the Free hard cap, which own a probed mock. A
-    -- paid plan without a live subscription is admitted exactly like Free.
+    -- Match resolve_effective_plan, including its 24h past_due grace window.
     SELECT o.id AS org_id, o.owner_id
     FROM organizations o
     WHERE NOT o.billing_exempt
       AND (
           o.plan = 'free'
-          OR NOT EXISTS (
-              SELECT 1
-              FROM subscriptions s
-              WHERE s.org_id = o.id
-                AND s.status IN ('active', 'trialing')
-          )
+          OR EXISTS (SELECT 1 FROM subscriptions s WHERE s.org_id = o.id
+                     AND s.status NOT IN ('active', 'trialing', 'past_due'))
+          OR EXISTS (SELECT 1 FROM subscriptions s WHERE s.org_id = o.id
+                     AND s.status = 'past_due'
+                     AND s.updated_at < NOW() - INTERVAL '24 hours')
       )
       AND EXISTS (SELECT 1 FROM probed WHERE probed.org_id = o.id)
 ),
@@ -68,13 +76,31 @@ stuck AS (
     JOIN affected ON affected.org_id = probed.org_id
     WHERE probed.status = 'failed'
       AND probed.error_message = 'Service unhealthy for more than 15 minutes'
+      AND EXISTS (
+          SELECT 1 FROM usage_counters u
+          JOIN free_hosted_request_periods p
+            ON p.owner_user_id = affected.owner_id AND p.period_start = DATE '2026-12-01'
+          WHERE u.org_id = probed.org_id AND u.period_start = DATE '2026-12-01'
+            AND u.requests >= p.granted_requests
+      )
       AND probed.deleted_at IS NULL
       AND probed.deletion_requested_at IS NULL
 )
 -- affected-orgs: end
 SELECT affected.org_id, affected.owner_id, stuck.id AS stuck_mock_id
 FROM affected
-LEFT JOIN stuck ON stuck.org_id = affected.org_id;
+LEFT JOIN stuck ON stuck.org_id = affected.org_id
+WHERE NOT EXISTS (SELECT 1 FROM probe_inflated_usage_repair_audit a
+                  WHERE a.period_start = DATE '2026-12-01' AND a.org_id = affected.org_id);
+
+INSERT INTO probe_inflated_usage_repair_audit
+    (period_start, org_id, owner_id, org_requests_at_repair, owner_requests_at_repair)
+SELECT DISTINCT DATE '2026-12-01', released.org_id, released.owner_id,
+       COALESCE(u.requests, 0), COALESCE(p.requests, 0)
+FROM probe_inflated_usage released
+LEFT JOIN usage_counters u ON u.org_id = released.org_id AND u.period_start = DATE '2026-12-01'
+LEFT JOIN free_hosted_request_periods p ON p.owner_user_id = released.owner_id AND p.period_start = DATE '2026-12-01'
+ON CONFLICT (period_start, org_id) DO NOTHING;
 
 UPDATE usage_counters u
 SET requests = 0
