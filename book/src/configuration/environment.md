@@ -71,6 +71,20 @@ options are YAML-configured under the relevant section (see CLI `--help`).
   - `400`: Bad Request (general)
   - `422`: Unprocessable Entity (validation-specific)
 
+- `MOCKFORGE_ENFORCE_AUTH=true|false` (default: `false`)
+  - Require the credentials each operation's OpenAPI `security` (or the
+    spec's top-level `security`) declares
+  - Checks presence only, not validity: an API key header, query parameter
+    or cookie with the declared name, an `Authorization` header with the
+    declared HTTP scheme (for example `Bearer ...`), or a bearer token for
+    OAuth2 / OpenID Connect
+  - A request missing them gets `401` with the operation's `401` example if
+    the spec has one, otherwise
+    `{"error":"unauthorized","message":"Missing credential: <scheme>"}`,
+    plus `WWW-Authenticate` for HTTP schemes
+  - Accepts `1` or `true`; anything else leaves it off. Hosted mocks set it
+    from the deployment's auth setting
+
 ## WebSocket Server Configuration
 
 ### Server Settings
