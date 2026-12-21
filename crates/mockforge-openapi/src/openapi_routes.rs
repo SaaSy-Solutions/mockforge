@@ -2006,9 +2006,11 @@ impl OpenApiRouteRegistry {
             // `build_router_with_mockai`. Run validation before AI
             // response generation; the validator is shared via Arc.
             let validator_clone = validator.clone();
+            let enforce_auth = self.enforce_auth;
 
             // Create async handler that extracts request data and builds context
             let handler = move |AxumPath(path_params): AxumPath<HashMap<String, String>>,
+                                RawQuery(raw_query): RawQuery,
                                 axum::extract::Query(query_params): axum::extract::Query<
                 HashMap<String, String>,
             >,
@@ -2019,6 +2021,14 @@ impl OpenApiRouteRegistry {
                 let validator = validator_clone.clone();
 
                 async move {
+                    if enforce_auth {
+                        if let Some(response) =
+                            missing_credentials_response(&route, &headers, raw_query.as_deref())
+                        {
+                            return response;
+                        }
+                    }
+
                     // An answer the spec gives a request like this comes first.
                     if !route.answers.is_empty() {
                         let pairs: Vec<(String, String)> = query_params
@@ -2206,6 +2216,7 @@ impl OpenApiRouteRegistry {
             // `run_validation_with_recording` before fixture/MockAI/
             // mock-response synthesis; the validator is shared via Arc.
             let validator_clone = validator.clone();
+            let enforce_auth = self.enforce_auth;
 
             // Create async handler that processes requests through MockAI
             // Query params are extracted via Query extractor with HashMap
@@ -2223,6 +2234,7 @@ impl OpenApiRouteRegistry {
             // validation status, default 415) and parse the body as
             // JSON manually for the validator + MockAI paths below.
             let handler = move |AxumPath(path_params): AxumPath<HashMap<String, String>>,
+                                RawQuery(raw_query): RawQuery,
                                 query: axum::extract::Query<HashMap<String, String>>,
                                 headers: HeaderMap,
                                 body_bytes: axum::body::Bytes| {
@@ -2232,6 +2244,14 @@ impl OpenApiRouteRegistry {
                 let validator = validator_clone.clone();
 
                 async move {
+                    if enforce_auth {
+                        if let Some(response) =
+                            missing_credentials_response(&route, &headers, raw_query.as_deref())
+                        {
+                            return response;
+                        }
+                    }
+
                     // An answer the spec gives a request like this comes
                     // first: it is how the API answers, whatever the request
                     // validates like and whatever MockAI would make of it.
@@ -3990,6 +4010,70 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(authorized.status(), axum::http::StatusCode::OK);
+    }
+
+    /// `mockforge serve` builds its router with MockAI (or the AI generator)
+    /// by default, so `MOCKFORGE_ENFORCE_AUTH` must hold on those routers too,
+    /// not only on the hosted and plain ones.
+    #[tokio::test]
+    async fn served_mockai_and_ai_routers_enforce_declared_auth() {
+        use axum::{body::Body, http::Request};
+        use tower::ServiceExt;
+
+        let spec = OpenApiSpec::from_json(json!({
+            "openapi":"3.0.0", "info":{"title":"auth","version":"1"},
+            "paths":{
+                "/bearer":{"get":{"security":[{"Bearer":[]}],"responses":{"200":{"description":"ok"}}}},
+                "/key":{"get":{"security":[{"Key":[]}],"responses":{"200":{"description":"ok"}}}}
+            },
+            "components":{"securitySchemes":{
+                "Bearer":{"type":"http","scheme":"bearer"},
+                "Key":{"type":"apiKey","in":"query","name":"api_key"}
+            }}
+        }))
+        .unwrap();
+        let enforcing = || {
+            let mut registry = OpenApiRouteRegistry::new(spec.clone());
+            registry.enforce_auth = true;
+            registry
+        };
+        let routers = [
+            ("mockai", enforcing().build_router_with_mockai(None)),
+            ("ai", enforcing().build_router_with_ai(None)),
+        ];
+        for (name, router) in routers {
+            let call = |uri: &str, auth: Option<&str>| {
+                let mut request = Request::builder().uri(uri);
+                if let Some(auth) = auth {
+                    request = request.header("Authorization", auth);
+                }
+                router.clone().oneshot(request.body(Body::empty()).unwrap())
+            };
+            let missing = call("/bearer", None).await.unwrap();
+            assert_eq!(missing.status(), axum::http::StatusCode::UNAUTHORIZED, "{name}");
+            assert_eq!(
+                missing.headers().get(axum::http::header::WWW_AUTHENTICATE).unwrap(),
+                "bearer",
+                "{name}"
+            );
+            let wrong_scheme = call("/bearer", Some("Basic abc")).await.unwrap();
+            assert_eq!(wrong_scheme.status(), axum::http::StatusCode::UNAUTHORIZED, "{name}");
+            let bearer = call("/bearer", Some("Bearer anything")).await.unwrap();
+            assert_eq!(bearer.status(), axum::http::StatusCode::OK, "{name}");
+            let no_key = call("/key", None).await.unwrap();
+            assert_eq!(no_key.status(), axum::http::StatusCode::UNAUTHORIZED, "{name}");
+            let key = call("/key?api_key=x", None).await.unwrap();
+            assert_eq!(key.status(), axum::http::StatusCode::OK, "{name}");
+        }
+
+        let mut open = OpenApiRouteRegistry::new(spec);
+        open.enforce_auth = false;
+        let response = open
+            .build_router_with_mockai(None)
+            .oneshot(Request::builder().uri("/bearer").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(response.status(), axum::http::StatusCode::OK);
     }
 
     /// Round 41 (#79) — Srikanth on 0.3.185: GET requests carry no
