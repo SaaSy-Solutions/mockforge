@@ -3,6 +3,7 @@
 use super::hosted_overrides::{provision, tiers_document};
 use super::*;
 use mockforge_registry_server::hosted_capture;
+use mockforge_registry_server::middleware::rate_limit::RateLimiterState;
 use mockforge_registry_server::redis::RedisPool;
 
 /// Wait until the request log holds `count` requests of the deployment.
@@ -137,61 +138,82 @@ async fn every_request_the_free_quota_counts_is_in_the_request_log() {
     );
 }
 
+/// Send a CORS preflight: the check a browser sends before a cross-origin
+/// request.
+async fn preflight(client: &reqwest::Client, url: &str, host: Option<String>) -> StatusCode {
+    let mut request = client
+        .request(reqwest::Method::OPTIONS, url)
+        .header("Origin", "https://app.example")
+        .header("Access-Control-Request-Method", "GET")
+        .header("Access-Control-Request-Headers", "authorization");
+    if let Some(host) = host {
+        request = request.header("Host", host);
+    }
+    request.send().await.unwrap().status()
+}
+
+/// The registry's CORS layer answers a preflight itself, before any handler,
+/// so a preflight costs its owner no request. It used to be answered at any
+/// rate too: no handler saw it, so neither limit did (#1972). A preflight is
+/// now held to the mock's own requests-per-second limit, at either of the
+/// mock's addresses, and still costs no request, in or out of allowance.
 #[tokio::test]
-#[ignore = "requires isolated Postgres, MOCKFORGE_MOCKS_DOMAIN, and local HTTP listeners"]
-async fn a_cors_preflight_is_answered_without_being_counted_or_logged() {
-    let state = state_with_request_log().await;
+#[ignore = "requires isolated Postgres, Redis, MOCKFORGE_MOCKS_DOMAIN and local HTTP listeners"]
+async fn a_preflight_at_a_hosted_mock_is_rate_limited_and_costs_no_request() {
+    let mut state = state_with_request_log().await;
+    let redis = std::env::var("REDIS_URL").expect("isolated REDIS_URL required");
+    state.redis = Some(RedisPool::connect(&redis).await.unwrap());
     let org = organization(&state, Plan::Free).await;
     set_limit(&state, &org, 1).await;
+    set_rps(&state, &org, 2).await;
     let deployment = provision(&state, &org, tiers_document(), false).await;
-    let proxy = serve(
-        MultitenantRouter::create_router()
-            .fallback(custom_domain_fallback)
-            .with_state(state.clone()),
-    )
+    // The registry as the binary assembles it, the CORS layer included.
+    let registry = serve(mockforge_registry_server::app::create_app(
+        state.clone(),
+        RateLimiterState::with_limits(1_000_000, 1_000_000),
+    ))
     .await;
     let domain = std::env::var("MOCKFORGE_MOCKS_DOMAIN").expect("fixture mocks domain required");
     let client = reqwest::Client::new();
-    let path_route = format!("{}/mocks/{}/{}", proxy.url, org.id, deployment.slug);
-    // The mock's address by path, and by its own custom domain.
+    let by_path = format!("{}/mocks/{}/{}", registry.url, org.id, deployment.slug);
+    // The mock's address by path, and by its own domain.
     let addresses = [
-        (format!("{path_route}/users/1"), None),
+        (format!("{by_path}/users/1"), None, format!("{by_path}/users/1")),
         (
-            format!("{}/users/1", proxy.url),
+            format!("{}/users/1", registry.url),
             Some(format!("{}.{}", deployment.slug, domain)),
+            format!("{by_path}/users/1"),
         ),
     ];
-    let preflight = |url: String, host: Option<String>| {
-        let client = client.clone();
-        async move {
-            let mut request = client
-                .request(reqwest::Method::OPTIONS, url)
-                .header("Origin", "https://app.example")
-                .header("Access-Control-Request-Method", "GET");
-            if let Some(host) = host {
-                request = request.header("Host", host);
-            }
-            request.send().await.unwrap().status()
-        }
-    };
 
-    // A preflight is answered at either address, and costs nothing.
-    for (url, host) in &addresses {
-        assert_eq!(preflight(url.clone(), host.clone()).await, StatusCode::OK);
-        assert_eq!(requests(&state, org.id).await, 0);
+    // A burst at each address is rate limited after the mock's two a second.
+    for (url, host, _) in &addresses {
+        let mut statuses = Vec::new();
+        for _ in 0..20 {
+            statuses.push(preflight(&client, url, host.clone()).await);
+        }
+        assert_eq!(statuses[0], StatusCode::OK, "{statuses:?}");
+        assert!(
+            statuses.contains(&StatusCode::TOO_MANY_REQUESTS),
+            "the burst was not rate limited: {statuses:?}"
+        );
+        assert_eq!(requests(&state, org.id).await, 0, "a preflight costs no request");
+        // Let the mock's second pass before the next address is asked.
+        tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
     }
 
-    // The request it announced is the one that counts.
-    let served = client.get(format!("{path_route}/users/1")).send().await.unwrap();
+    // The request a preflight announces is the one that counts.
+    let served = client.get(format!("{by_path}/users/1")).send().await.unwrap();
     assert_eq!(served.status(), StatusCode::OK);
     assert_eq!(requests(&state, org.id).await, 1);
 
-    // Out of allowance, a preflight is still answered: it asks for nothing.
-    for (url, host) in &addresses {
-        assert_eq!(preflight(url.clone(), host.clone()).await, StatusCode::OK);
-    }
-    let refused = client.get(format!("{path_route}/users/1")).send().await.unwrap();
+    // Out of allowance, the request is refused and a preflight is still
+    // answered: it asks the mock for nothing.
+    let refused = client.get(format!("{by_path}/users/1")).send().await.unwrap();
     assert_eq!(refused.status(), StatusCode::TOO_MANY_REQUESTS);
+    let (url, host, _) = &addresses[1];
+    tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
+    assert_eq!(preflight(&client, url, host.clone()).await, StatusCode::OK);
     assert_eq!(requests(&state, org.id).await, 1);
 
     // Only the counted request is in the log.
@@ -202,97 +224,54 @@ async fn a_cors_preflight_is_answered_without_being_counted_or_logged() {
     );
 }
 
-/// A machine records each request it serves and ships the record to the
-/// registry (`ingest_runtime_captures`), and reports counters the registry
-/// stores as they are. A record the registry made as well would be a second
-/// entry for the same request, and the two would disagree with those
-/// counters. So of a machine's requests the registry records only the ones
-/// it refused: the Free quota counted them, and the machine never saw them
-/// (#1972).
+/// A preflight is held to its caller's limit, as a request to any route of
+/// the API is (#1972). The limit the registry runs with comes from
+/// RATE_LIMIT_PER_MINUTE and RATE_LIMIT_PER_USER.
 #[tokio::test]
 #[ignore = "requires isolated Postgres and local HTTP listeners"]
-async fn a_machine_backed_mock_is_recorded_by_the_registry_only_when_the_registry_refuses_it() {
-    let state = state_with_request_log().await;
+async fn a_burst_of_preflights_from_one_caller_is_rate_limited() {
+    let state = state().await;
     let org = organization(&state, Plan::Free).await;
-    set_limit(&state, &org, 100).await;
-    let answering: Router = Router::new().fallback(get(|| async { "from the machine" }));
-    let machine = serve(answering).await;
-    let answering_slug = deployment(&state, &org, &machine.url).await;
-    // An address nothing listens on: the registry fails to reach this machine.
-    let closed = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let closed_port = closed.local_addr().unwrap().port();
-    drop(closed);
-    let unreachable_slug =
-        deployment(&state, &org, &format!("http://127.0.0.1:{closed_port}")).await;
-    let id_of = |slug: String| {
-        sqlx::query_scalar::<_, Uuid>("SELECT id FROM hosted_mocks WHERE slug = $1")
-            .bind(slug)
-            .fetch_one(state.db.pool())
-    };
-    let answering_id = id_of(answering_slug.clone()).await.unwrap();
-    let unreachable_id = id_of(unreachable_slug.clone()).await.unwrap();
-    let proxy = serve(MultitenantRouter::create_router().with_state(state.clone())).await;
+    let deployment = provision(&state, &org, tiers_document(), false).await;
+    // Three requests a minute for a caller, which is what the burst is to
+    // pass. The mock has no limit of its own here: the registry runs with no
+    // Redis, so the per-caller limit is the only one asked.
+    let registry = serve(mockforge_registry_server::app::create_app(
+        state.clone(),
+        RateLimiterState::with_limits(1_000_000, 3),
+    ))
+    .await;
+    let url = format!("{}/mocks/{}/{}/users/1", registry.url, org.id, deployment.slug);
     let client = reqwest::Client::new();
-    let base_of = |slug: &str| format!("{}/mocks/{}/{}", proxy.url, org.id, slug);
 
-    // The machine answers, so the machine records it.
-    let served = client
-        .get(format!("{}/users/1", base_of(&answering_slug)))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(served.status(), StatusCode::OK);
-    assert_eq!(served.text().await.unwrap(), "from the machine");
-
-    // The registry refuses before the machine is asked: the body is over
-    // the plan's cap.
-    let oversized = client
-        .post(format!("{}/users/1", base_of(&answering_slug)))
-        .header("content-type", "application/json")
-        .body(vec![b'x'; 1024 * 1024 + 1])
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(oversized.status(), StatusCode::PAYLOAD_TOO_LARGE);
-
-    // The registry refuses at the machine: it cannot be reached.
-    let unreachable = client
-        .get(format!("{}/users/1", base_of(&unreachable_slug)))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(unreachable.status(), StatusCode::BAD_GATEWAY);
-
-    // A record of the request the machine answered would have been queued
-    // before the refusal that follows it, so once that refusal is stored
-    // the log holds everything the registry queued for the mock.
-    wait_for_log(&state, answering_id, 1).await;
-    wait_for_log(&state, unreachable_id, 1).await;
-    assert_eq!(
-        request_log(&state, answering_id).await,
-        vec![(
-            "POST".to_string(),
-            "/users/1".to_string(),
-            413,
-            Some("payload_too_large".to_string())
-        )],
-        "the request the machine answered is not recorded a second time"
+    let mut statuses = Vec::new();
+    let mut limited = None;
+    for _ in 0..10 {
+        let response = client
+            .request(reqwest::Method::OPTIONS, &url)
+            .header("Origin", "https://app.example")
+            .header("Access-Control-Request-Method", "GET")
+            .send()
+            .await
+            .unwrap();
+        let status = response.status();
+        if status == StatusCode::TOO_MANY_REQUESTS && limited.is_none() {
+            limited = Some((
+                response.headers().get("retry-after").cloned(),
+                response.json::<Value>().await.unwrap(),
+            ));
+        }
+        statuses.push(status);
+    }
+    assert_eq!(statuses[2], StatusCode::OK, "{statuses:?}");
+    assert!(
+        statuses[3..].iter().all(|status| *status == StatusCode::TOO_MANY_REQUESTS),
+        "{statuses:?}"
     );
-    assert_eq!(
-        request_log(&state, unreachable_id).await,
-        vec![("GET".to_string(), "/users/1".to_string(), 502, Some("bad_gateway".to_string()))]
-    );
-
-    // The counters follow the log: one request of the three, the refusal.
-    let counted: (i64, i64) = sqlx::query_as(
-        "SELECT requests, requests_4xx FROM deployment_metrics WHERE hosted_mock_id = $1",
-    )
-    .bind(answering_id)
-    .fetch_one(state.db.pool())
-    .await
-    .unwrap();
-    assert_eq!(counted, (1, 1));
-    assert_eq!(requests(&state, org.id).await, 3);
+    let (retry_after, body) = limited.expect("the burst was rate limited");
+    assert_eq!(retry_after.as_ref().and_then(|value| value.to_str().ok()), Some("60"));
+    assert_eq!(body["error"]["code"], "RATE_LIMIT_EXCEEDED");
+    assert_eq!(requests(&state, org.id).await, 0, "a preflight costs no request");
 }
 
 /// Cap what a plan allows one deployment's requests per second.

@@ -102,12 +102,6 @@ impl MultitenantRouter {
             StatusCode::BAD_REQUEST
         })?;
 
-        // A preflight for the mock costs its owner no request and needs no
-        // deployment looked up.
-        if is_cors_preflight(&method, &headers) {
-            return Ok(preflight());
-        }
-
         // Find deployment
         let deployment = HostedMock::find_by_slug(state.db.pool(), org_id, &slug)
             .await
@@ -196,21 +190,8 @@ pub async fn custom_domain_fallback(
         Err(_) => return Err(StatusCode::NOT_FOUND),
     };
 
-    // Extract host from headers (strip port if present)
     let host = headers.get("host").and_then(|v| v.to_str().ok()).unwrap_or("");
-    let host = host.split(':').next().unwrap_or(host);
-
-    // Check if host matches <slug>.<mocks_domain>
-    let slug = match host.strip_suffix(&format!(".{}", mocks_domain)) {
-        Some(s) if !s.is_empty() && !s.contains('.') => s,
-        _ => return Err(StatusCode::NOT_FOUND),
-    };
-
-    // A preflight for the mock costs its owner no request and names none to
-    // look up.
-    if is_cors_preflight(&method, &headers) {
-        return Ok(preflight());
-    }
+    let slug = custom_domain_slug(host, &mocks_domain).ok_or(StatusCode::NOT_FOUND)?;
 
     tracing::debug!("Custom domain proxy: {} -> slug '{}'", host, slug);
 
@@ -251,36 +232,31 @@ pub async fn custom_domain_fallback(
     .await)
 }
 
-/// Whether a request is the check a browser sends before a cross-origin
-/// request: `OPTIONS`, asking which method it may use.
-///
-/// A browser sends one before each cross-origin request that carries a JSON
-/// body or a credential, so counting them would charge a mock's owner twice
-/// for every such call. They are answered without admission.
-fn is_cors_preflight(method: &Method, headers: &HeaderMap) -> bool {
-    *method == Method::OPTIONS
-        && headers.contains_key(axum::http::header::ACCESS_CONTROL_REQUEST_METHOD)
-}
-
-/// A preflight's answer: 200 with no body, as the registry's CORS layer
-/// answers one that reaches it first.
-fn preflight() -> Response {
-    StatusCode::OK.into_response()
+/// The mock a request's `Host` names with a domain of its own: the one
+/// label before `MOCKFORGE_MOCKS_DOMAIN`, with the port taken off the host.
+/// `None` for any other host, and for one with more than one label before
+/// the domain, which would name no one mock.
+pub(super) fn custom_domain_slug<'a>(host: &'a str, mocks_domain: &str) -> Option<&'a str> {
+    let host = host.split(':').next().unwrap_or(host);
+    host.strip_suffix(&format!(".{mocks_domain}"))
+        .filter(|slug| !slug.is_empty() && !slug.contains('.'))
 }
 
 /// Why the registry answered an admitted request itself instead of the mock.
+///
+/// Also what the preflight limit answers a preflight it refuses (#1972).
 #[derive(Debug, Clone, Copy)]
-struct Refused {
-    status: StatusCode,
+pub(super) struct Refused {
+    pub(super) status: StatusCode,
     /// A stable name for the reason, for the client and the request log
-    reason: &'static str,
+    pub(super) reason: &'static str,
     /// What happened, for the client
-    message: &'static str,
+    pub(super) message: &'static str,
 }
 
 impl Refused {
     /// More requests this second than the org's plan allows for one deployment
-    const RATE_LIMITED: Self = Self {
+    pub(super) const RATE_LIMITED: Self = Self {
         status: StatusCode::TOO_MANY_REQUESTS,
         reason: "rate_limited",
         message: "This mock received more requests this second than the plan allows.",
@@ -1023,7 +999,9 @@ pub(crate) async fn resolve_proxy_limits(pool: &sqlx::PgPool, org_id: Uuid) -> P
 /// Returns 429 if the deployment has already served `>= rps` requests in the
 /// current epoch second. If Redis is unavailable we log and allow the request —
 /// the body cap remains an absolute safety floor even without Redis.
-async fn enforce_rps(
+///
+/// A preflight at a hosted mock goes through it too (#1972).
+pub(super) async fn enforce_rps(
     redis: Option<&RedisPool>,
     deployment_id: Uuid,
     rps: i64,
@@ -1297,15 +1275,24 @@ mod tests {
     // ───────────────── counted requests are in the log ─────────────────
 
     #[test]
-    fn a_preflight_is_an_options_request_asking_which_method_it_may_use() {
-        let mut headers = HeaderMap::new();
-        headers.insert("access-control-request-method", "GET".parse().unwrap());
-        assert!(is_cors_preflight(&Method::OPTIONS, &headers));
-        // Another method carrying the question is not a preflight, and an
-        // OPTIONS request without it is one for the mock to answer.
-        assert!(!is_cors_preflight(&Method::GET, &headers));
-        assert!(!is_cors_preflight(&Method::OPTIONS, &HeaderMap::new()));
-        assert_eq!(preflight().status(), StatusCode::OK);
+    fn a_custom_domain_names_the_mock_in_its_one_label() {
+        let domain = "mocks.mockforge.dev";
+        for (host, slug) in [
+            ("meridian.mocks.mockforge.dev", Some("meridian")),
+            ("meridian.mocks.mockforge.dev:8443", Some("meridian")),
+        ] {
+            assert_eq!(custom_domain_slug(host, domain), slug, "{host}");
+        }
+        for other in [
+            "meridian.mocks.mockforge.dev.evil.example",
+            "a.b.mocks.mockforge.dev",
+            ".mocks.mockforge.dev",
+            "mocks.mockforge.dev",
+            "api.mockforge.dev",
+            "",
+        ] {
+            assert_eq!(custom_domain_slug(other, domain), None, "{other}");
+        }
     }
 
     /// The request log keeps what a caller of a mock is not told: the
