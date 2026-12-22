@@ -170,7 +170,10 @@ async fn the_header_holds_every_failed_rule_in_printable_ascii_of_a_bounded_leng
         answer(router, "/users").await.2
     }
     .await;
-    assert!(named.starts_with("override rule 0 (\"r?sum? ?\"): remove \"/absent\""), "{named}");
+    assert!(
+        named.starts_with("override rule 0 (\"r?sum? ?\"): remove \"/absent\""),
+        "{named}"
+    );
     assert!(named.contains("; override rule 3: xxxxxxxx"), "{named}");
     assert_eq!(named.len(), MAX_OVERRIDE_ERROR_HEADER);
     assert!(named.ends_with("..."), "{named}");
