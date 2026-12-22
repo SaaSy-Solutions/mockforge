@@ -261,7 +261,7 @@ function deriveHealth(dashboard: DashboardData, errorRate: number): Health {
 
 const healthStyles: Record<Health['tone'], { icon: typeof CheckCircle2; className: string }> = {
   ok: { icon: CheckCircle2, className: 'text-success-600 dark:text-success-400' },
-  neutral: { icon: CheckCircle2, className: 'text-muted-foreground' },
+  neutral: { icon: Clock, className: 'text-muted-foreground' },
   warn: { icon: AlertTriangle, className: 'text-warning-600 dark:text-warning-400' },
   bad: { icon: XCircle, className: 'text-danger-600 dark:text-danger-400' },
 };
@@ -271,7 +271,7 @@ function SystemPanel({ rows, health }: { rows: { label: string; value: ReactNode
   return (
     <Panel title="System">
       <div className="mb-4 flex items-start gap-2.5 rounded-lg border border-border bg-bg-secondary px-3 py-2.5">
-        <HealthIcon className={cn('mt-0.5 h-4 w-4 shrink-0', healthStyles[health.tone].className)} aria-hidden />
+        <HealthIcon data-testid="system-health-icon" data-tone={health.tone} className={cn('mt-0.5 h-4 w-4 shrink-0', healthStyles[health.tone].className)} aria-hidden />
         <div className="min-w-0">
           <p className="text-sm font-medium text-foreground">{health.title}</p>
           <p className="truncate text-xs text-muted-foreground">{health.detail}</p>

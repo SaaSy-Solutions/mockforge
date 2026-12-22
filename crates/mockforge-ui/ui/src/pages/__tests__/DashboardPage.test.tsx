@@ -256,7 +256,9 @@ describe('DashboardPage', () => {
     render(<DashboardPage />, { wrapper: createWrapper() });
     const deploying = await screen.findByText('1 hosted mock deploying');
     expect(deploying).toBeInTheDocument();
-    expect(deploying.closest('.text-muted-foreground')).not.toBeNull();
+    // The tone is carried by the status icon: neutral, not the healthy check.
+    expect(screen.getByTestId('system-health-icon')).toHaveAttribute('data-tone', 'neutral');
+    expect(screen.getByTestId('system-health-icon')).toHaveClass('text-muted-foreground');
     expect(screen.getByText('Meridian')).toBeInTheDocument();
   });
 });
