@@ -398,7 +398,7 @@ fn is_authenticated_internal_call(
         .is_some_and(|provided| constant_time_eq(provided.as_bytes(), configured.as_bytes()))
 }
 
-fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+pub(crate) fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     if a.len() != b.len() {
         return false;
     }

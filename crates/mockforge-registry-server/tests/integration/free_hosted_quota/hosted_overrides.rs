@@ -13,6 +13,7 @@ use mockforge_registry_server::{
     handlers::{
         hosted_mock_overrides::{put_overrides, OverrideRulesBody},
         hosted_mocks::{create_deployment, CreateDeploymentRequest},
+        management_token::get_management_token,
     },
     hosted_capture,
     middleware::AuthUser,
@@ -98,6 +99,17 @@ pub(super) async fn provision(
         .fetch_one(state.db.pool())
         .await
         .unwrap()
+}
+
+/// The value a response gives the header about override rules that could
+/// not be applied, empty when every rule could.
+async fn override_error_of(response: reqwest::Response) -> String {
+    response
+        .headers()
+        .get(&OVERRIDE_ERROR_HEADER)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or_default()
+        .to_string()
 }
 
 /// Save a rule set through the overrides handler, as the API does for the
@@ -344,4 +356,67 @@ async fn rules_past_the_limits_are_refused_and_the_stored_rules_stay() {
     .await
     .unwrap();
     assert_eq!(stored, None);
+}
+
+/// A rule's name and the paths its patches aim at are the owner's. A caller
+/// of the mock is told only that a rule was skipped. The owner, calling the
+/// mock with its management token as they do to debug it, is told which
+/// rule, as the request log tells them of every call (#1972). The token is
+/// the owner's alone to read (#1085).
+#[tokio::test]
+#[ignore = "requires isolated Postgres and local HTTP listeners"]
+async fn the_owner_is_told_which_rule_was_skipped_on_a_call_with_the_management_token() {
+    let state = state().await;
+    let org = organization(&state, Plan::Free).await;
+    let deployment = provision(&state, &org, tiers_document(), false).await;
+    let broken = json!({
+        "name": "acme partner secret",
+        "targets": ["operation:getUser"],
+        "patch": [{"op": "replace", "path": "/internal/v2/admin/flags", "value": 1}]
+    });
+    save_rules(&state, &org, deployment.id, json!([broken])).await;
+    let proxy = serve(MultitenantRouter::create_router().with_state(state.clone())).await;
+    let url = format!("{}/mocks/{}/{}/users/1", proxy.url, org.id, deployment.slug);
+    let client = reqwest::Client::new();
+
+    // A caller of the mock.
+    let named = override_error_of(client.get(&url).send().await.unwrap()).await;
+    assert_eq!(named, "override-rule-skipped");
+
+    // A caller with a token that is not the mock's.
+    let named = override_error_of(
+        client
+            .get(&url)
+            .header("X-MockForge-Management-Token", "not-the-mocks-token")
+            .send()
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(named, "override-rule-skipped");
+
+    // The owner, with the mock's own token.
+    let token = get_management_token(
+        State(state.clone()),
+        AuthUser(org.owner_id),
+        Path(deployment.id),
+        HeaderMap::new(),
+    )
+    .await
+    .unwrap()
+    .0
+    .token;
+    let named = override_error_of(
+        client
+            .get(&url)
+            .header("X-MockForge-Management-Token", token)
+            .send()
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(
+        named,
+        "override rule 0 (\"acme partner secret\"): replace \"/internal/v2/admin/flags\" does not apply to this response"
+    );
 }

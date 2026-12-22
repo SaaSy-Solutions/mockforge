@@ -1534,12 +1534,14 @@ mod override_tests {
 }
 
 /// What the response's router reported about the override rules it could not
-/// apply, kept for the owner's request log (#1972).
+/// apply, kept for the owner (#1972).
 ///
 /// A rule's name and the paths its patches aim at are the mock owner's. A
 /// caller of the mock is told only that a rule was skipped
-/// ([`OVERRIDE_SKIPPED`]); which one is put on the response's entry in the
-/// request log, where only the owner reads.
+/// ([`OVERRIDE_SKIPPED`]). Which one is put on the response's entry in the
+/// request log, where only the owner reads, and back on the response for a
+/// call that carries the mock's management token, which only the owner
+/// holds (`router::serve_in_process`).
 #[derive(Debug, Clone)]
 pub(crate) struct OverrideErrors(pub(crate) String);
 

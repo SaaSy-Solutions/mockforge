@@ -21,6 +21,7 @@ use uuid::Uuid;
 
 use crate::error::ApiError;
 use crate::middleware::org_rate_limit::record_proxy_usage;
+use crate::middleware::rate_limit::constant_time_eq;
 use crate::models::{HostedMock, Organization, Plan, UsageCounter};
 use crate::redis::{current_month_period, RedisPool};
 use crate::AppState;
@@ -435,10 +436,11 @@ async fn serve_in_process(
     ensure_local_reservation(state, deployment)
         .await
         .map_err(Refused::with_status)?;
+    let owner = carries_management_token(deployment, &headers);
     let (headers, body, request_body) = capture_request_body(&headers, body, max_body_bytes)
         .await
         .map_err(Refused::with_status)?;
-    let response = super::local_runtime::serve(
+    let mut response = super::local_runtime::serve(
         state.db.runtime_pool(),
         deployment,
         method,
@@ -450,7 +452,38 @@ async fn serve_in_process(
     )
     .await
     .map_err(Refused::with_status)?;
+    // The runtime took the names of the rules it could not apply off the
+    // response, and left a marker for the caller. The owner's own call gets
+    // the names back.
+    if owner {
+        if let Some(errors) = response.extensions().get::<super::local_runtime::OverrideErrors>() {
+            if let Ok(named) = axum::http::HeaderValue::from_str(&errors.0) {
+                response
+                    .headers_mut()
+                    .insert(mockforge_openapi::openapi_routes::OVERRIDE_ERROR_HEADER, named);
+            }
+        }
+    }
     Ok((response, request_body))
+}
+
+/// Whether a request to a served mock carries the mock's management token.
+///
+/// Only the mock's owner can read that token (#1085), so a request that
+/// carries it is the owner's: a call to debug the mock. Such a call is told
+/// which override rules could not be applied to its response, as the
+/// request log tells the owner of every call. A caller without the token is
+/// told only that a rule was skipped, since a rule's name and the paths its
+/// patches aim at are the owner's (#1972).
+fn carries_management_token(deployment: &HostedMock, headers: &HeaderMap) -> bool {
+    let Some(presented) = headers
+        .get(crate::handlers::management_token::MANAGEMENT_TOKEN_HEADER)
+        .and_then(|value| value.to_str().ok())
+    else {
+        return false;
+    };
+    crate::handlers::management_token::token_for(deployment.id)
+        .is_some_and(|expected| constant_time_eq(presented.as_bytes(), expected.as_bytes()))
 }
 
 /// Answer from the deployment's own machine.
@@ -1293,6 +1326,22 @@ mod tests {
         ] {
             assert_eq!(custom_domain_slug(other, domain), None, "{other}");
         }
+    }
+
+    /// A call passes for the owner's only with the mock's management token
+    /// (#1972). The token it passes with is the owner's to read; that a call
+    /// with it is told the skipped rules is said by the integration tests.
+    #[test]
+    fn a_call_is_the_owners_only_with_the_mocks_management_token() {
+        let deployment =
+            crate::deployment::cloudflare::tests::deployment(&["http"], serde_json::json!({}));
+        assert!(!carries_management_token(&deployment, &HeaderMap::new()));
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            crate::handlers::management_token::MANAGEMENT_TOKEN_HEADER,
+            "not-the-mocks-token".parse().unwrap(),
+        );
+        assert!(!carries_management_token(&deployment, &headers));
     }
 
     /// The request log keeps what a caller of a mock is not told: the
