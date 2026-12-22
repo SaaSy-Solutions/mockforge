@@ -7,7 +7,7 @@ use mockforge_registry_server::middleware::rate_limit::RateLimiterState;
 use mockforge_registry_server::redis::RedisPool;
 
 /// Wait until the request log holds `count` requests of the deployment.
-async fn wait_for_log(state: &AppState, deployment: Uuid, count: i64) {
+pub(super) async fn wait_for_log(state: &AppState, deployment: Uuid, count: i64) {
     let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
     loop {
         let written: i64 =
@@ -45,7 +45,7 @@ async fn request_log(
 
 /// Run the request log's writer, as the registry does, so a recorded
 /// request reaches the log.
-async fn state_with_request_log() -> AppState {
+pub(super) async fn state_with_request_log() -> AppState {
     let mut state = state().await;
     let (capture, captured_requests) = hosted_capture::channel();
     hosted_capture::start_writer(state.db.runtime_pool().clone(), captured_requests);

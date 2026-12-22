@@ -88,7 +88,7 @@ pub fn redact_uri(uri: &Uri) -> String {
 
 /// Lossy `application/x-www-form-urlencoded` decode, used only to recognise
 /// encoded spellings of a credential key such as `%74oken`.
-fn decode_query_component(raw: &str) -> String {
+pub(crate) fn decode_query_component(raw: &str) -> String {
     let bytes = raw.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;

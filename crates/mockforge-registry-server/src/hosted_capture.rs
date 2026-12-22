@@ -22,7 +22,12 @@ use std::sync::{LazyLock, Mutex};
 use tokio::sync::mpsc;
 use uuid::Uuid;
 
+use crate::middleware::request_id::decode_query_component;
+
 pub(crate) const BODY_LIMIT: usize = 16 * 1024;
+
+/// What a stored capture says in place of a credential
+const REDACTED: &str = "[redacted]";
 const CHANNEL_CAPACITY: usize = 10_000;
 
 #[derive(Debug, Clone)]
@@ -85,7 +90,7 @@ pub fn capture_headers_redacting(headers: &HeaderMap, additional: &[&str]) -> St
     for (name, value) in headers {
         let name_lower = name.as_str().to_ascii_lowercase();
         let rendered = if should_redact(&name_lower, additional) {
-            "[redacted]".to_string()
+            REDACTED.to_string()
         } else {
             value.to_str().unwrap_or("[binary]").to_string()
         };
@@ -95,9 +100,80 @@ pub fn capture_headers_redacting(headers: &HeaderMap, additional: &[&str]) -> St
 }
 
 fn should_redact(name: &str, additional: &[&str]) -> bool {
-    matches!(name, "authorization" | "cookie" | "set-cookie" | "x-api-key")
-        || ["token", "secret", "key"].iter().any(|needle| name.contains(needle))
+    matches!(
+        name,
+        "authorization" | "proxy-authorization" | "cookie" | "set-cookie" | "x-api-key"
+    ) || ["token", "secret", "key"].iter().any(|needle| name.contains(needle))
         || additional.iter().any(|extra| name == extra.to_ascii_lowercase())
+}
+
+/// Query parameters whose values are credentials. None of them is stored in
+/// the request log (#1972).
+const CREDENTIAL_QUERY_PARAMETERS: &[&str] = &[
+    "api_key",
+    "apikey",
+    "api-key",
+    "x-api-key",
+    "subscription-key",
+    "access_token",
+    "refresh_token",
+    "id_token",
+    "auth_token",
+    "token",
+    "client_secret",
+    "secret",
+    "password",
+    "passwd",
+    "signature",
+    "sig",
+];
+
+/// A request's query string with the values of credentials replaced, as the
+/// request log stores it.
+///
+/// A parameter is matched by name, case-insensitively and after
+/// percent-decoding the name, as the request log's own redaction of a URI
+/// does. The rest of the string is kept as written.
+pub fn redact_query(query: &str) -> String {
+    query
+        .split('&')
+        .map(|pair| {
+            let name = pair.split('=').next().unwrap_or_default();
+            let credential = CREDENTIAL_QUERY_PARAMETERS
+                .contains(&decode_query_component(name).to_ascii_lowercase().as_str());
+            if credential {
+                format!("{name}={REDACTED}")
+            } else {
+                pair.to_string()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("&")
+}
+
+/// A stored capture's headers with credentials redacted (#1972).
+///
+/// Headers come to the request log as a JSON object of names to values from
+/// whoever made the capture: a request this registry served, a webhook
+/// simulation, or a machine that recorded the request itself. Each redacts
+/// what it knows of; this runs where every capture is stored, so that one
+/// which redacted nothing, or did not know a name, stores no credential.
+pub fn redact_stored_headers(headers: &str) -> String {
+    let Ok(Value::Object(mut fields)) = serde_json::from_str(headers) else {
+        return headers.to_string();
+    };
+    let mut redacted = false;
+    for (name, value) in &mut fields {
+        if should_redact(&name.to_ascii_lowercase(), &[]) && value.as_str() != Some(REDACTED) {
+            *value = Value::String(REDACTED.to_string());
+            redacted = true;
+        }
+    }
+    if redacted {
+        Value::Object(fields).to_string()
+    } else {
+        headers.to_string()
+    }
 }
 
 pub fn capture_body(headers: &HeaderMap, body: &[u8]) -> Option<String> {
@@ -385,7 +461,15 @@ pub fn start_writer(pool: PgPool, mut rx: mpsc::Receiver<HostedCaptureEvent>) {
     });
 }
 
-pub async fn persist_event(pool: &PgPool, event: HostedCaptureEvent) -> Result<(), sqlx::Error> {
+pub async fn persist_event(
+    pool: &PgPool,
+    mut event: HostedCaptureEvent,
+) -> Result<(), sqlx::Error> {
+    // Credentials are redacted here, where every capture is stored, whatever
+    // produced it (#1972).
+    event.query = event.query.as_deref().map(redact_query);
+    event.request_headers = redact_stored_headers(&event.request_headers);
+    event.response_headers = redact_stored_headers(&event.response_headers);
     let period = NaiveDate::from_ymd_opt(event.occurred_at.year(), event.occurred_at.month(), 1)
         .expect("valid month start");
     let response_bytes = event.response_size_bytes;
@@ -496,6 +580,85 @@ mod tests {
             assert_eq!(value[name], "[redacted]");
         }
         assert_eq!(value["user-agent"], "test");
+    }
+
+    /// A proxy's credential is a credential: the header a client authenticates
+    /// to a proxy with was stored as it was sent (#1972). The header that
+    /// names a proxy's scheme in a response is not one.
+    #[test]
+    fn a_proxy_credential_is_redacted_in_captured_headers() {
+        let mut map = HeaderMap::new();
+        map.insert("Proxy-Authorization", "Basic c2VjcmV0".parse().unwrap());
+        map.insert("proxy-authenticate", "Basic realm=\"proxy\"".parse().unwrap());
+        let value: Value = serde_json::from_str(&capture_headers(&map)).unwrap();
+        assert_eq!(value["proxy-authorization"], REDACTED);
+        assert_eq!(value["proxy-authenticate"], "Basic realm=\"proxy\"");
+    }
+
+    /// Credentials in a query string are redacted by the name of their
+    /// parameter, and nothing else in the string is touched (#1972).
+    #[test]
+    fn credential_query_values_are_redacted_and_nothing_else_is() {
+        let redacted = redact_query(
+            "api_key=sk-live&x-api-key=k&access_token=tok&refresh_token=r&sig=s&page=2",
+        );
+        assert_eq!(
+            redacted,
+            "api_key=[redacted]&x-api-key=[redacted]&access_token=[redacted]&refresh_token=[redacted]&sig=[redacted]&page=2"
+        );
+        // Every name on the list, in either case and however the name is spelled.
+        for name in CREDENTIAL_QUERY_PARAMETERS {
+            let upper = name.to_ascii_uppercase();
+            let encoded = name.replace('_', "%5F").replace('-', "%2D");
+            for spelled in [*name, upper.as_str(), encoded.as_str()] {
+                assert_eq!(
+                    redact_query(&format!("{spelled}=secret")),
+                    format!("{spelled}={REDACTED}")
+                );
+            }
+        }
+        // A parameter that is not on the list is kept as it was written.
+        assert_eq!(
+            redact_query("tokens=keep&my_token=keep&monkey=keep&key_id=1&q=a%20b"),
+            "tokens=keep&my_token=keep&monkey=keep&key_id=1&q=a%20b"
+        );
+        // A credential with no value is still one.
+        assert_eq!(redact_query("token"), format!("token={REDACTED}"));
+        assert_eq!(redact_query("token="), format!("token={REDACTED}"));
+        assert_eq!(redact_query(""), "");
+    }
+
+    /// Headers are redacted where a capture is stored, whoever wrote them
+    /// (#1972): a machine's own record of a request reached the request log
+    /// with its credentials as they were sent.
+    #[test]
+    fn stored_headers_are_redacted_whatever_wrote_them() {
+        let written = r#"{"Proxy-Authorization":"Basic c2VjcmV0","Authorization":"Bearer x","x-api-key":"k","X-Refresh-Token":"t","content-type":"application/json","set-cookie":"sid=abc"}"#;
+        let stored: Value = serde_json::from_str(&redact_stored_headers(written)).unwrap();
+        // Each keeps the name it was written with.
+        for name in [
+            "Proxy-Authorization",
+            "Authorization",
+            "x-api-key",
+            "X-Refresh-Token",
+            "set-cookie",
+        ] {
+            assert_eq!(stored[name], REDACTED, "{name}");
+        }
+        assert_eq!(stored["content-type"], "application/json");
+        assert!(!stored.to_string().contains("c2VjcmV0"));
+
+        // Headers with nothing to redact are stored exactly as written, and
+        // so is anything that is not an object of names to values.
+        for written in [
+            r#"{"content-type":"application/json"}"#,
+            r#"{"authorization":"[redacted]"}"#,
+            r#"[["authorization","x"]]"#,
+            "not json",
+            "",
+        ] {
+            assert_eq!(redact_stored_headers(written), written, "{written}");
+        }
     }
 
     #[test]
