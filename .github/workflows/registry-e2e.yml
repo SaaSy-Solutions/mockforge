@@ -405,7 +405,8 @@ jobs:
             query_token_e2e:: \
             cross_tenant_chaos_capture_e2e:: \
             seed_credentials_neutralised:: \
-            token_scope_e2e::
+            token_scope_e2e:: \
+            usage_attribution_e2e::
 
       - name: Dump registry-server log on failure
         if: failure()

@@ -14,7 +14,7 @@ use uuid::Uuid;
 
 use crate::{
     error::{ApiError, ApiResult},
-    middleware::{resolve_org_context, AuthUser},
+    middleware::{resolve_org_context, AuthType, AuthUser},
     models::{Organization, UsageAlert, UsageCounter},
     store::with_org_context,
     AppState,
@@ -84,6 +84,7 @@ pub(crate) fn merge_quota_overrides(limits: &mut serde_json::Value, overrides: &
 pub async fn get_usage(
     State(state): State<AppState>,
     AuthUser(user_id): AuthUser,
+    axum::Extension(auth_type): axum::Extension<AuthType>,
     headers: HeaderMap,
 ) -> ApiResult<Json<UsageResponse>> {
     // Resolve org context
@@ -96,8 +97,73 @@ pub async fn get_usage(
 
     // Effective limits = plan defaults + custom org quota overrides
     let limits = effective_limits(&state, &org_ctx.org).await?;
+    let requests_limit = limits.get("requests_per_30d").and_then(|v| v.as_i64()).unwrap_or(10000);
 
     // Build response with usage and limits
+    let period_start = usage.period_start;
+    let shared_pool = if org_ctx.org.plan() == crate::models::Plan::Free {
+        Some(with_org_context(state.db.runtime_pool(), org_ctx.org_id, move |tx| {
+        Box::pin(async move {
+            let owner: Uuid = sqlx::query_scalar("SELECT owner_id FROM organizations WHERE id=$1")
+                .bind(org_ctx.org_id).fetch_one(&mut **tx).await?;
+            let shared: Option<(i64, i64)> = sqlx::query_as("SELECT requests,granted_requests FROM free_hosted_request_periods WHERE owner_user_id=$1 AND period_start=$2")
+                .bind(owner).bind(period_start).fetch_optional(&mut **tx).await?;
+            Ok(shared.unwrap_or((0, requests_limit)))
+        })
+    }).await?)
+    } else {
+        None
+    };
+    let (shared_requests, shared_limit) =
+        shared_pool.map_or((None, None), |(requests, limit)| (Some(requests), Some(limit)));
+    let is_owner = user_id == org_ctx.org.owner_id && !matches!(auth_type, AuthType::ApiToken);
+    let org_ids = if is_owner {
+        state
+            .store
+            .list_organizations_by_user(user_id)
+            .await?
+            .into_iter()
+            .filter(|org| org.owner_id == user_id)
+            .map(|org| org.id)
+            .collect::<Vec<_>>()
+    } else {
+        vec![org_ctx.org_id]
+    };
+    let mut organizations = Vec::with_capacity(org_ids.len());
+    let mut deployments = Vec::new();
+    for org_id in org_ids {
+        let (organization, org_deployments) = with_org_context(state.db.runtime_pool(), org_id, move |tx| {
+            Box::pin(async move {
+                let organization = sqlx::query_as::<_, (Uuid, String, i64)>(
+                    "SELECT o.id,o.name,COALESCE(u.requests,0)::bigint FROM organizations o LEFT JOIN usage_counters u ON u.org_id=o.id AND u.period_start=$2 WHERE o.id=$1",
+                )
+                .bind(org_id)
+                .bind(period_start)
+                .fetch_one(&mut **tx)
+                .await?;
+                let deployments = sqlx::query_as::<_, (Uuid, String, i64)>(
+                    "SELECT hm.id,hm.name,COALESCE(dm.requests,0)::bigint FROM hosted_mocks hm LEFT JOIN deployment_metrics dm ON dm.hosted_mock_id=hm.id AND dm.period_start=$2 WHERE hm.org_id=$1 AND hm.deleted_at IS NULL ORDER BY hm.name",
+                )
+                .bind(org_id)
+                .bind(period_start)
+                .fetch_all(&mut **tx)
+                .await?;
+                Ok((organization, deployments))
+            })
+        }).await?;
+        organizations.push(organization);
+        deployments.extend(org_deployments);
+    }
+    organizations.sort_by(|a, b| a.1.cmp(&b.1));
+    deployments.sort_by(|a, b| a.1.cmp(&b.1));
+    let listed_requests: i64 = organizations.iter().map(|(_, _, requests)| *requests).sum();
+    let other_organizations_requests = shared_requests.map(|requests| {
+        if is_owner {
+            0
+        } else {
+            (requests - listed_requests).max(0)
+        }
+    });
     Ok(Json(UsageResponse {
         org_id: org_ctx.org_id,
         period_start: usage.period_start,
@@ -105,7 +171,7 @@ pub async fn get_usage(
         usage: UsageBreakdown {
             requests: UsageMetric {
                 used: usage.requests,
-                limit: limits.get("requests_per_30d").and_then(|v| v.as_i64()).unwrap_or(10000),
+                limit: requests_limit,
                 unit: "requests".to_string(),
             },
             storage: UsageMetric {
@@ -146,6 +212,17 @@ pub async fn get_usage(
             },
         },
         plan: org_ctx.org.plan().to_string(),
+        shared_requests,
+        shared_limit,
+        other_organizations_requests,
+        organizations: organizations
+            .into_iter()
+            .map(|(id, name, requests)| UsageAttribution { id, name, requests })
+            .collect(),
+        hosted_mocks: deployments
+            .into_iter()
+            .map(|(id, name, requests)| UsageAttribution { id, name, requests })
+            .collect(),
     }))
 }
 
@@ -193,6 +270,18 @@ pub struct UsageResponse {
     pub period_end: chrono::NaiveDate,
     pub usage: UsageBreakdown,
     pub plan: String,
+    pub shared_requests: Option<i64>,
+    pub shared_limit: Option<i64>,
+    pub other_organizations_requests: Option<i64>,
+    pub organizations: Vec<UsageAttribution>,
+    pub hosted_mocks: Vec<UsageAttribution>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct UsageAttribution {
+    pub id: Uuid,
+    pub name: String,
+    pub requests: i64,
 }
 
 #[derive(Debug, Serialize)]

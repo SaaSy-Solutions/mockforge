@@ -6,6 +6,7 @@ import React from 'react';
 import { render, screen, waitFor } from '@testing-library/react';
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { MemoryRouter } from 'react-router-dom';
 import { DashboardPage } from '../DashboardPage';
 import { useDashboard, useLogs } from '../../hooks/useApi';
 import type { DashboardData, RequestLog, SystemInfo } from '../../types';
@@ -41,7 +42,7 @@ const createWrapper = () => {
   });
 
   return ({ children }: { children: React.ReactNode }) => (
-    <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+    <MemoryRouter><QueryClientProvider client={queryClient}>{children}</QueryClientProvider></MemoryRouter>
   );
 };
 
@@ -215,5 +216,49 @@ describe('DashboardPage', () => {
         }),
       ).toBeInTheDocument();
     });
+  });
+
+  it('names a degraded hosted mock and links to its deployment details', async () => {
+    const dashboard = makeDashboard({
+      uptime_seconds: 3600,
+      cpu_usage_percent: 10,
+      memory_usage_mb: 512,
+      active_threads: 4,
+      version: '1.0.0',
+    });
+    dashboard.servers = [{
+      server_type: 'Meridian (us-east-1)',
+      running: false,
+      active_connections: 0,
+      total_requests: 12,
+      deployment_id: 'deployment-meridian',
+      health_status: 'unhealthy',
+      deployment_status: 'active',
+    }];
+    vi.mocked(useDashboard, { partial: true }).mockReturnValue({ data: dashboard, isLoading: false, error: null });
+    vi.mocked(useLogs, { partial: true }).mockReturnValue({ data: [] });
+
+    render(<DashboardPage />, { wrapper: createWrapper() });
+
+    expect(await screen.findByText('1 hosted mock degraded')).toBeInTheDocument();
+    expect(screen.getByText('Meridian')).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'View Meridian' })).toHaveAttribute(
+      'href',
+      '/hosted-mocks?deployment=deployment-meridian',
+    );
+  });
+
+  it('shows a pending hosted mock as deploying', async () => {
+    const dashboard = makeDashboard({ uptime_seconds: 3600, cpu_usage_percent: 10, memory_usage_mb: 512, active_threads: 4, version: '1.0.0' });
+    dashboard.servers = [{ server_type: 'Meridian (us-east-1)', running: false, active_connections: 0, total_requests: 0, deployment_id: 'pending-1', deployment_status: 'pending' }];
+    vi.mocked(useDashboard, { partial: true }).mockReturnValue({ data: dashboard, isLoading: false, error: null });
+    vi.mocked(useLogs, { partial: true }).mockReturnValue({ data: [] });
+    render(<DashboardPage />, { wrapper: createWrapper() });
+    const deploying = await screen.findByText('1 hosted mock deploying');
+    expect(deploying).toBeInTheDocument();
+    // The tone is carried by the status icon: neutral, not the healthy check.
+    expect(screen.getByTestId('system-health-icon')).toHaveAttribute('data-tone', 'neutral');
+    expect(screen.getByTestId('system-health-icon')).toHaveClass('text-muted-foreground');
+    expect(screen.getByText('Meridian')).toBeInTheDocument();
   });
 });

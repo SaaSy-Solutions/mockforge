@@ -282,6 +282,9 @@ export interface ServerStatus {
   uptime_seconds?: number;
   active_connections: number;
   total_requests: number;
+  deployment_id?: string;
+  health_status?: string;
+  deployment_status?: string;
 }
 
 export interface SystemInfo {

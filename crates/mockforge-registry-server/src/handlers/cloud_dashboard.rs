@@ -75,6 +75,9 @@ pub struct ServerStatus {
     pub uptime_seconds: Option<u64>,
     pub active_connections: u64,
     pub total_requests: u64,
+    pub deployment_id: Option<Uuid>,
+    pub health_status: Option<String>,
+    pub deployment_status: Option<String>,
 }
 
 /// Cloud-only aggregates that don't fit the local-mode dashboard shape.
@@ -107,11 +110,14 @@ struct AggregatedMetrics {
 
 #[derive(sqlx::FromRow)]
 struct ActiveDeployment {
+    id: Uuid,
     name: String,
     deployment_url: Option<String>,
-    region: String,
+    region: Option<String>,
     created_at: chrono::DateTime<chrono::Utc>,
     requests: Option<i64>,
+    health_status: Option<String>,
+    status: String,
 }
 
 /// Get cloud dashboard data with real counts from the database
@@ -352,10 +358,13 @@ async fn list_active_deployment_servers(pool: &sqlx::PgPool, org_id: Uuid) -> Ve
             sqlx::query_as::<_, ActiveDeployment>(
                 r#"
         SELECT
+            hm.id,
             hm.name,
             hm.deployment_url,
             hm.region,
             hm.created_at,
+            hm.health_status,
+            hm.status,
             (
                 SELECT dm.requests
                 FROM deployment_metrics dm
@@ -364,7 +373,7 @@ async fn list_active_deployment_servers(pool: &sqlx::PgPool, org_id: Uuid) -> Ve
                 LIMIT 1
             ) AS requests
         FROM hosted_mocks hm
-        WHERE hm.org_id = $1 AND hm.status = 'active' AND hm.deleted_at IS NULL
+        WHERE hm.org_id = $1 AND hm.deleted_at IS NULL
         ORDER BY hm.created_at DESC
         LIMIT 25
         "#,
@@ -376,20 +385,31 @@ async fn list_active_deployment_servers(pool: &sqlx::PgPool, org_id: Uuid) -> Ve
         })
     })
     .await
-    .unwrap_or_default();
+    .unwrap_or_else(|error| {
+        tracing::error!(%error, %org_id, "failed to list hosted mock dashboard deployments");
+        Vec::new()
+    });
 
     let now = chrono::Utc::now();
     rows.into_iter()
         .map(|r| {
-            let uptime = (now - r.created_at).num_seconds().max(0) as u64;
+            let uptime =
+                (r.status == "active").then(|| (now - r.created_at).num_seconds().max(0) as u64);
             ServerStatus {
-                server_type: format!("{} ({})", r.name, r.region),
+                server_type: format!(
+                    "{} ({})",
+                    r.name,
+                    r.region.unwrap_or_else(|| "unknown".to_string())
+                ),
                 address: r.deployment_url,
-                running: true,
+                running: r.status == "active",
                 start_time: Some(r.created_at),
-                uptime_seconds: Some(uptime),
+                uptime_seconds: uptime,
                 active_connections: 0,
                 total_requests: r.requests.unwrap_or(0).max(0) as u64,
+                deployment_id: Some(r.id),
+                health_status: r.health_status,
+                deployment_status: Some(r.status),
             }
         })
         .collect()

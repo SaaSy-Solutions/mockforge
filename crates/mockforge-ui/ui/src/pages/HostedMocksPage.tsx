@@ -1037,7 +1037,13 @@ export const HostedMocksPage: React.FC = () => {
       }
 
       const data = await response.json();
-      setDeployments(Array.isArray(data) ? data : []);
+      const loaded = Array.isArray(data) ? data : [];
+      setDeployments(loaded);
+      const requestedDeployment = searchParams.get('deployment');
+      const requested = requestedDeployment ? loaded.find((deployment: Deployment) => deployment.id === requestedDeployment) : undefined;
+      if (requested && selectedDeployment?.id !== requested.id) {
+        void handleViewDetails(requested);
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to load deployments');
     } finally {
