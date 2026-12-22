@@ -385,7 +385,17 @@ async fn serve_admitted(
     // applied by whichever path reads it.
     let local = super::local_runtime::is_local(deployment);
     let served = match enforce_rps(state.redis.as_ref(), deployment.id, limits.rps).await {
-        Err(_) => Err(Refused::RATE_LIMITED),
+        // Nothing bounds how many requests go past the rate limit, and each
+        // is counted against the owner's quota. A few of them take an entry
+        // in each second, standing for the rest (#1972).
+        Err(_) => {
+            let (entry, response) =
+                entry_for(deployment, &admitted, None, Refused::RATE_LIMITED.into_response()).await;
+            if let Some(entry) = crate::hosted_capture::refusal(entry) {
+                crate::hosted_capture::enqueue(&state.hosted_capture_tx, entry);
+            }
+            return response;
+        }
         Ok(()) if local => {
             serve_in_process(
                 state,
@@ -418,7 +428,14 @@ async fn serve_admitted(
     };
 
     let response = if local || refused {
-        recorded(state, deployment, &admitted, request_body, response).await
+        // A refusal held back for the deployment goes in first, so the log
+        // keeps its order.
+        for held in crate::hosted_capture::held_back(deployment.id) {
+            crate::hosted_capture::enqueue(&state.hosted_capture_tx, held);
+        }
+        let (entry, response) = entry_for(deployment, &admitted, request_body, response).await;
+        crate::hosted_capture::enqueue(&state.hosted_capture_tx, entry);
+        response
     } else {
         response
     };
@@ -495,20 +512,17 @@ async fn capture_request_body(
     Ok((headers.clone(), axum::body::Body::from(bytes), captured))
 }
 
-/// Write an admitted request to its deployment's request log with the
-/// response the client gets, and return that response.
-async fn recorded(
-    state: &AppState,
+/// Capture an answered request for its deployment's request log: the entry
+/// for the log, and the response for the client.
+async fn entry_for(
     deployment: &HostedMock,
     admitted: &Admitted<'_>,
     request_body: Option<String>,
     response: Response,
-) -> Response {
+) -> (crate::hosted_capture::HostedCaptureEvent, Response) {
     let (response, body, response_size_bytes) =
         crate::hosted_capture::capture_response_body(response).await;
-    let response_headers = logged_response_headers(&response);
-    crate::hosted_capture::enqueue(
-        &state.hosted_capture_tx,
+    (
         crate::hosted_capture::HostedCaptureEvent {
             capture_id: Uuid::new_v4().to_string(),
             deployment_id: deployment.id,
@@ -520,15 +534,16 @@ async fn recorded(
             status: response.status().as_u16() as i32,
             latency_ms: admitted.started.elapsed().as_millis().min(i64::MAX as u128) as i64,
             request_headers: admitted.headers.clone(),
-            response_headers,
+            response_headers: logged_response_headers(&response),
             request_body,
             response_body: body,
             response_size_bytes,
             occurred_at: chrono::Utc::now(),
             source: "hosted".to_string(),
+            refused_requests: 0,
         },
-    );
-    response
+        response,
+    )
 }
 
 /// The response's headers as its entry in the request log stores them. The
