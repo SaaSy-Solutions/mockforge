@@ -4,7 +4,9 @@
 //! `metadata_json.override_rules`, reach new machines through the
 //! `MOCKFORGE_HTTP_OVERRIDES` env var, and are pushed to a running machine's
 //! admin server (`{app}.internal:9080/__mockforge/overrides`, private 6PN)
-//! on every save.
+//! on every save. A mock this registry serves itself has no machine to push
+//! to: it compiles the stored rules into the router it builds for the
+//! deployment, which every save drops so the next request builds it afresh.
 
 use std::time::Duration;
 
@@ -28,11 +30,13 @@ use crate::{
 const METADATA_KEY: &str = "override_rules";
 const PUSH_TIMEOUT: Duration = Duration::from_secs(3);
 
-/// Whether the running machine picked up a saved rule set
+/// Whether the runtime serving the mock picked up a saved rule set
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RuntimeSync {
-    /// The machine is serving the new rules now
+    /// The mock is answering with the new rules now: this registry serves it
+    /// and reads the stored rules on its next request, or its machine took
+    /// the push
     Applied,
     /// The machine runs a MockForge version without the overrides API; the
     /// rules apply after the next redeploy
@@ -53,7 +57,7 @@ pub struct OverrideRulesBody {
 pub struct SaveOverridesResponse {
     /// The stored rules
     pub rules: Vec<OverrideRule>,
-    /// Whether the running machine picked them up
+    /// Whether the runtime serving the mock picked them up
     pub runtime: RuntimeSync,
 }
 
@@ -133,9 +137,28 @@ pub async fn put_overrides(
         return Err(ApiError::InvalidRequest("Deployment not found".into()));
     }
 
-    let runtime = push_to_runtime(&deployment, &rules).await;
+    let runtime = deliver_to_runtime(&deployment, &rules).await;
     tracing::info!(%deployment_id, rules = rules.len(), ?runtime, "saved hosted-mock override rules");
     Ok(Json(SaveOverridesResponse { rules, runtime }))
+}
+
+/// Bring the runtime that serves the mock onto the rules just stored.
+///
+/// This registry compiles a locally hosted mock's rules into its router and
+/// caches that router by the deployment row's `updated_at`, which the save
+/// bumped in the same statement. So every replica serves the new rules from
+/// its next request without a redeploy, and dropping the cached router here
+/// frees the one this replica held. There is nothing to reach, so the rules
+/// are applied, not merely stored. A mock on a machine has its rules pushed.
+pub(crate) async fn deliver_to_runtime(
+    deployment: &HostedMock,
+    rules: &[OverrideRule],
+) -> RuntimeSync {
+    if crate::deployment::local_runtime::is_local(deployment) {
+        crate::deployment::local_runtime::invalidate(deployment.org_id, deployment.id);
+        return RuntimeSync::Applied;
+    }
+    push_to_runtime(deployment, rules).await
 }
 
 async fn push_to_runtime(deployment: &HostedMock, rules: &[OverrideRule]) -> RuntimeSync {

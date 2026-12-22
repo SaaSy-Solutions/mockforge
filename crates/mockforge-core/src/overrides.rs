@@ -5,6 +5,7 @@
 
 use crate::conditions::{evaluate_condition, ConditionContext};
 use crate::templating::expand_tokens as core_expand_tokens;
+use mockforge_openapi::response_rewriter::RuleError;
 use serde_json::Value;
 use std::sync::{Arc, RwLock};
 
@@ -24,6 +25,10 @@ impl Overrides {
     }
 
     /// Apply overrides with condition evaluation
+    ///
+    /// A patch that cannot be applied is logged and skipped, and the other
+    /// rules still run. Use [`SharedOverrides`] as the router's hook to
+    /// also have each failed rule reported.
     pub fn apply_with_context(
         &self,
         operation_id: &str,
@@ -32,7 +37,21 @@ impl Overrides {
         body: &mut Value,
         context: &ConditionContext,
     ) {
-        for (r, targets) in self.compiled() {
+        drop(self.apply_reporting_errors(operation_id, tags, path, body, context));
+    }
+
+    /// Apply overrides with condition evaluation, and name every patch that
+    /// could not be applied.
+    fn apply_reporting_errors(
+        &self,
+        operation_id: &str,
+        tags: &[String],
+        path: &str,
+        body: &mut Value,
+        context: &ConditionContext,
+    ) -> Vec<RuleError> {
+        let mut unapplied = Vec::new();
+        for (index, (r, targets)) in self.compiled().enumerate() {
             if !r.enabled || !targets.iter().any(|t| t.matches(operation_id, tags, path)) {
                 continue;
             }
@@ -48,16 +67,25 @@ impl Overrides {
                 }
             }
 
-            match r.mode {
-                OverrideMode::Replace => {
-                    for op in &r.patch {
-                        let _ = apply_patch(body, op);
-                    }
-                }
-                OverrideMode::Merge => {
-                    for op in &r.patch {
-                        let _ = apply_merge_patch(body, op);
-                    }
+            for op in &r.patch {
+                let failed = match r.mode {
+                    OverrideMode::Replace => apply_patch(body, op).err(),
+                    OverrideMode::Merge => apply_merge_patch(body, op).err(),
+                };
+                if let Some(error) = failed {
+                    tracing::warn!(
+                        rule = index,
+                        name = ?r.name,
+                        operation_id,
+                        path,
+                        %error,
+                        "Override rule could not be applied; that patch was skipped"
+                    );
+                    unapplied.push(RuleError {
+                        rule: index,
+                        name: r.name.clone(),
+                        message: error.to_string(),
+                    });
                 }
             }
 
@@ -65,6 +93,7 @@ impl Overrides {
                 *body = core_expand_tokens(body);
             }
         }
+        unapplied
     }
 }
 
@@ -138,6 +167,23 @@ impl SharedOverrides {
         }
     }
 
+    /// Apply the current rules to a response body, and name every patch that
+    /// could not be applied
+    pub(crate) fn apply_reporting_errors(
+        &self,
+        operation_id: &str,
+        tags: &[String],
+        path: &str,
+        body: &mut Value,
+        context: &ConditionContext,
+    ) -> Vec<RuleError> {
+        let overrides = self.read();
+        if overrides.rules().is_empty() {
+            return Vec::new();
+        }
+        overrides.apply_reporting_errors(operation_id, tags, path, body, context)
+    }
+
     fn read(&self) -> std::sync::RwLockReadGuard<'_, Overrides> {
         self.inner.read().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
@@ -146,6 +192,7 @@ impl SharedOverrides {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use mockforge_openapi::response_rewriter::{OverrideHook, OverrideRequest};
     use serde_json::json;
 
     #[test]
@@ -441,6 +488,100 @@ mod tests {
         shared.apply_with_context("op", &[], "/x", &mut body, &ConditionContext::new());
         assert_eq!(body["status"], "live");
         assert_eq!(shared.rules().len(), 1);
+    }
+
+    /// A rule set whose first two rules replace and remove fields the
+    /// response does not have, and whose third rule adds one it can.
+    fn partly_applicable() -> SharedOverrides {
+        let mut missing = rule(
+            &["operation:op"],
+            vec![PatchOp::Replace {
+                path: "/status".to_string(),
+                value: json!("patched"),
+            }],
+        );
+        missing.name = Some("no such field".to_string());
+        let remove = rule(
+            &["operation:op"],
+            vec![PatchOp::Remove {
+                path: "/absent".to_string(),
+            }],
+        );
+        let applies = rule(
+            &["*"],
+            vec![PatchOp::Add {
+                path: "/extra".to_string(),
+                value: json!(true),
+            }],
+        );
+        SharedOverrides::new(Overrides::new(vec![missing, remove, applies]).unwrap())
+    }
+
+    /// The request a rule set is applied to: `operation_id` on `/x`.
+    fn request_for<'a>(
+        operation_id: &'a str,
+        headers: &'a axum::http::HeaderMap,
+    ) -> OverrideRequest<'a> {
+        OverrideRequest {
+            method: "GET",
+            path_template: "/x",
+            operation_id,
+            tags: &[],
+            headers,
+            query: None,
+            body: &[],
+        }
+    }
+
+    /// Every patch that could not be applied is reported with its rule, and
+    /// the rules that could be are still applied around it.
+    #[test]
+    fn a_patch_that_cannot_apply_is_reported_and_the_other_rules_still_run() {
+        let shared = partly_applicable();
+        let mut body = json!({"other": "original"});
+        let unapplied =
+            shared.apply_reporting_errors("op", &[], "/x", &mut body, &ConditionContext::new());
+        assert_eq!(unapplied.len(), 2);
+        assert_eq!(unapplied[0].rule, 0);
+        assert_eq!(unapplied[0].name.as_deref(), Some("no such field"));
+        assert_eq!(unapplied[0].message, "replace \"/status\" does not apply to this response");
+        assert_eq!(unapplied[1].rule, 1);
+        assert!(unapplied[1].name.is_none());
+        assert_eq!(unapplied[1].message, "remove \"/absent\" does not apply to this response");
+        assert_eq!(body, json!({"other": "original", "extra": true}));
+        assert_eq!(
+            unapplied[0].to_string(),
+            "override rule 0 (\"no such field\"): replace \"/status\" does not apply to this response"
+        );
+
+        // The hook a router calls reports the same failures and leaves the
+        // same body.
+        let mut through_hook = json!({"other": "original"});
+        let headers = axum::http::HeaderMap::new();
+        let reported = shared.apply(&request_for("op", &headers), &mut through_hook);
+        assert_eq!(reported, unapplied);
+        assert_eq!(through_hook, body);
+        // A rule that matches another operation is not attempted, so it is
+        // not reported.
+        assert!(shared.apply(&request_for("anotherOp", &headers), &mut through_hook).is_empty());
+    }
+
+    /// A disabled rule and a rule whose condition is not met are not
+    /// attempted, so a patch that could never apply is not reported.
+    #[test]
+    fn rules_that_do_not_match_are_not_reported() {
+        let mut off = rule(&["*"], set_status("patched"));
+        off.enabled = false;
+        let mut conditional = rule(&["*"], set_status("patched"));
+        conditional.when = Some("header[x-tier]=gold".to_string());
+        let shared = SharedOverrides::new(Overrides::new(vec![off, conditional]).unwrap());
+        let mut body = json!({"status": "original"});
+        assert!(shared
+            .apply_reporting_errors("op", &[], "/x", &mut body, &ConditionContext::new())
+            .is_empty());
+        let headers = axum::http::HeaderMap::new();
+        assert!(shared.apply(&request_for("op", &headers), &mut body).is_empty());
+        assert_eq!(body, json!({"status": "original"}));
     }
 
     #[test]

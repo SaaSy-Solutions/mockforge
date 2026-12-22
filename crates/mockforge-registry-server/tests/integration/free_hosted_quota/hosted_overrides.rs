@@ -1,0 +1,210 @@
+//! Response override rules on a mock this registry serves itself.
+
+use super::*;
+use axum::{
+    extract::{Path, State},
+    http::HeaderMap,
+    Json,
+};
+use mockforge_openapi::openapi_routes::OVERRIDE_ERROR_HEADER;
+use mockforge_registry_server::{
+    deployment::orchestrator::DeploymentOrchestrator,
+    handlers::{
+        hosted_mock_overrides::{put_overrides, OverrideRulesBody},
+        hosted_mocks::{create_deployment, CreateDeploymentRequest},
+    },
+    hosted_capture,
+    middleware::AuthUser,
+    models::HostedMock,
+};
+
+/// One public operation whose example says `standard`, and one that needs
+/// the spec's credential.
+pub(super) fn tiers_document() -> Value {
+    json!({
+        "openapi":"3.0.0", "info":{"title":"Tiers","version":"1"},
+        "components":{"securitySchemes":{"bearer":{"type":"http","scheme":"bearer"}}},
+        "paths":{
+            "/users/{id}":{"get":{"operationId":"getUser","responses":{"200":{"description":"ok","content":{
+                "application/json":{"example":{"id":"1","tier":"standard"}}}}}}},
+            "/account":{"get":{"security":[{"bearer":[]}],"responses":{"200":{"description":"ok","content":{
+                "application/json":{"example":{"balance":42}}}}}}}
+        }
+    })
+}
+
+/// A Free mock provisioned the way a customer's is: created through the API
+/// with an uploaded OpenAPI document, then deployed by the orchestrator to
+/// this registry's own runtime.
+pub(super) async fn provision(
+    state: &AppState,
+    org: &Organization,
+    document: Value,
+    enforce_auth: bool,
+) -> HostedMock {
+    let source = state
+        .storage
+        .upload_spec(&org.id.to_string(), "runtime", serde_json::to_vec(&document).unwrap())
+        .await
+        .unwrap();
+    let mut headers = HeaderMap::new();
+    headers.insert("X-Organization-Id", org.id.to_string().parse().unwrap());
+    let input: CreateDeploymentRequest = serde_json::from_value(json!({
+        "name":"Overrides fixture", "openapi_spec_url":source, "config_json":{}, "enforce_auth":enforce_auth
+    }))
+    .unwrap();
+    let created = CURRENT_ORG
+        .scope(
+            org.id,
+            create_deployment(State(state.clone()), AuthUser(org.owner_id), headers, Json(input)),
+        )
+        .await
+        .unwrap()
+        .0;
+    let worker = Arc::new(
+        DeploymentOrchestrator::new(Arc::new(state.db.pool().clone()), None, None)
+            .with_storage(state.storage.clone()),
+    )
+    .start();
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        let (status, error): (String, Option<String>) =
+            sqlx::query_as("SELECT status, error_message FROM hosted_mocks WHERE id = $1")
+                .bind(created.id)
+                .fetch_one(state.db.pool())
+                .await
+                .unwrap();
+        if status == "active" {
+            break;
+        }
+        assert!(status != "failed", "provisioning failed: {error:?}");
+        assert!(tokio::time::Instant::now() < deadline, "provisioning timed out: {status}");
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    worker.abort();
+    assert!(worker.await.unwrap_err().is_cancelled());
+    sqlx::query_as::<_, HostedMock>("SELECT * FROM hosted_mocks WHERE id = $1")
+        .bind(created.id)
+        .fetch_one(state.db.pool())
+        .await
+        .unwrap()
+}
+
+/// Save a rule set through the overrides handler, as the API does for the
+/// mock's owner, and return what the owner is told.
+async fn save_rules(state: &AppState, org: &Organization, deployment: Uuid, rules: Value) -> Value {
+    let mut headers = HeaderMap::new();
+    headers.insert("X-Organization-Id", org.id.to_string().parse().unwrap());
+    let body: OverrideRulesBody = serde_json::from_value(json!({ "rules": rules })).unwrap();
+    let saved = put_overrides(
+        State(state.clone()),
+        AuthUser(org.owner_id),
+        Path(deployment),
+        headers,
+        Json(body),
+    )
+    .await
+    .unwrap_or_else(|error| panic!("saving rules failed: {error:?}"));
+    serde_json::to_value(saved.0).unwrap()
+}
+
+fn gold_tier() -> Value {
+    json!({
+        "name": "gold tier",
+        "targets": ["operation:getUser"],
+        "patch": [{"op": "replace", "path": "/tier", "value": "gold"}]
+    })
+}
+
+#[tokio::test]
+#[ignore = "requires isolated Postgres and local HTTP listeners"]
+async fn saved_override_rules_are_served_by_a_local_mock_without_a_redeploy() {
+    let mut state = state().await;
+    // What each request puts in the request log, read before it is stored.
+    let (capture, mut captured) = hosted_capture::channel();
+    state.hosted_capture_tx = capture;
+    let org = organization(&state, Plan::Free).await;
+    let deployment = provision(&state, &org, tiers_document(), false).await;
+    assert_eq!(deployment.metadata_json["hosting_backend"], "multitenant");
+    let proxy = serve(MultitenantRouter::create_router().with_state(state.clone())).await;
+    let url = format!("{}/mocks/{}/{}", proxy.url, org.id, deployment.slug);
+    let client = reqwest::Client::new();
+    let tier = || async {
+        let response = client.get(format!("{url}/users/1")).send().await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        response.json::<Value>().await.unwrap()["tier"].clone()
+    };
+    assert_eq!(tier().await, "standard");
+
+    // An enabled rule is served by the request after the save.
+    let saved = save_rules(&state, &org, deployment.id, json!([gold_tier()])).await;
+    assert_eq!(saved["runtime"], "applied", "{saved}");
+    assert_eq!(tier().await, "gold");
+
+    // Disabling the rule is another save, served the same way.
+    let mut disabled = gold_tier();
+    disabled["enabled"] = json!(false);
+    let saved = save_rules(&state, &org, deployment.id, json!([disabled])).await;
+    assert_eq!(saved["runtime"], "applied", "{saved}");
+    assert_eq!(saved["rules"][0]["enabled"], false);
+    assert_eq!(tier().await, "standard");
+
+    // So is turning it back on, and removing every rule.
+    save_rules(&state, &org, deployment.id, json!([gold_tier()])).await;
+    assert_eq!(tier().await, "gold");
+    let saved = save_rules(&state, &org, deployment.id, json!([])).await;
+    assert_eq!(saved["runtime"], "applied", "{saved}");
+    assert_eq!(tier().await, "standard");
+
+    // A rule that cannot be applied to the response is neither passed over
+    // in silence nor failed: the mock answers with the spec's own body, and
+    // the response names the rule. The request log keeps what the response
+    // held, so the owner reads it there as well.
+    let broken = json!({
+        "name": "no such field",
+        "targets": ["operation:getUser"],
+        "patch": [{"op": "replace", "path": "/absent", "value": 1}]
+    });
+    let saved = save_rules(&state, &org, deployment.id, json!([broken])).await;
+    assert_eq!(saved["runtime"], "applied", "{saved}");
+    let response = client.get(format!("{url}/users/1")).send().await.unwrap();
+    let status = response.status();
+    let named = response
+        .headers()
+        .get(&OVERRIDE_ERROR_HEADER)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or_default()
+        .to_string();
+    let body: Value = response.json().await.unwrap();
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["tier"], "standard");
+    assert_eq!(
+        named,
+        "override rule 0 (\"no such field\"): replace \"/absent\" does not apply to this response"
+    );
+    // This request's entry is the last one the route put in the log.
+    let mut entries = Vec::new();
+    while let Ok(entry) = captured.try_recv() {
+        entries.push(entry);
+    }
+    let entry = entries.pop().expect("the request was recorded");
+    assert_eq!(entry.status, 200);
+    let response_headers: Value = serde_json::from_str(&entry.response_headers).unwrap();
+    assert_eq!(response_headers["x-mockforge-override-error"], named);
+
+    // A mock on a machine has no machine here to take its rules.
+    let machine = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO hosted_mocks (id, org_id, name, slug, config_json, status, metadata_json)
+         VALUES ($1, $2, 'Machine fixture', $3, '{}'::jsonb, 'active', $4)",
+    )
+    .bind(machine)
+    .bind(org.id)
+    .bind(format!("ovr-{}", machine.simple()))
+    .bind(json!({ "flyio_machine_id": "m-fixture" }))
+    .execute(state.db.pool())
+    .await
+    .unwrap();
+    let saved = save_rules(&state, &org, machine, json!([gold_tier()])).await;
+    assert_eq!(saved["runtime"], "unreachable", "{saved}");
+}

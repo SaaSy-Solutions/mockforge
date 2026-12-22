@@ -90,6 +90,15 @@ impl PatchOp {
             | PatchOp::Remove { path } => path,
         }
     }
+
+    /// `add`, `replace` or `remove`
+    pub fn kind(&self) -> &'static str {
+        match self {
+            PatchOp::Add { .. } => "add",
+            PatchOp::Replace { .. } => "replace",
+            PatchOp::Remove { .. } => "remove",
+        }
+    }
 }
 
 /// A parsed rule target
