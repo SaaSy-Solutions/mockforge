@@ -186,9 +186,11 @@ pub struct Overrides {
     targets: Vec<Vec<Target>>,
     /// Unix time each rule's last failure was logged at `WARN`
     pub(super) failures_logged: Arc<Vec<AtomicU64>>,
+    /// Whether the rules are a tenant's, run by a process the tenant does
+    /// not control ([`Overrides::new_sandboxed`])
+    sandboxed: bool,
     /// What deciding whether the rules apply may use: nothing for the
-    /// operator's own rules, a budget for rules a shared process runs for
-    /// somebody else
+    /// operator's own rules, a budget for a sandboxed set
     condition_budget: Option<(u32, std::time::Duration)>,
 }
 
@@ -216,7 +218,7 @@ impl From<Overrides> for OverridesWire {
 impl Overrides {
     /// Validate a rule set and compile its targets
     pub fn new(rules: Vec<OverrideRule>) -> Result<Self, OverridesError> {
-        Self::compile(rules, None)
+        Self::compile(rules, false, None)
     }
 
     /// Validate a rule set that a shared process runs on behalf of somebody
@@ -234,15 +236,20 @@ impl Overrides {
     ///   [`super::SANDBOX_CONDITION_BODY_BYTES`], since one JSONPath over a
     ///   body costs by the size of the body and a plan's body cap is
     ///   megabytes.
+    /// - The templating a rule asks for after its patch generates values
+    ///   only: `{{fs.readFile}}` reads no file, and `{{encrypt}}`,
+    ///   `{{secure}}` and `{{decrypt}}` use no key, whatever this process
+    ///   has configured.
     ///
     /// The set does not bound the rules themselves: the caller that stores
     /// them decides how many, how large and how deep they may be.
     pub fn new_sandboxed(rules: Vec<OverrideRule>) -> Result<Self, OverridesError> {
-        Self::compile(rules, Some((super::SANDBOX_CONDITIONS, super::SANDBOX_CONDITION_TIME)))
+        Self::compile(rules, true, Some((super::SANDBOX_CONDITIONS, super::SANDBOX_CONDITION_TIME)))
     }
 
     fn compile(
         rules: Vec<OverrideRule>,
+        sandboxed: bool,
         condition_budget: Option<(u32, std::time::Duration)>,
     ) -> Result<Self, OverridesError> {
         let mut targets = Vec::with_capacity(rules.len());
@@ -276,13 +283,14 @@ impl Overrides {
             rules,
             targets,
             failures_logged,
+            sandboxed,
             condition_budget,
         })
     }
 
     /// Whether the set runs with the bounds of [`Self::new_sandboxed`]
     pub fn is_sandboxed(&self) -> bool {
-        self.condition_budget.is_some()
+        self.sandboxed
     }
 
     /// The budget the set's conditions may use for one response
@@ -299,6 +307,7 @@ impl Overrides {
         time: std::time::Duration,
     ) -> Self {
         self.condition_budget = Some((evaluations, time));
+        self.sandboxed = true;
         self
     }
 

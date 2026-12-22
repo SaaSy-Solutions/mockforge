@@ -1356,6 +1356,31 @@ mod override_tests {
         assert!(response.extensions().get::<OverrideErrors>().is_none());
     }
 
+    /// The templating a served rule asks for after its patch cannot reach a
+    /// file of this process (#1972). The registry is one process that may
+    /// have a fixtures root of its own, and a tenant's rule must not read
+    /// through it, whatever the root holds. The tokens that generate a
+    /// value work as they do for a rule on a machine.
+    #[tokio::test]
+    async fn a_served_rules_post_templating_reads_no_file_and_still_generates_values() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("secret.txt"), "top-secret").unwrap();
+        mockforge_core::template_fs::set_default_root(Some(dir.path().to_path_buf()));
+        let mut templating = rule(true);
+        templating["post_templating"] = json!(true);
+        templating["patch"] = json!([{"op": "add", "path": "/made", "value": {
+            "id": "{{uuid}}",
+            "from_file": "{{fs.readFile \"secret.txt\"}}"
+        }}]);
+        let (status, body, named) = answer(&hosted(json!({ OVERRIDES: [templating] }))).await;
+        mockforge_core::template_fs::set_default_root(None);
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(named, "", "every rule applied");
+        assert_eq!(body["made"]["from_file"], "{{fs.readFile \"secret.txt\"}}", "{body}");
+        assert!(Uuid::parse_str(body["made"]["id"].as_str().unwrap()).is_ok(), "{body}");
+        assert!(!body.to_string().contains("top-secret"));
+    }
+
     /// Only a rule set written past the API fails to compile. The mock is
     /// still served, as a machine that cannot load a rule file starts with
     /// no rules.

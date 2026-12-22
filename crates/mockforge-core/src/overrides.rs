@@ -5,6 +5,7 @@
 
 use crate::conditions::{evaluate_condition_within, ConditionContext};
 use crate::templating::expand_tokens as core_expand_tokens;
+use crate::templating::expand_tokens_sandboxed;
 use mockforge_openapi::response_rewriter::RuleError;
 use serde_json::Value;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -128,7 +129,11 @@ impl Overrides {
             }
 
             if r.post_templating {
-                *body = core_expand_tokens(body);
+                if self.is_sandboxed() {
+                    expand_tokens_sandboxed(body);
+                } else {
+                    *body = core_expand_tokens(body);
+                }
             }
         }
         unapplied
@@ -305,8 +310,6 @@ mod tests {
     use super::*;
     use mockforge_openapi::response_rewriter::{OverrideHook, OverrideRequest};
     use serde_json::json;
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    use tracing::{span, Event, Level, Metadata, Subscriber};
 
     #[test]
     fn test_overrides_apply_basic() {
@@ -735,69 +738,11 @@ mod tests {
         assert_eq!(body["src"], "env");
     }
 
-    /// Counts the `WARN` events that report a rule that was skipped
-    struct SkippedWarnings(Arc<AtomicUsize>);
-
-    struct IsSkipped<'a>(&'a AtomicUsize);
-
-    impl tracing::field::Visit for IsSkipped<'_> {
-        fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-            if field.name() == "message" && format!("{value:?}").contains("could not be applied") {
-                self.0.fetch_add(1, Ordering::Relaxed);
-            }
-        }
-    }
-
-    impl Subscriber for SkippedWarnings {
-        fn enabled(&self, _: &Metadata<'_>) -> bool {
-            true
-        }
-        fn new_span(&self, _: &span::Attributes<'_>) -> span::Id {
-            span::Id::from_u64(1)
-        }
-        fn record(&self, _: &span::Id, _: &span::Record<'_>) {}
-        fn record_follows_from(&self, _: &span::Id, _: &span::Id) {}
-        fn event(&self, event: &Event<'_>) {
-            if *event.metadata().level() == Level::WARN {
-                event.record(&mut IsSkipped(&self.0));
-            }
-        }
-        fn enter(&self, _: &span::Id) {}
-        fn exit(&self, _: &span::Id) {}
-    }
-
-    /// A rule that fails on every response is reported to every caller, and
-    /// logged once a minute (#1972): in a process that serves many tenants,
-    /// one tenant's broken rule must not write a line per response.
-    #[test]
-    fn a_rule_that_fails_on_every_response_is_logged_once_a_minute() {
-        let shared = partly_applicable();
-        let warnings = Arc::new(AtomicUsize::new(0));
-        let _logging = tracing::subscriber::set_default(SkippedWarnings(Arc::clone(&warnings)));
-        let headers = axum::http::HeaderMap::new();
-        for _ in 0..50 {
-            let mut body = json!({"other": "original"});
-            assert_eq!(
-                shared
-                    .apply_reporting_errors(
-                        "op",
-                        &[],
-                        "/x",
-                        &mut body,
-                        &ConditionContext::new(),
-                        None
-                    )
-                    .len(),
-                2
-            );
-            let mut body = json!({"other": "original"});
-            assert_eq!(shared.apply(&request_for("op", &headers), &mut body).len(), 2);
-        }
-        assert_eq!(warnings.load(Ordering::Relaxed), 2, "one line for each failing rule");
-    }
-
     /// A rule's failure is logged again once the interval has passed since
-    /// the last time it was logged, and not before.
+    /// the last time it was logged, and not before. That a rule failing on
+    /// every response is logged once at `WARN` and then at `DEBUG` is said
+    /// end to end by `tests/overrides_failure_log.rs`, in a process of its
+    /// own.
     #[test]
     fn a_failure_is_logged_again_once_the_interval_has_passed() {
         assert!(failure_is_due(None, 1_000), "never logged");
@@ -876,6 +821,56 @@ mod tests {
         let own = SharedOverrides::new(Overrides::new(conditional_rules()).unwrap());
         assert!(decide(&own, &mut body).is_empty());
         assert_eq!(body, json!({"c0": true, "c1": true, "c2": true, "u": true}));
+    }
+
+    /// A rule that asks for templating after its patch, and adds what the
+    /// templating makes of four tokens
+    fn templating_rule() -> OverrideRule {
+        let mut templating = rule(
+            &["operation:op"],
+            vec![PatchOp::Add {
+                path: "/made".to_string(),
+                value: json!({
+                    "id": "{{uuid}}",
+                    "fixed": "{{randInt 7 7}}",
+                    "from_file": "{{fs.readFile \"secret.txt\"}}",
+                    "sealed": "{{encrypt \"hello\"}}"
+                }),
+            }],
+        );
+        templating.post_templating = true;
+        templating
+    }
+
+    /// The templating a sandboxed rule set runs after a patch generates
+    /// values and nothing else (#1972): whatever this process has
+    /// configured, a tenant's rule cannot read a file through it or use its
+    /// key store. The tokens that generate a value work as they do for the
+    /// operator's own rules, so the same rule means the same thing on a
+    /// machine.
+    #[test]
+    fn a_sandboxed_rule_sets_templating_generates_values_and_reaches_nothing_else() {
+        let mut body = json!({});
+        let unapplied =
+            SharedOverrides::new(Overrides::new_sandboxed(vec![templating_rule()]).unwrap())
+                .apply_reporting_errors("op", &[], "/x", &mut body, &ConditionContext::new(), None);
+        let made = &body["made"];
+        assert!(unapplied.is_empty(), "{unapplied:?}");
+        assert!(uuid::Uuid::parse_str(made["id"].as_str().unwrap()).is_ok(), "{body}");
+        assert_eq!(made["fixed"], "7");
+        assert_eq!(made["from_file"], "{{fs.readFile \"secret.txt\"}}", "{body}");
+        assert_eq!(made["sealed"], "{{encrypt \"hello\"}}", "{body}");
+
+        // The operator's own rule set reaches what the process has: the
+        // file token is answered, with the file or with a refusal, and the
+        // encryption token with ciphertext or an error.
+        let mut body = json!({});
+        SharedOverrides::new(Overrides::new(vec![templating_rule()]).unwrap())
+            .apply_reporting_errors("op", &[], "/x", &mut body, &ConditionContext::new(), None);
+        let made = &body["made"];
+        assert_eq!(made["fixed"], "7");
+        assert_ne!(made["from_file"], "{{fs.readFile \"secret.txt\"}}", "{body}");
+        assert_ne!(made["sealed"], "{{encrypt \"hello\"}}", "{body}");
     }
 
     /// The request a rule that reads the request body is applied to
