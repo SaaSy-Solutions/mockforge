@@ -1,9 +1,17 @@
 //! Bounded asynchronous persistence for requests served by the hosted local runtime.
+//!
+//! A request is counted against its org before it is served, and this is
+//! where it is itemized. A capture the queue cannot take, or the writer
+//! cannot store, is a counted request missing from the request log, so each
+//! is counted and logged here.
 
 use axum::{body::Body, http::HeaderMap, response::Response};
 use chrono::{Datelike, NaiveDate, Utc};
+use prometheus::IntCounter;
 use serde_json::{Map, Value};
 use sqlx::PgPool;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::LazyLock;
 use tokio::sync::mpsc;
 use uuid::Uuid;
 
@@ -121,21 +129,75 @@ fn is_text_content_type(value: &str) -> bool {
         || mime == "application/x-www-form-urlencoded"
 }
 
+/// Captures this process dropped since it started, because its queue was full.
+static DROPPED: AtomicU64 = AtomicU64::new(0);
+
+/// `DROPPED` as a metric, on the registry the `/metrics` endpoint scrapes.
+static DROPPED_METRIC: LazyLock<IntCounter> = LazyLock::new(|| {
+    loss_counter(
+        "mockforge_hosted_capture_dropped_total",
+        "Hosted mock requests that were counted but are missing from the request \
+         log, because the capture queue was full",
+    )
+});
+
+/// Captures this process took off its queue since it started but could not
+/// write to the request log.
+static UNWRITTEN: AtomicU64 = AtomicU64::new(0);
+
+/// `UNWRITTEN` as a metric, on the registry the `/metrics` endpoint scrapes.
+static UNWRITTEN_METRIC: LazyLock<IntCounter> = LazyLock::new(|| {
+    loss_counter(
+        "mockforge_hosted_capture_unwritten_total",
+        "Hosted mock requests that were counted but are missing from the request \
+         log, because their capture could not be stored",
+    )
+});
+
+/// A counter for request-log entries this process lost, exported to
+/// `/metrics`. Registration fails only when the counter is already there, and
+/// the counter still counts.
+fn loss_counter(name: &str, help: &str) -> IntCounter {
+    let counter = IntCounter::new(name, help).expect("a fixed, valid name and help");
+    if let Err(error) = mockforge_observability::get_global_registry()
+        .registry()
+        .register(Box::new(counter.clone()))
+    {
+        tracing::warn!(%error, "A request-log loss counter is not exported to /metrics");
+    }
+    counter
+}
+
+/// Captures this process dropped because its queue was full.
+pub fn dropped() -> u64 {
+    DROPPED.load(Ordering::Relaxed)
+}
+
+/// Captures this process could not write to the request log.
+pub fn unwritten() -> u64 {
+    UNWRITTEN.load(Ordering::Relaxed)
+}
+
 pub fn enqueue(tx: &mpsc::Sender<HostedCaptureEvent>, event: HostedCaptureEvent) {
     if let Err(error) = tx.try_send(event) {
-        static DROPPED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-        let count = DROPPED.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+        let count = DROPPED.fetch_add(1, Ordering::Relaxed) + 1;
+        DROPPED_METRIC.inc();
         if count == 1 || count.is_power_of_two() {
             tracing::warn!(
                 dropped = count,
-                full = matches!(error, mpsc::error::TrySendError::Full(_)),
-                "Hosted request capture queue dropped events"
+                queue_full = matches!(error, mpsc::error::TrySendError::Full(_)),
+                "Hosted request capture queue dropped events: requests are counted but \
+                 missing from the request log"
             );
         }
     }
 }
 
 pub fn start_writer(pool: PgPool, mut rx: mpsc::Receiver<HostedCaptureEvent>) {
+    // Export both loss counters from the start, at zero: a scrape can then
+    // tell that nothing was lost from the counters never having been made.
+    LazyLock::force(&DROPPED_METRIC);
+    LazyLock::force(&UNWRITTEN_METRIC);
     tokio::spawn(async move {
         let mut batch = Vec::with_capacity(100);
         while let Some(first) = rx.recv().await {
@@ -148,6 +210,8 @@ pub fn start_writer(pool: PgPool, mut rx: mpsc::Receiver<HostedCaptureEvent>) {
             }
             for event in batch.drain(..) {
                 if let Err(error) = persist_event(&pool, event).await {
+                    UNWRITTEN.fetch_add(1, Ordering::Relaxed);
+                    UNWRITTEN_METRIC.inc();
                     tracing::warn!(%error, "Failed to persist hosted request capture");
                 }
             }
@@ -307,6 +371,24 @@ mod tests {
         assert_eq!(event.method, "GET");
         assert_eq!(event.path, "/items");
         assert_eq!(event.query.as_deref(), Some("page=2"));
+    }
+
+    /// A queue with room for one takes the first capture and drops the next
+    /// two: each drop is counted, in the process's total and in the metric.
+    #[test]
+    fn a_full_queue_counts_the_captures_it_drops() {
+        let (tx, _receiver) = mpsc::channel(1);
+        let org = Uuid::new_v4();
+        enqueue(&tx, test_event(Uuid::new_v4(), org));
+        let before = (dropped(), DROPPED_METRIC.get(), unwritten(), UNWRITTEN_METRIC.get());
+        assert_eq!(unwritten(), UNWRITTEN_METRIC.get());
+
+        enqueue(&tx, test_event(Uuid::new_v4(), org));
+        enqueue(&tx, test_event(Uuid::new_v4(), org));
+        assert_eq!(dropped() - before.0, 2);
+        assert_eq!(DROPPED_METRIC.get() - before.1, 2);
+        // A drop happens before the writer, so it is not a failed write.
+        assert_eq!((unwritten(), UNWRITTEN_METRIC.get()), (before.2, before.3));
     }
 
     #[tokio::test]
