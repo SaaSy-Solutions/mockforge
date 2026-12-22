@@ -3,11 +3,13 @@
 //! This module provides a comprehensive override system for modifying
 //! API responses based on operation IDs, tags, paths, and conditions.
 
-use crate::conditions::{evaluate_condition, ConditionContext};
+use crate::conditions::{evaluate_condition_within, ConditionContext};
 use crate::templating::expand_tokens as core_expand_tokens;
 use mockforge_openapi::response_rewriter::RuleError;
 use serde_json::Value;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub mod loader;
 pub mod models;
@@ -17,6 +19,25 @@ pub mod patcher;
 pub use loader::{OVERRIDES_GLOB_ENV, OVERRIDES_INLINE_ENV};
 pub use models::{OverrideMode, OverrideRule, Overrides, OverridesError, PatchOp, Target};
 pub use patcher::*;
+
+/// How long a rule that failed goes without being logged at `WARN` before
+/// it is logged again.
+///
+/// A rule can fail on every response of a busy mock. In a process that
+/// serves many tenants, one tenant's broken rule must not write a line per
+/// response into the log the operator reads (#1972).
+const FAILURE_LOG_INTERVAL: Duration = Duration::from_secs(60);
+
+/// The time a sandboxed rule set may spend deciding which of its rules apply
+/// to one response
+pub(crate) const SANDBOX_CONDITION_TIME: Duration = Duration::from_millis(10);
+
+/// The most conditions a sandboxed rule set evaluates for one response
+pub(crate) const SANDBOX_CONDITIONS: u32 = 64;
+
+/// The most of a request body a sandboxed rule set's conditions are given,
+/// in bytes
+pub(crate) const SANDBOX_CONDITION_BODY_BYTES: usize = 64 * 1024;
 
 impl Overrides {
     /// Apply overrides to a response body using default condition context
@@ -37,11 +58,18 @@ impl Overrides {
         body: &mut Value,
         context: &ConditionContext,
     ) {
-        drop(self.apply_reporting_errors(operation_id, tags, path, body, context));
+        drop(self.apply_reporting_errors(operation_id, tags, path, body, context, None));
     }
 
-    /// Apply overrides with condition evaluation, and name every patch that
-    /// could not be applied.
+    /// Apply overrides with condition evaluation, and name every rule that
+    /// did not run: a patch of it could not be applied, or its condition
+    /// could not be evaluated.
+    ///
+    /// `unreadable_request_body` is the size of a request body the caller
+    /// did not parse for the conditions because it is past
+    /// [`SANDBOX_CONDITION_BODY_BYTES`], which only a sandboxed set has
+    /// imposed on it. A rule whose condition reads the request body is
+    /// skipped for such a request, and says so.
     fn apply_reporting_errors(
         &self,
         operation_id: &str,
@@ -49,19 +77,36 @@ impl Overrides {
         path: &str,
         body: &mut Value,
         context: &ConditionContext,
+        unreadable_request_body: Option<usize>,
     ) -> Vec<RuleError> {
         let mut unapplied = Vec::new();
+        let mut budget = self.condition_budget();
         for (index, (r, targets)) in self.compiled().enumerate() {
             if !r.enabled || !targets.iter().any(|t| t.matches(operation_id, tags, path)) {
                 continue;
             }
 
-            if let Some(ref condition) = r.when {
-                match evaluate_condition(condition, context) {
+            if let Some(condition) = r.when.as_deref() {
+                let decided = match unreadable_request_body
+                    .filter(|_| reads_request_body(condition))
+                {
+                    Some(bytes) => Err(format!(
+                        "its condition reads the request body, which at {bytes} bytes is larger \
+                         than the {SANDBOX_CONDITION_BODY_BYTES} bytes conditions are given"
+                    )),
+                    None => evaluate_condition_within(condition, context, budget.as_mut())
+                        .map_err(|error| format!("its condition could not be evaluated: {error}")),
+                };
+                match decided {
                     Ok(true) => {}
                     Ok(false) => continue,
-                    Err(e) => {
-                        tracing::warn!("Failed to evaluate condition '{}': {}", condition, e);
+                    Err(error) => {
+                        self.log_skipped(index, r, operation_id, path, &error);
+                        unapplied.push(RuleError {
+                            rule: index,
+                            name: r.name.clone(),
+                            message: error,
+                        });
                         continue;
                     }
                 }
@@ -73,14 +118,7 @@ impl Overrides {
                     OverrideMode::Merge => apply_merge_patch(body, op).err(),
                 };
                 if let Some(error) = failed {
-                    tracing::warn!(
-                        rule = index,
-                        name = ?r.name,
-                        operation_id,
-                        path,
-                        %error,
-                        "Override rule could not be applied; that patch was skipped"
-                    );
+                    self.log_skipped(index, r, operation_id, path, &error.to_string());
                     unapplied.push(RuleError {
                         rule: index,
                         name: r.name.clone(),
@@ -95,6 +133,66 @@ impl Overrides {
         }
         unapplied
     }
+
+    /// Log a rule that did not run on a response.
+    ///
+    /// Its first failure in [`FAILURE_LOG_INTERVAL`] is logged at `WARN` and
+    /// the others at `DEBUG` (#1972): a rule that fails on every response
+    /// of a busy mock is reported once a minute, not once a response.
+    fn log_skipped(
+        &self,
+        rule: usize,
+        named: &OverrideRule,
+        operation_id: &str,
+        path: &str,
+        error: &str,
+    ) {
+        macro_rules! skipped {
+            ($level:ident) => {
+                tracing::$level!(
+                    rule,
+                    name = ?named.name,
+                    operation_id,
+                    path,
+                    error,
+                    "Override rule could not be applied and was skipped"
+                )
+            };
+        }
+        if failure_is_due(self.failures_logged.get(rule), unix_seconds()) {
+            skipped!(warn);
+        } else {
+            skipped!(debug);
+        }
+    }
+}
+
+/// Whether a condition looks into the request body
+fn reads_request_body(condition: &str) -> bool {
+    condition.contains("$.request")
+}
+
+/// Whether a failure of a rule is to be logged at `WARN`: the first one, or
+/// the first in [`FAILURE_LOG_INTERVAL`] after the last one that was. Saying
+/// so marks it, which makes the rest in the interval `DEBUG` events.
+fn failure_is_due(last_logged: Option<&AtomicU64>, now: u64) -> bool {
+    last_logged.is_none_or(|logged| {
+        logged
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |logged| {
+                failure_interval_passed(logged, now).then_some(now)
+            })
+            .is_ok()
+    })
+}
+
+/// Whether a rule last logged at `logged` is due to be logged again at
+/// `now`, both Unix seconds
+fn failure_interval_passed(logged: u64, now: u64) -> bool {
+    now.saturating_sub(logged) >= FAILURE_LOG_INTERVAL.as_secs()
+}
+
+fn unix_seconds() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |since| since.as_secs())
 }
 
 /// A rule set that a running server reads on every response and that the
@@ -167,8 +265,8 @@ impl SharedOverrides {
         }
     }
 
-    /// Apply the current rules to a response body, and name every patch that
-    /// could not be applied
+    /// Apply the current rules to a response body, and name every rule that
+    /// did not run
     pub(crate) fn apply_reporting_errors(
         &self,
         operation_id: &str,
@@ -176,12 +274,25 @@ impl SharedOverrides {
         path: &str,
         body: &mut Value,
         context: &ConditionContext,
+        unreadable_request_body: Option<usize>,
     ) -> Vec<RuleError> {
         let overrides = self.read();
         if overrides.rules().is_empty() {
             return Vec::new();
         }
-        overrides.apply_reporting_errors(operation_id, tags, path, body, context)
+        overrides.apply_reporting_errors(
+            operation_id,
+            tags,
+            path,
+            body,
+            context,
+            unreadable_request_body,
+        )
+    }
+
+    /// Whether the set runs with the bounds of [`Overrides::new_sandboxed`]
+    pub(crate) fn is_sandboxed(&self) -> bool {
+        self.read().is_sandboxed()
     }
 
     fn read(&self) -> std::sync::RwLockReadGuard<'_, Overrides> {
@@ -194,6 +305,8 @@ mod tests {
     use super::*;
     use mockforge_openapi::response_rewriter::{OverrideHook, OverrideRequest};
     use serde_json::json;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use tracing::{span, Event, Level, Metadata, Subscriber};
 
     #[test]
     fn test_overrides_apply_basic() {
@@ -539,8 +652,14 @@ mod tests {
     fn a_patch_that_cannot_apply_is_reported_and_the_other_rules_still_run() {
         let shared = partly_applicable();
         let mut body = json!({"other": "original"});
-        let unapplied =
-            shared.apply_reporting_errors("op", &[], "/x", &mut body, &ConditionContext::new());
+        let unapplied = shared.apply_reporting_errors(
+            "op",
+            &[],
+            "/x",
+            &mut body,
+            &ConditionContext::new(),
+            None,
+        );
         assert_eq!(unapplied.len(), 2);
         assert_eq!(unapplied[0].rule, 0);
         assert_eq!(unapplied[0].name.as_deref(), Some("no such field"));
@@ -577,7 +696,7 @@ mod tests {
         let shared = SharedOverrides::new(Overrides::new(vec![off, conditional]).unwrap());
         let mut body = json!({"status": "original"});
         assert!(shared
-            .apply_reporting_errors("op", &[], "/x", &mut body, &ConditionContext::new())
+            .apply_reporting_errors("op", &[], "/x", &mut body, &ConditionContext::new(), None)
             .is_empty());
         let headers = axum::http::HeaderMap::new();
         assert!(shared.apply(&request_for("op", &headers), &mut body).is_empty());
@@ -614,5 +733,224 @@ mod tests {
         let mut body = json!({});
         overrides.apply("op", &[], "/x", &mut body);
         assert_eq!(body["src"], "env");
+    }
+
+    /// Counts the `WARN` events that report a rule that was skipped
+    struct SkippedWarnings(Arc<AtomicUsize>);
+
+    struct IsSkipped<'a>(&'a AtomicUsize);
+
+    impl tracing::field::Visit for IsSkipped<'_> {
+        fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+            if field.name() == "message" && format!("{value:?}").contains("could not be applied") {
+                self.0.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+    }
+
+    impl Subscriber for SkippedWarnings {
+        fn enabled(&self, _: &Metadata<'_>) -> bool {
+            true
+        }
+        fn new_span(&self, _: &span::Attributes<'_>) -> span::Id {
+            span::Id::from_u64(1)
+        }
+        fn record(&self, _: &span::Id, _: &span::Record<'_>) {}
+        fn record_follows_from(&self, _: &span::Id, _: &span::Id) {}
+        fn event(&self, event: &Event<'_>) {
+            if *event.metadata().level() == Level::WARN {
+                event.record(&mut IsSkipped(&self.0));
+            }
+        }
+        fn enter(&self, _: &span::Id) {}
+        fn exit(&self, _: &span::Id) {}
+    }
+
+    /// A rule that fails on every response is reported to every caller, and
+    /// logged once a minute (#1972): in a process that serves many tenants,
+    /// one tenant's broken rule must not write a line per response.
+    #[test]
+    fn a_rule_that_fails_on_every_response_is_logged_once_a_minute() {
+        let shared = partly_applicable();
+        let warnings = Arc::new(AtomicUsize::new(0));
+        let _logging = tracing::subscriber::set_default(SkippedWarnings(Arc::clone(&warnings)));
+        let headers = axum::http::HeaderMap::new();
+        for _ in 0..50 {
+            let mut body = json!({"other": "original"});
+            assert_eq!(
+                shared
+                    .apply_reporting_errors(
+                        "op",
+                        &[],
+                        "/x",
+                        &mut body,
+                        &ConditionContext::new(),
+                        None
+                    )
+                    .len(),
+                2
+            );
+            let mut body = json!({"other": "original"});
+            assert_eq!(shared.apply(&request_for("op", &headers), &mut body).len(), 2);
+        }
+        assert_eq!(warnings.load(Ordering::Relaxed), 2, "one line for each failing rule");
+    }
+
+    /// A rule's failure is logged again once the interval has passed since
+    /// the last time it was logged, and not before.
+    #[test]
+    fn a_failure_is_logged_again_once_the_interval_has_passed() {
+        assert!(failure_is_due(None, 1_000), "never logged");
+        let logged = AtomicU64::new(1_000);
+        assert!(!failure_is_due(Some(&logged), 1_059));
+        assert_eq!(logged.load(Ordering::Relaxed), 1_000, "a quiet failure is not logged");
+        assert!(failure_is_due(Some(&logged), 1_060));
+        assert_eq!(logged.load(Ordering::Relaxed), 1_060);
+        // A clock that went back is not an interval, and neither is the last second there is.
+        assert!(!failure_is_due(Some(&logged), 900));
+        assert!(!failure_interval_passed(u64::MAX, u64::MAX));
+    }
+
+    /// Three rules with a condition, all true, and one without
+    fn conditional_rules() -> Vec<OverrideRule> {
+        let mut rules: Vec<OverrideRule> = (0..3)
+            .map(|index| {
+                let mut conditional = rule(
+                    &["operation:op"],
+                    vec![PatchOp::Add {
+                        path: format!("/c{index}"),
+                        value: json!(true),
+                    }],
+                );
+                conditional.when = Some("operation=op".to_string());
+                conditional
+            })
+            .collect();
+        rules.push(rule(
+            &["operation:op"],
+            vec![PatchOp::Add {
+                path: "/u".to_string(),
+                value: json!(true),
+            }],
+        ));
+        rules
+    }
+
+    /// A sandboxed rule set stops deciding once its conditions have used
+    /// their budget, by count or by time (#1972). The rules whose conditions
+    /// were not evaluated are skipped and reported, and a rule without a
+    /// condition still runs. The operator's own rule set has no budget.
+    #[test]
+    fn a_sandboxed_rule_set_stops_evaluating_conditions_once_their_budget_is_spent() {
+        let context = ConditionContext::new().with_operation_id("op".to_string());
+        let decide = |shared: &SharedOverrides, body: &mut Value| {
+            shared.apply_reporting_errors("op", &[], "/x", body, &context, None)
+        };
+
+        let mut body = json!({});
+        let by_count = SharedOverrides::new(
+            Overrides::new_sandboxed(conditional_rules())
+                .unwrap()
+                .with_condition_budget(2, Duration::from_secs(60)),
+        );
+        let unapplied = decide(&by_count, &mut body);
+        assert_eq!(body, json!({"c0": true, "c1": true, "u": true}));
+        assert_eq!(unapplied.len(), 1);
+        assert_eq!(unapplied[0].rule, 2);
+        assert_eq!(
+            unapplied[0].message,
+            "its condition could not be evaluated: Condition evaluation ran out of its budget"
+        );
+
+        let mut body = json!({});
+        let by_time = SharedOverrides::new(
+            Overrides::new_sandboxed(conditional_rules())
+                .unwrap()
+                .with_condition_budget(SANDBOX_CONDITIONS, Duration::ZERO),
+        );
+        let unapplied = decide(&by_time, &mut body);
+        assert_eq!(body, json!({"u": true}));
+        assert_eq!(unapplied.iter().map(|error| error.rule).collect::<Vec<_>>(), vec![0, 1, 2]);
+
+        let mut body = json!({});
+        let own = SharedOverrides::new(Overrides::new(conditional_rules()).unwrap());
+        assert!(decide(&own, &mut body).is_empty());
+        assert_eq!(body, json!({"c0": true, "c1": true, "c2": true, "u": true}));
+    }
+
+    /// The request a rule that reads the request body is applied to
+    fn asking_with<'a>(headers: &'a axum::http::HeaderMap, body: &'a [u8]) -> OverrideRequest<'a> {
+        OverrideRequest {
+            method: "POST",
+            path_template: "/x",
+            operation_id: "op",
+            tags: &[],
+            headers,
+            query: None,
+            body,
+        }
+    }
+
+    /// A request body with `pad` bytes of padding around a plan
+    fn request_body(pad: usize) -> String {
+        format!("{{\"plan\":\"pro\",\"pad\":\"{}\"}}", "x".repeat(pad))
+    }
+
+    /// A sandboxed rule set's conditions are not given a request body past
+    /// their limit, since parsing one costs by its size (#1972). A rule whose
+    /// condition reads it is skipped for that request and says why, while a
+    /// rule whose condition reads a header still applies. The operator's own
+    /// rule set reads any body.
+    #[test]
+    fn a_sandboxed_rule_set_does_not_read_a_request_body_past_its_limit() {
+        let mut by_body = rule(
+            &["operation:op"],
+            vec![PatchOp::Add {
+                path: "/c".to_string(),
+                value: json!(true),
+            }],
+        );
+        by_body.when = Some("$.request.body.plan == 'pro'".to_string());
+        let mut by_header = by_body.clone();
+        by_header.when = Some("header[x-tier]=gold".to_string());
+        by_header.patch = vec![PatchOp::Add {
+            path: "/h".to_string(),
+            value: json!(true),
+        }];
+        let sandboxed = SharedOverrides::new(
+            Overrides::new_sandboxed(vec![by_body.clone(), by_header]).unwrap(),
+        );
+        let mut headers = axum::http::HeaderMap::new();
+        headers.insert("x-tier", "gold".parse().unwrap());
+
+        // Within the limit both conditions are evaluated against the request.
+        let small = request_body(1024);
+        let mut body = json!({});
+        assert!(
+            sandboxed.apply(&asking_with(&headers, small.as_bytes()), &mut body).is_empty(),
+            "both rules were decided"
+        );
+        assert_eq!(body["h"], true, "the header condition was evaluated");
+
+        // Past it, the rule that reads the body is skipped and says why.
+        let large = request_body(SANDBOX_CONDITION_BODY_BYTES);
+        assert!(large.len() > SANDBOX_CONDITION_BODY_BYTES);
+        let mut body = json!({});
+        let unapplied = sandboxed.apply(&asking_with(&headers, large.as_bytes()), &mut body);
+        assert_eq!(body, json!({"h": true}), "the header is still read");
+        assert_eq!(unapplied.len(), 1);
+        assert_eq!(unapplied[0].rule, 0);
+        assert_eq!(
+            unapplied[0].message,
+            format!(
+                "its condition reads the request body, which at {} bytes is larger than the \
+                 {SANDBOX_CONDITION_BODY_BYTES} bytes conditions are given",
+                large.len()
+            )
+        );
+
+        let own = SharedOverrides::new(Overrides::new(vec![by_body]).unwrap());
+        let mut body = json!({});
+        assert!(own.apply(&asking_with(&headers, large.as_bytes()), &mut body).is_empty());
     }
 }

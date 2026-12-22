@@ -4,13 +4,14 @@ use crate::handlers::hosted_mock_overrides::{stored_rules, within_limits};
 use crate::models::HostedMock;
 use axum::{
     body::{to_bytes, Body},
-    http::{HeaderMap, Method, Request, StatusCode},
+    http::{HeaderMap, HeaderValue, Method, Request, StatusCode},
     response::{IntoResponse, Response},
     routing::get,
     Json, Router,
 };
 use chrono::{DateTime, Utc};
 use mockforge_core::{Overrides, SharedOverrides};
+use mockforge_openapi::openapi_routes::OVERRIDE_ERROR_HEADER;
 use mockforge_openapi::response_rewriter::OverrideHook;
 use sqlx::PgPool;
 use std::{
@@ -168,7 +169,10 @@ pub(crate) fn is_cached(org_id: Uuid, deployment_id: Uuid) -> bool {
 /// a machine serves with none when it cannot load a rule file. A stored rule
 /// past the limits the save API enforces, which the API also refuses, is
 /// left out the same way, so a rule stored before the limits existed cannot
-/// make this shared process build or evaluate anything unbounded.
+/// make this shared process build or evaluate anything unbounded. The set
+/// that is served is a sandboxed one, since it is the tenant's and runs in
+/// this process: what that bounds is said at
+/// [`Overrides::new_sandboxed`].
 fn response_overrides(deployment: &HostedMock) -> SharedOverrides {
     let stored = stored_rules(deployment);
     let (rules, skipped) = within_limits(&stored);
@@ -181,7 +185,7 @@ fn response_overrides(deployment: &HostedMock) -> SharedOverrides {
             "Hosted override rules past the limits are not served"
         );
     }
-    match Overrides::new(rules) {
+    match Overrides::new_sandboxed(rules) {
         Ok(rules) => SharedOverrides::new(rules),
         Err(error) => {
             tracing::error!(
@@ -493,7 +497,7 @@ pub(crate) async fn serve(
                     let mut response =
                         stateful_or_unauthorized(pool, deployment, target, &headers, query, &body)
                             .await?;
-                    harden_response_headers(response.headers_mut());
+                    harden_response(&mut response);
                     return Ok(response);
                 }
             }
@@ -510,7 +514,7 @@ pub(crate) async fn serve(
         *request.headers_mut() = headers;
         let mut response =
             router.oneshot(request).await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-        harden_response_headers(response.headers_mut());
+        harden_response(&mut response);
         Ok(response)
     };
     tokio::time::timeout(std::time::Duration::from_secs(30), dispatch)
@@ -1291,21 +1295,65 @@ mod override_tests {
 
     /// A rule written for a field the response does not have is not passed
     /// over in silence, and does not fail the request: the response is the
-    /// spec's own, and names the rule for the owner.
+    /// spec's own. A caller of the mock is told only that a rule was
+    /// skipped: the rule's name and the path its patch aimed at are the
+    /// owner's, so those go to the request log, where only the owner reads
+    /// (#1972).
     #[tokio::test]
-    async fn a_stored_rule_that_cannot_apply_is_named_on_the_response_it_leaves_alone() {
+    async fn a_caller_is_told_a_rule_was_skipped_and_the_request_log_names_it() {
         let broken = json!({
-            "name": "no such field",
+            "name": "acme partner secret",
             "targets": ["operation:getUser"],
-            "patch": [{"op": "replace", "path": "/absent", "value": 1}]
+            "patch": [{"op": "replace", "path": "/internal/v2/admin/flags", "value": 1}]
         });
-        let (status, body, named) = answer(&hosted(json!({ OVERRIDES: [broken] }))).await;
+        let response = serve(
+            &unreachable_pool(),
+            &hosted(json!({ OVERRIDES: [broken] })),
+            Method::GET,
+            "/users/1",
+            None,
+            HeaderMap::new(),
+            Body::empty(),
+            1024,
+        )
+        .await
+        .expect("the mock answers");
+        let status = response.status();
+        let told_to_caller = response
+            .headers()
+            .get(&OVERRIDE_ERROR_HEADER)
+            .and_then(|value| value.to_str().ok())
+            .unwrap_or_default()
+            .to_string();
+        let kept_for_owner =
+            response.extensions().get::<OverrideErrors>().map(|errors| errors.0.clone());
+        let bytes = to_bytes(response.into_body(), 1024).await.unwrap();
         assert_eq!(status, StatusCode::OK);
-        assert_eq!(body, json!({"id": "1", "tier": "standard"}));
+        let served: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(served, json!({"id": "1", "tier": "standard"}));
+        assert_eq!(told_to_caller, OVERRIDE_SKIPPED);
         assert_eq!(
-            named,
-            "override rule 0 (\"no such field\"): replace \"/absent\" does not apply to this response"
+            kept_for_owner.as_deref(),
+            Some(
+                "override rule 0 (\"acme partner secret\"): replace \
+                 \"/internal/v2/admin/flags\" does not apply to this response"
+            )
         );
+        // Every rule that applied leaves nothing to tell either of them.
+        let response = serve(
+            &unreachable_pool(),
+            &hosted(json!({ OVERRIDES: [rule(true)] })),
+            Method::GET,
+            "/users/1",
+            None,
+            HeaderMap::new(),
+            Body::empty(),
+            1024,
+        )
+        .await
+        .unwrap();
+        assert!(!response.headers().contains_key(&OVERRIDE_ERROR_HEADER));
+        assert!(response.extensions().get::<OverrideErrors>().is_none());
     }
 
     /// Only a rule set written past the API fails to compile. The mock is
@@ -1460,13 +1508,37 @@ mod override_tests {
     }
 }
 
+/// What the response's router reported about the override rules it could not
+/// apply, kept for the owner's request log (#1972).
+///
+/// A rule's name and the paths its patches aim at are the mock owner's. A
+/// caller of the mock is told only that a rule was skipped
+/// ([`OVERRIDE_SKIPPED`]); which one is put on the response's entry in the
+/// request log, where only the owner reads.
+#[derive(Debug, Clone)]
+pub(crate) struct OverrideErrors(pub(crate) String);
+
+/// What a served mock's response says of the override rules it could not
+/// apply: that one was skipped, and nothing about it
+pub(crate) const OVERRIDE_SKIPPED: &str = "override-rule-skipped";
+
 /// The path gateway shares the registry origin. Customer-controlled content
 /// must not execute with its browser credentials or override this document
 /// sandbox, even when it supplies an HTML content type. JSON bodies have a
 /// known actual length, so customer-supplied framing must not truncate
 /// responses or inflate metered egress.
-fn harden_response_headers(headers: &mut HeaderMap) {
-    use axum::http::HeaderValue;
+fn harden_response(response: &mut Response) {
+    // The engine names each rule it could not apply on the response. That
+    // is for the owner's request log, not for whoever called the mock.
+    if let Some(named) = response.headers_mut().remove(&OVERRIDE_ERROR_HEADER) {
+        if let Ok(text) = named.to_str() {
+            response.extensions_mut().insert(OverrideErrors(text.to_string()));
+        }
+        response
+            .headers_mut()
+            .insert(OVERRIDE_ERROR_HEADER, HeaderValue::from_static(OVERRIDE_SKIPPED));
+    }
+    let headers = response.headers_mut();
     headers.insert(
         "content-security-policy",
         HeaderValue::from_static("sandbox; default-src 'none'; frame-ancestors 'none'"),

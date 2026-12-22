@@ -7,7 +7,7 @@
 //! `mockforge-openapi`.
 
 use crate::conditions::ConditionContext;
-use crate::overrides::SharedOverrides;
+use crate::overrides::{SharedOverrides, SANDBOX_CONDITION_BODY_BYTES};
 use crate::templating::expand_tokens as core_expand_tokens;
 use mockforge_openapi::response_rewriter::{
     OverrideHook, OverrideRequest, ResponseRewriter, RuleError,
@@ -43,6 +43,7 @@ impl OverrideHook for SharedOverrides {
                 request.path_template,
                 body,
                 &ConditionContext::new(),
+                None,
             );
         }
         let headers = request
@@ -64,8 +65,16 @@ impl OverrideHook for SharedOverrides {
             .with_headers(headers)
             .with_query_params(query)
             .with_response_body(body.clone());
-        if let Ok(request_body) = serde_json::from_slice(request.body) {
-            context = context.with_request_body(request_body);
+        // Parsing a body costs by its size, and a plan's body cap is
+        // megabytes. The conditions of a sandboxed rule set are given only
+        // a body within their limit; a rule whose condition reads a larger
+        // one says that it was skipped for it (#1972).
+        let unreadable = (self.is_sandboxed() && request.body.len() > SANDBOX_CONDITION_BODY_BYTES)
+            .then_some(request.body.len());
+        if unreadable.is_none() {
+            if let Ok(request_body) = serde_json::from_slice(request.body) {
+                context = context.with_request_body(request_body);
+            }
         }
         self.apply_reporting_errors(
             request.operation_id,
@@ -73,6 +82,7 @@ impl OverrideHook for SharedOverrides {
             request.path_template,
             body,
             &context,
+            unreadable,
         )
     }
 }

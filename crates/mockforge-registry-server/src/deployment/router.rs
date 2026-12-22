@@ -506,7 +506,7 @@ async fn recorded(
 ) -> Response {
     let (response, body, response_size_bytes) =
         crate::hosted_capture::capture_response_body(response).await;
-    let response_headers = crate::hosted_capture::capture_headers(response.headers());
+    let response_headers = logged_response_headers(&response);
     crate::hosted_capture::enqueue(
         &state.hosted_capture_tx,
         crate::hosted_capture::HostedCaptureEvent {
@@ -529,6 +529,19 @@ async fn recorded(
         },
     );
     response
+}
+
+/// The response's headers as its entry in the request log stores them. The
+/// log keeps what the caller was not told: the override rules the registry's
+/// runtime could not apply, which it names for the owner alone (#1972).
+fn logged_response_headers(response: &Response) -> String {
+    let mut headers = response.headers().clone();
+    if let Some(errors) = response.extensions().get::<super::local_runtime::OverrideErrors>() {
+        if let Ok(named) = axum::http::HeaderValue::from_str(&errors.0) {
+            headers.insert(mockforge_openapi::openapi_routes::OVERRIDE_ERROR_HEADER, named);
+        }
+    }
+    crate::hosted_capture::capture_headers(&headers)
 }
 
 /// Build the full target URL from base, path, and optional query string
@@ -1278,6 +1291,38 @@ mod tests {
         assert!(!is_cors_preflight(&Method::GET, &headers));
         assert!(!is_cors_preflight(&Method::OPTIONS, &HeaderMap::new()));
         assert_eq!(preflight().status(), StatusCode::OK);
+    }
+
+    /// The request log keeps what a caller of a mock is not told: the
+    /// override rules its response's router could not apply, by name
+    /// (#1972). The caller has the marker, and a response that skipped
+    /// nothing logs the headers it has.
+    #[test]
+    fn the_request_log_keeps_the_rule_names_a_caller_is_not_told() {
+        use mockforge_openapi::openapi_routes::OVERRIDE_ERROR_HEADER;
+
+        let mut response = StatusCode::OK.into_response();
+        response
+            .headers_mut()
+            .insert(OVERRIDE_ERROR_HEADER.clone(), "override-rule-skipped".parse().unwrap());
+        response.extensions_mut().insert(super::super::local_runtime::OverrideErrors(
+            "override rule 0 (\"gold tier\"): replace \"/tier\" does not apply to this response"
+                .to_string(),
+        ));
+        let logged: serde_json::Value =
+            serde_json::from_str(&logged_response_headers(&response)).unwrap();
+        assert_eq!(
+            logged["x-mockforge-override-error"],
+            "override rule 0 (\"gold tier\"): replace \"/tier\" does not apply to this response"
+        );
+        assert_eq!(
+            response.headers()[&OVERRIDE_ERROR_HEADER],
+            "override-rule-skipped",
+            "what the caller was given is not changed"
+        );
+
+        let plain = StatusCode::OK.into_response();
+        assert_eq!(logged_response_headers(&plain), "{}");
     }
 
     async fn refusal_body(refused: Refused) -> (StatusCode, serde_json::Value) {

@@ -34,15 +34,24 @@ pub(super) fn tiers_document() -> Value {
     })
 }
 
+/// Lets one test provision at a time
+static PROVISIONING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 /// A Free mock provisioned the way a customer's is: created through the API
 /// with an uploaded OpenAPI document, then deployed by the orchestrator to
 /// this registry's own runtime.
+///
+/// One at a time: each provisioning starts an orchestrator, which deploys
+/// whatever is pending and not only this mock. One stopped while it deploys
+/// another test's mock leaves that mock `deploying` until some orchestrator
+/// polls again, ten seconds later, which is past the wait below.
 pub(super) async fn provision(
     state: &AppState,
     org: &Organization,
     document: Value,
     enforce_auth: bool,
 ) -> HostedMock {
+    let _one_at_a_time = PROVISIONING.lock().await;
     let source = state
         .storage
         .upload_spec(&org.id.to_string(), "runtime", serde_json::to_vec(&document).unwrap())
@@ -168,10 +177,11 @@ async fn saved_override_rules_are_served_by_a_local_mock_without_a_redeploy() {
     assert_eq!(saved["runtime"], "applied", "{saved}");
     assert_eq!(tier().await, "standard");
 
-    // A rule that cannot be applied to the response is neither passed over
-    // in silence nor failed: the mock answers with the spec's own body, and
-    // the response names the rule. The request log keeps what the response
-    // held, so the owner reads it there as well.
+    // A rule that cannot be applied to the response is neither passed
+    // over in silence nor failed: the mock answers with the spec's own
+    // body. The response tells its caller only that a rule was skipped,
+    // since a rule's name is the owner's. The request log names the rule,
+    // where only the owner reads (#1972).
     let broken = json!({
         "name": "no such field",
         "targets": ["operation:getUser"],
@@ -181,7 +191,7 @@ async fn saved_override_rules_are_served_by_a_local_mock_without_a_redeploy() {
     assert_eq!(saved["runtime"], "applied", "{saved}");
     let response = client.get(format!("{url}/users/1")).send().await.unwrap();
     let status = response.status();
-    let named = response
+    let told_to_caller = response
         .headers()
         .get(&OVERRIDE_ERROR_HEADER)
         .and_then(|value| value.to_str().ok())
@@ -190,10 +200,7 @@ async fn saved_override_rules_are_served_by_a_local_mock_without_a_redeploy() {
     let body: Value = response.json().await.unwrap();
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["tier"], "standard");
-    assert_eq!(
-        named,
-        "override rule 0 (\"no such field\"): replace \"/absent\" does not apply to this response"
-    );
+    assert_eq!(told_to_caller, "override-rule-skipped");
     // This request's entry is the last one the route put in the log.
     let mut entries = Vec::new();
     while let Ok(entry) = captured.try_recv() {
@@ -202,7 +209,10 @@ async fn saved_override_rules_are_served_by_a_local_mock_without_a_redeploy() {
     let entry = entries.pop().expect("the request was recorded");
     assert_eq!(entry.status, 200);
     let response_headers: Value = serde_json::from_str(&entry.response_headers).unwrap();
-    assert_eq!(response_headers["x-mockforge-override-error"], named);
+    assert_eq!(
+        response_headers["x-mockforge-override-error"],
+        "override rule 0 (\"no such field\"): replace \"/absent\" does not apply to this response"
+    );
 
     // A mock on a machine has no machine here to take its rules.
     let machine = Uuid::new_v4();
