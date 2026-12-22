@@ -5,7 +5,9 @@
 //!
 //! A request the org's quota admits is written to the deployment's request
 //! log with the response the client got, whether the mock answered it or the
-//! registry refused it, so counted usage is never missing from the log.
+//! registry refused it, so counted usage is never missing from the log. A
+//! machine's response is recorded by the machine, which ships the record
+//! here; the registry records only its own answers.
 
 use axum::{
     body::HttpBody,
@@ -347,13 +349,18 @@ struct Admitted<'a> {
 }
 
 /// Serve a request the org's quota has admitted, from this registry's own
-/// runtime or from the deployment's machine, and record it either way.
+/// runtime or from the deployment's machine.
 ///
-/// Whatever answers the client after admission is written to the
-/// deployment's request log: the mock's response, or the registry's own
+/// Whatever this registry answers after admission is written to the
+/// deployment's request log: the response of its own runtime, or its own
 /// refusal (a rate limit, the body cap, a runtime that is full or down). A
 /// Free org's request was counted at admission, so one that never reached
-/// the log would be usage its owner cannot account for.
+/// the log would be usage its owner cannot account for. A machine's
+/// response is the exception: the machine records each request it serves
+/// and ships the record here, so a record made here as well would be a
+/// second entry for the same request. Of a machine's requests only a
+/// refusal is recorded here, since the registry refused it before the
+/// machine saw it and the machine has no record of it.
 #[allow(clippy::too_many_arguments)]
 async fn serve_admitted(
     state: &AppState,
@@ -376,9 +383,10 @@ async fn serve_admitted(
 
     // Enforce the RPS bucket before we touch the body. The body cap is
     // applied by whichever path reads it.
+    let local = super::local_runtime::is_local(deployment);
     let served = match enforce_rps(state.redis.as_ref(), deployment.id, limits.rps).await {
         Err(_) => Err(Refused::RATE_LIMITED),
-        Ok(()) if super::local_runtime::is_local(deployment) => {
+        Ok(()) if local => {
             serve_in_process(
                 state,
                 deployment,
@@ -403,12 +411,17 @@ async fn serve_admitted(
         .await
         .map(|response| (response, None)),
     };
+    let refused = served.is_err();
     let (response, request_body) = match served {
         Ok((response, request_body)) => (response, request_body),
         Err(refused) => (refused.into_response(), None),
     };
 
-    let response = recorded(state, deployment, &admitted, request_body, response).await;
+    let response = if local || refused {
+        recorded(state, deployment, &admitted, request_body, response).await
+    } else {
+        response
+    };
     bump_proxy_usage(state, deployment.org_id, &response, request_already_counted);
     response
 }

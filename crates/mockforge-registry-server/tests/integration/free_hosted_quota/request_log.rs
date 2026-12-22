@@ -200,3 +200,96 @@ async fn a_cors_preflight_is_answered_without_being_counted_or_logged() {
         vec![("GET".to_string(), "/users/1".to_string(), 200, None)]
     );
 }
+
+/// A machine records each request it serves and ships the record to the
+/// registry (`ingest_runtime_captures`), and reports counters the registry
+/// stores as they are. A record the registry made as well would be a second
+/// entry for the same request, and the two would disagree with those
+/// counters. So of a machine's requests the registry records only the ones
+/// it refused: the Free quota counted them, and the machine never saw them
+/// (#1972).
+#[tokio::test]
+#[ignore = "requires isolated Postgres and local HTTP listeners"]
+async fn a_machine_backed_mock_is_recorded_by_the_registry_only_when_the_registry_refuses_it() {
+    let state = state_with_request_log().await;
+    let org = organization(&state, Plan::Free).await;
+    set_limit(&state, &org, 100).await;
+    let answering: Router = Router::new().fallback(get(|| async { "from the machine" }));
+    let machine = serve(answering).await;
+    let answering_slug = deployment(&state, &org, &machine.url).await;
+    // An address nothing listens on: the registry fails to reach this machine.
+    let closed = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let closed_port = closed.local_addr().unwrap().port();
+    drop(closed);
+    let unreachable_slug =
+        deployment(&state, &org, &format!("http://127.0.0.1:{closed_port}")).await;
+    let id_of = |slug: String| {
+        sqlx::query_scalar::<_, Uuid>("SELECT id FROM hosted_mocks WHERE slug = $1")
+            .bind(slug)
+            .fetch_one(state.db.pool())
+    };
+    let answering_id = id_of(answering_slug.clone()).await.unwrap();
+    let unreachable_id = id_of(unreachable_slug.clone()).await.unwrap();
+    let proxy = serve(MultitenantRouter::create_router().with_state(state.clone())).await;
+    let client = reqwest::Client::new();
+    let base_of = |slug: &str| format!("{}/mocks/{}/{}", proxy.url, org.id, slug);
+
+    // The machine answers, so the machine records it.
+    let served = client
+        .get(format!("{}/users/1", base_of(&answering_slug)))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(served.status(), StatusCode::OK);
+    assert_eq!(served.text().await.unwrap(), "from the machine");
+
+    // The registry refuses before the machine is asked: the body is over
+    // the plan's cap.
+    let oversized = client
+        .post(format!("{}/users/1", base_of(&answering_slug)))
+        .header("content-type", "application/json")
+        .body(vec![b'x'; 1024 * 1024 + 1])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(oversized.status(), StatusCode::PAYLOAD_TOO_LARGE);
+
+    // The registry refuses at the machine: it cannot be reached.
+    let unreachable = client
+        .get(format!("{}/users/1", base_of(&unreachable_slug)))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(unreachable.status(), StatusCode::BAD_GATEWAY);
+
+    // A record of the request the machine answered would have been queued
+    // before the refusal that follows it, so once that refusal is stored
+    // the log holds everything the registry queued for the mock.
+    wait_for_log(&state, answering_id, 1).await;
+    wait_for_log(&state, unreachable_id, 1).await;
+    assert_eq!(
+        request_log(&state, answering_id).await,
+        vec![(
+            "POST".to_string(),
+            "/users/1".to_string(),
+            413,
+            Some("payload_too_large".to_string())
+        )],
+        "the request the machine answered is not recorded a second time"
+    );
+    assert_eq!(
+        request_log(&state, unreachable_id).await,
+        vec![("GET".to_string(), "/users/1".to_string(), 502, Some("bad_gateway".to_string()))]
+    );
+
+    // The counters follow the log: one request of the three, the refusal.
+    let counted: (i64, i64) = sqlx::query_as(
+        "SELECT requests, requests_4xx FROM deployment_metrics WHERE hosted_mock_id = $1",
+    )
+    .bind(answering_id)
+    .fetch_one(state.db.pool())
+    .await
+    .unwrap();
+    assert_eq!(counted, (1, 1));
+    assert_eq!(requests(&state, org.id).await, 3);
+}
