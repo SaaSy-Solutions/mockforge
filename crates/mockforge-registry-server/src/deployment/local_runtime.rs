@@ -1,6 +1,6 @@
 //! Per-deployment HTTP response routers, with no public backend origin.
 
-use crate::handlers::hosted_mock_overrides::stored_rules;
+use crate::handlers::hosted_mock_overrides::{stored_rules, within_limits};
 use crate::models::HostedMock;
 use axum::{
     body::{to_bytes, Body},
@@ -165,9 +165,23 @@ pub(crate) fn is_cached(org_id: Uuid, deployment_id: Uuid) -> bool {
 /// multitenant backend itself, so it reads the stored rules whenever it
 /// builds the deployment's router instead. A stored set that does not
 /// compile, which the API refuses to save, is logged and served without, as
-/// a machine serves with none when it cannot load a rule file.
+/// a machine serves with none when it cannot load a rule file. A stored rule
+/// past the limits the save API enforces, which the API also refuses, is
+/// left out the same way, so a rule stored before the limits existed cannot
+/// make this shared process build or evaluate anything unbounded.
 fn response_overrides(deployment: &HostedMock) -> SharedOverrides {
-    match Overrides::new(stored_rules(deployment)) {
+    let stored = stored_rules(deployment);
+    let (rules, skipped) = within_limits(&stored);
+    if let Some(first) = skipped.first() {
+        tracing::warn!(
+            deployment_id = %deployment.id,
+            skipped = skipped.len(),
+            stored = stored.len(),
+            first = %first,
+            "Hosted override rules past the limits are not served"
+        );
+    }
+    match Overrides::new(rules) {
         Ok(rules) => SharedOverrides::new(rules),
         Err(error) => {
             tracing::error!(
@@ -1127,7 +1141,9 @@ mod probe_tests {
 #[cfg(test)]
 mod override_tests {
     use super::*;
-    use crate::handlers::hosted_mock_overrides::{deliver_to_runtime, stored_rules, RuntimeSync};
+    use crate::handlers::hosted_mock_overrides::{
+        deliver_to_runtime, stored_rules, RuntimeSync, MAX_PATH_SEGMENTS,
+    };
     use mockforge_openapi::openapi_routes::OVERRIDE_ERROR_HEADER;
     use serde_json::json;
 
@@ -1300,6 +1316,147 @@ mod override_tests {
         let unsaved = json!({"targets": ["nonsense"], "patch": []});
         assert_eq!(tier(&hosted(json!({ OVERRIDES: [unsaved] }))).await, "standard");
         assert_eq!(tier(&hosted(json!({ OVERRIDES: "not a rule list" }))).await, "standard");
+    }
+
+    /// The mock's whole answer to `GET /users/1`, whatever the rules made of
+    /// its size.
+    async fn whole_body(deployment: &HostedMock) -> serde_json::Value {
+        let response = serve(
+            &unreachable_pool(),
+            deployment,
+            Method::GET,
+            "/users/1",
+            None,
+            HeaderMap::new(),
+            Body::empty(),
+            1024,
+        )
+        .await
+        .expect("the mock answers");
+        assert_eq!(response.status(), StatusCode::OK);
+        let bytes = to_bytes(response.into_body(), 8 * 1024 * 1024).await.unwrap();
+        serde_json::from_slice(&bytes).unwrap()
+    }
+
+    /// A rule that adds `/n{index}`.
+    fn harmless(index: usize) -> serde_json::Value {
+        json!({"targets": ["operation:getUser"], "patch": [
+            {"op": "add", "path": format!("/n{index}"), "value": index}
+        ]})
+    }
+
+    /// A rule that adds a value nested `deep` objects deep at `/deep`.
+    fn nested(depth: usize) -> serde_json::Value {
+        let mut value = json!(1);
+        for _ in 0..depth {
+            value = json!({ "n": value });
+        }
+        json!({"targets": ["operation:getUser"], "patch": [
+            {"op": "add", "path": "/deep", "value": value}
+        ]})
+    }
+
+    /// A merge rule that adds 1 at a path of `segments` segments.
+    fn merge_at(segments: usize) -> serde_json::Value {
+        json!({
+            "mode": "merge",
+            "targets": ["operation:getUser"],
+            "patch": [{"op": "add", "path": "/a".repeat(segments), "value": 1}]
+        })
+    }
+
+    /// A rule with a condition of `clauses` clauses, all true.
+    fn conditional(clauses: usize) -> serde_json::Value {
+        let mut conditional = rule(true);
+        conditional["when"] =
+            json!(format!("AND({})", vec!["operation=getUser"; clauses].join(",")));
+        conditional
+    }
+
+    /// The rules a router is built from need not have passed the save API:
+    /// they may have been stored before the limits existed. Each limit the
+    /// API enforces is enforced again here, so no stored rule can make this
+    /// shared process build or evaluate anything unbounded. The rules past
+    /// a limit are left out wherever they are in the set, the others still
+    /// run, and the mock answers all the same.
+    #[tokio::test]
+    async fn a_stored_rule_set_past_the_limits_is_served_without_the_rules_past_them() {
+        // Count: the first 50 rules run, and the 51st does not.
+        let mut rules: Vec<serde_json::Value> = (0..50).map(harmless).collect();
+        rules.push(rule(true));
+        let body = whole_body(&hosted(json!({ OVERRIDES: rules }))).await;
+        assert_eq!(body["n49"], 49);
+        assert_eq!(body["tier"], "standard", "the 51st rule is past the limit");
+
+        // Size of one rule: a value under the limit is served.
+        let mut fitting = rule(true);
+        fitting["patch"] =
+            json!([{"op": "replace", "path": "/tier", "value": "x".repeat(63 * 1024)}]);
+        let body = whole_body(&hosted(json!({ OVERRIDES: [fitting] }))).await;
+        assert_eq!(body["tier"], "x".repeat(63 * 1024));
+        let mut large = rule(true);
+        large["patch"] =
+            json!([{"op": "replace", "path": "/tier", "value": "x".repeat(64 * 1024)}]);
+        assert_eq!(tier(&hosted(json!({ OVERRIDES: [large] }))).await, "standard");
+
+        // Size of the set: eight rules a little under 64 KiB are within
+        // 512 KiB, and the ninth is not. A tenth, a small one, fits again.
+        let pad = |index: usize| {
+            json!({"targets": ["operation:getUser"], "patch": [
+                {"op": "add", "path": format!("/pad{index}"), "value": "x".repeat(65_300)}
+            ]})
+        };
+        let mut rules: Vec<serde_json::Value> = (0..9).map(pad).collect();
+        rules.push(rule(true));
+        let body = whole_body(&hosted(json!({ OVERRIDES: rules }))).await;
+        assert_eq!(body["pad7"], "x".repeat(65_300));
+        assert!(body.get("pad8").is_none(), "the ninth is past the limit");
+        assert_eq!(body["tier"], "gold");
+
+        // Nesting: 32 deep is served and 33 is not.
+        let innermost = format!("/deep{}", "/n".repeat(31));
+        let body = whole_body(&hosted(json!({ OVERRIDES: [nested(32)] }))).await;
+        assert_eq!(body.pointer(&innermost), Some(&json!({"n": 1})));
+        assert!(whole_body(&hosted(json!({ OVERRIDES: [nested(33)] })))
+            .await
+            .get("deep")
+            .is_none());
+
+        // Path: 32 segments are served and 33 are not.
+        let body = whole_body(&hosted(json!({ OVERRIDES: [merge_at(32)] }))).await;
+        // The rule put 1 at the end of the path, 32 objects deep.
+        assert_eq!(body.pointer(&"/a".repeat(MAX_PATH_SEGMENTS)), Some(&json!(1)));
+        let body = whole_body(&hosted(json!({ OVERRIDES: [merge_at(33)] }))).await;
+        assert!(body.get("a").is_none());
+
+        // Condition: 508 bytes are evaluated and 526 are not.
+        assert_eq!(tier(&hosted(json!({ OVERRIDES: [conditional(28)] }))).await, "gold");
+        assert_eq!(tier(&hosted(json!({ OVERRIDES: [conditional(29)] }))).await, "standard");
+    }
+
+    /// A merge rule with a path of more segments than any object could hold
+    /// builds an object of that depth, which nothing can serialize or drop
+    /// without overflowing the stack (#1972). It is left out, and the rules
+    /// before it still run.
+    #[tokio::test]
+    async fn a_stored_rule_with_a_path_no_object_could_hold_is_left_out() {
+        let mut rules = vec![rule(true)];
+        rules.push(merge_at(500_000));
+        assert_eq!(
+            tier(&hosted(json!({ OVERRIDES: rules }))).await,
+            "gold",
+            "the mock answers, with its first rule"
+        );
+    }
+
+    /// A condition nested deeper than any stack could evaluate is left out
+    /// the same way.
+    #[tokio::test]
+    async fn a_stored_rule_with_a_condition_no_stack_could_evaluate_is_left_out() {
+        let mut deep = rule(true);
+        deep["when"] =
+            json!(format!("{}operation=getUser{}", "NOT(".repeat(100_000), ")".repeat(100_000)));
+        assert_eq!(tier(&hosted(json!({ OVERRIDES: [deep] }))).await, "standard");
     }
 }
 

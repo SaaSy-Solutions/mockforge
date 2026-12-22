@@ -9,6 +9,7 @@ use axum::{
 use mockforge_openapi::openapi_routes::OVERRIDE_ERROR_HEADER;
 use mockforge_registry_server::{
     deployment::orchestrator::DeploymentOrchestrator,
+    error::ApiError,
     handlers::{
         hosted_mock_overrides::{put_overrides, OverrideRulesBody},
         hosted_mocks::{create_deployment, CreateDeploymentRequest},
@@ -93,6 +94,18 @@ pub(super) async fn provision(
 /// Save a rule set through the overrides handler, as the API does for the
 /// mock's owner, and return what the owner is told.
 async fn save_rules(state: &AppState, org: &Organization, deployment: Uuid, rules: Value) -> Value {
+    try_save_rules(state, org, deployment, rules)
+        .await
+        .unwrap_or_else(|error| panic!("saving rules failed: {error:?}"))
+}
+
+/// [`save_rules`] for a set the API may refuse
+async fn try_save_rules(
+    state: &AppState,
+    org: &Organization,
+    deployment: Uuid,
+    rules: Value,
+) -> Result<Value, ApiError> {
     let mut headers = HeaderMap::new();
     headers.insert("X-Organization-Id", org.id.to_string().parse().unwrap());
     let body: OverrideRulesBody = serde_json::from_value(json!({ "rules": rules })).unwrap();
@@ -103,9 +116,8 @@ async fn save_rules(state: &AppState, org: &Organization, deployment: Uuid, rule
         headers,
         Json(body),
     )
-    .await
-    .unwrap_or_else(|error| panic!("saving rules failed: {error:?}"));
-    serde_json::to_value(saved.0).unwrap()
+    .await?;
+    Ok(serde_json::to_value(saved.0).unwrap())
 }
 
 fn gold_tier() -> Value {
@@ -207,4 +219,119 @@ async fn saved_override_rules_are_served_by_a_local_mock_without_a_redeploy() {
     .unwrap();
     let saved = save_rules(&state, &org, machine, json!([gold_tier()])).await;
     assert_eq!(saved["runtime"], "unreachable", "{saved}");
+}
+
+/// The rules run on every response of the mock, in this registry's own
+/// process for a mock it serves, so the save API holds every rule set to the
+/// limits. A set past one is refused with the rule and the limit named, and
+/// the mock keeps the rules it had (#1972).
+#[tokio::test]
+#[ignore = "requires isolated Postgres and local HTTP listeners"]
+async fn rules_past_the_limits_are_refused_and_the_stored_rules_stay() {
+    let state = state().await;
+    let org = organization(&state, Plan::Free).await;
+    let deployment = provision(&state, &org, tiers_document(), false).await;
+    save_rules(&state, &org, deployment.id, json!([gold_tier()])).await;
+    let refused = |result: Result<Value, ApiError>, what: &str| match result {
+        Err(ApiError::ValidationFailed(message)) => message,
+        Err(other) => panic!("{what} was refused for another reason: {other:?}"),
+        Ok(saved) => panic!("{what} was not refused: {saved}"),
+    };
+    let save = |rules: Value| try_save_rules(&state, &org, deployment.id, rules);
+
+    // More rules than a mock has.
+    let message = refused(save(json!(vec![gold_tier(); 51])).await, "51 rules");
+    assert_eq!(message, "rule 50: a hosted mock has at most 50 rules");
+
+    // A patch value larger than a rule.
+    let mut large = gold_tier();
+    large["patch"] = json!([{"op": "replace", "path": "/tier", "value": "x".repeat(64 * 1024)}]);
+    let message = refused(save(json!([large])).await, "a rule of 64 KiB");
+    assert!(
+        message.starts_with("rule 0: the rule is 65")
+            && message.ends_with(" bytes; a hosted mock's rules have at most 65536"),
+        "{message}"
+    );
+
+    // A patch path deeper than a mock's, both one merely past the limit and
+    // one that would build an object too deep to serialize.
+    for segments in [33, 50_000] {
+        let deep = json!({
+            "mode": "merge",
+            "targets": ["operation:getUser"],
+            "patch": [{"op": "add", "path": "/a".repeat(segments), "value": 1}]
+        });
+        let message = refused(save(json!([deep])).await, "a deep path");
+        assert_eq!(
+            message,
+            format!(
+                "rule 0: patch 0 has a path of {segments} segments; a hosted mock's paths have \
+                 at most 32"
+            )
+        );
+    }
+
+    // A patch value nested deeper than a mock's.
+    let mut value = json!(1);
+    for _ in 0..100 {
+        value = json!({ "n": value });
+    }
+    let nested = json!({"targets": ["operation:getUser"], "patch": [
+        {"op": "add", "path": "/deep", "value": value}
+    ]});
+    let message = refused(save(json!([nested])).await, "a value nested 100 deep");
+    assert_eq!(
+        message,
+        "rule 0: patch 0 has a value nested 100 deep; a hosted mock's patch values nest at \
+         most 32 deep"
+    );
+
+    // A condition longer than a mock's.
+    let mut conditional = gold_tier();
+    conditional["when"] = json!(format!("AND({})", vec!["operation=getUser"; 29].join(",")));
+    let message = refused(save(json!([conditional])).await, "a condition of 526 bytes");
+    assert_eq!(
+        message,
+        "rule 0: the condition is 526 bytes; a hosted mock's conditions have at most 512"
+    );
+
+    // A mock on a machine is held to the same limits: the same rules mean
+    // the same thing wherever the mock runs.
+    let machine = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO hosted_mocks (id, org_id, name, slug, config_json, status, metadata_json)
+         VALUES ($1, $2, 'Machine fixture', $3, '{}'::jsonb, 'active', $4)",
+    )
+    .bind(machine)
+    .bind(org.id)
+    .bind(format!("lim-{}", machine.simple()))
+    .bind(json!({ "flyio_machine_id": "m-fixture" }))
+    .execute(state.db.pool())
+    .await
+    .unwrap();
+    let message = refused(
+        try_save_rules(&state, &org, machine, json!(vec![gold_tier(); 51])).await,
+        "51 rules",
+    );
+    assert_eq!(message, "rule 50: a hosted mock has at most 50 rules");
+
+    // None of the refused sets was stored: the mock has the rule it had.
+    let stored: Value = sqlx::query_scalar(
+        "SELECT metadata_json->'override_rules' FROM hosted_mocks WHERE id = $1",
+    )
+    .bind(deployment.id)
+    .fetch_one(state.db.pool())
+    .await
+    .unwrap();
+    assert_eq!(stored.as_array().map(Vec::len), Some(1), "{stored}");
+    assert_eq!(stored[0]["name"], "gold tier");
+    assert_eq!(stored[0]["patch"], gold_tier()["patch"]);
+    let stored: Option<Value> = sqlx::query_scalar(
+        "SELECT metadata_json->'override_rules' FROM hosted_mocks WHERE id = $1",
+    )
+    .bind(machine)
+    .fetch_one(state.db.pool())
+    .await
+    .unwrap();
+    assert_eq!(stored, None);
 }
