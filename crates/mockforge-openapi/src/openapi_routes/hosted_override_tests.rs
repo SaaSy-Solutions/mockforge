@@ -155,7 +155,7 @@ async fn the_header_holds_every_failed_rule_in_printable_ascii_of_a_bounded_leng
     let failures = vec![
         RuleError {
             rule: 0,
-            name: Some("caf\u{e9} \u{1f642}".to_string()),
+            name: Some("r\u{e9}sum\u{e9} \u{1f642}".to_string()),
             message: "remove \"/absent\" does not apply to this response".to_string(),
         },
         RuleError {
@@ -170,7 +170,7 @@ async fn the_header_holds_every_failed_rule_in_printable_ascii_of_a_bounded_leng
         answer(router, "/users").await.2
     }
     .await;
-    assert!(named.starts_with("override rule 0 (\"caf? ?\"): remove \"/absent\""), "{named}");
+    assert!(named.starts_with("override rule 0 (\"r?sum? ?\"): remove \"/absent\""), "{named}");
     assert!(named.contains("; override rule 3: xxxxxxxx"), "{named}");
     assert_eq!(named.len(), MAX_OVERRIDE_ERROR_HEADER);
     assert!(named.ends_with("..."), "{named}");
