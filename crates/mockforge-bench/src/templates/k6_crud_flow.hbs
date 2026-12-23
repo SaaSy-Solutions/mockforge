@@ -34,6 +34,17 @@ export const options = {
   {{/if}}
   scenarios: {
     crud_flow: {
+      {{#if arrival_rate}}
+      // --rps or --iterations-per-sec was passed: open-model load (#1986).
+      // One iteration runs every flow once, one request per step.
+      // {{{arrival_rate_note}}}
+      executor: 'constant-arrival-rate',
+      rate: {{arrival_rate}},
+      timeUnit: '{{arrival_time_unit_secs}}s',
+      duration: '{{duration_secs}}s',
+      preAllocatedVUs: {{max_vus}},
+      maxVUs: {{max_vus}},
+      {{else}}
       executor: 'ramping-vus',
       startVUs: 0,
       stages: [
@@ -42,6 +53,7 @@ export const options = {
         {{/each}}
       ],
       gracefulRampDown: '10s',
+      {{/if}}
     },
   },
   thresholds: {
@@ -556,7 +568,11 @@ export default function () {
   });
   {{/each}}
 
+  {{#unless arrival_rate}}
+  // constant-arrival-rate paces iterations itself; this pause would only
+  // lower the achievable rate, so it is kept for ramping-vus only.
   sleep(1); // Pause between flow iterations
+  {{/unless}}
 }
 
 export function handleSummary(data) {

@@ -720,6 +720,7 @@ fn default_bench_command(output_dir: &Path) -> BenchCommand {
         duration: "30s".to_string(),
         vus: 10,
         target_rps: None,
+        target_ips: None,
         no_keep_alive: false,
         scenario: "constant".to_string(),
         operations: None,

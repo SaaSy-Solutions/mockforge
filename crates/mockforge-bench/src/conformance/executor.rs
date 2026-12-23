@@ -428,10 +428,14 @@ impl NativeConformanceExecutor {
 
     /// #1788 — switch `execute()` from one pass to a load run: the check list
     /// is replayed by `plan.vus` workers until `plan.duration` ends, capped at
-    /// `plan.rps` request starts per second when set.
+    /// `plan.rps` request starts per second when set. With
+    /// `--iterations-per-sec` the cap is the pass rate times
+    /// [`Self::requests_per_pass`] (#1986), so call this after the checks
+    /// are added.
     #[must_use]
     pub fn with_load(mut self, plan: Option<LoadPlan>) -> Self {
-        self.load = plan;
+        let requests_per_pass = self.requests_per_pass();
+        self.load = plan.map(|p| p.with_requests_per_iteration(requests_per_pass));
         self
     }
 

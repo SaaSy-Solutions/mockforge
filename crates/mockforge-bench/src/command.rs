@@ -89,6 +89,78 @@ const CONFORMANCE_REPLACES_LOAD_ADVISORY: &str =
      --conformance-custom without --spec and give --vus, --rps or -d to run \
      it as a load test (#1788).";
 
+/// `note` of `traffic-breakdown.json` (#79 (e), #1986).
+const TRAFFIC_BREAKDOWN_NOTE: &str = "Plan, not k6 counters. unique_cases is the YAML case count (not traffic on the wire). effective_iterations_per_second is --iterations-per-sec as given, or --rps divided by requests_per_iteration (the requests one k6 iteration of the generated script sends). projected_per_second is unique_cases * effective_iterations_per_second; projected_over_run is projected_per_second * duration_secs. Both assume each k6 iteration sends every unique case. Whole numbers are exact; any other value is rounded to 2 decimal places. projected_* are null when neither --rps nor --iterations-per-sec is set.";
+
+/// Effective iteration rate for the WAF traffic breakdown (#1986).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct TrafficProjectionRate {
+    rate: crate::k6_gen::ArrivalRate,
+    /// Requests one k6 iteration of the generated script sends (at least 1).
+    requests_per_iteration: u64,
+}
+
+impl TrafficProjectionRate {
+    /// `unique` × iterations/s × `secs` as an exact fraction `(num, den)`.
+    fn projection(&self, unique: usize, secs: u64) -> (u128, u128) {
+        let base = (unique as u128).saturating_mul(u128::from(secs));
+        match self.rate {
+            crate::k6_gen::ArrivalRate::RequestsPerSecond(r) => (
+                base.saturating_mul(u128::from(r)),
+                u128::from(self.requests_per_iteration.max(1)),
+            ),
+            crate::k6_gen::ArrivalRate::IterationsPerSecond(i) => {
+                (base.saturating_mul(u128::from(i)), 1)
+            }
+        }
+    }
+
+    /// `"rps"` or `"iterations_per_sec"`: which flag was given.
+    fn flag_key(&self) -> &'static str {
+        match self.rate {
+            crate::k6_gen::ArrivalRate::RequestsPerSecond(_) => "rps",
+            crate::k6_gen::ArrivalRate::IterationsPerSecond(_) => "iterations_per_sec",
+        }
+    }
+
+    /// Where the iteration rate comes from, e.g. `50 iterations/s from --rps
+    /// 950 / 19 requests per iteration`.
+    fn basis(&self) -> String {
+        let (num, den) = self.projection(1, 1);
+        let ips = exact_or_rounded_text(num, den);
+        match self.rate {
+            crate::k6_gen::ArrivalRate::RequestsPerSecond(r) => format!(
+                "{ips} iterations/s from --rps {r} / {} requests per iteration",
+                self.requests_per_iteration.max(1)
+            ),
+            crate::k6_gen::ArrivalRate::IterationsPerSecond(i) => {
+                format!("{ips} iterations/s from --iterations-per-sec {i}")
+            }
+        }
+    }
+}
+
+/// `num / den` as JSON: an integer when exact, otherwise rounded to 2
+/// decimal places (the rule `TRAFFIC_BREAKDOWN_NOTE` states).
+fn exact_or_rounded_json(num: u128, den: u128) -> serde_json::Value {
+    let den = den.max(1);
+    if num.is_multiple_of(den) {
+        serde_json::json!(u64::try_from(num / den).unwrap_or(u64::MAX))
+    } else {
+        serde_json::json!(((num as f64 / den as f64) * 100.0).round() / 100.0)
+    }
+}
+
+/// Text form of [`exact_or_rounded_json`].
+fn exact_or_rounded_text(num: u128, den: u128) -> String {
+    let den = den.max(1);
+    if num.is_multiple_of(den) {
+        (num / den).to_string()
+    } else {
+        format!("{:.2}", num as f64 / den as f64)
+    }
+}
+
 /// Printed instead of the advisory above when a custom-check-only run switches
 /// to load mode (#1788).
 fn conformance_load_banner(
@@ -96,17 +168,29 @@ fn conformance_load_banner(
     backend: &str,
     vus_sized_from_rps: bool,
 ) -> String {
+    // #1986: with --iterations-per-sec the request cap and an automatic pool
+    // size depend on the pass size, which the executor fills in later.
+    let workers = match (plan.iterations_per_sec, vus_sized_from_rps) {
+        (Some(_), true) => {
+            "workers sized from --iterations-per-sec x requests per pass (pass --vus to change)"
+                .to_string()
+        }
+        (None, true) => {
+            format!("{} concurrent worker(s) (sized from --rps; pass --vus to change)", plan.vus)
+        }
+        (_, false) => format!("{} concurrent worker(s)", plan.vus),
+    };
+    let rate = match (plan.iterations_per_sec, plan.rps) {
+        (Some(ips), _) => format!(
+            ", at {ips} passes/s over the check list (--iterations-per-sec; requests/s = {ips} x requests per pass)"
+        ),
+        (None, Some(r)) => format!(", capped at {r} requests/s"),
+        (None, None) => String::new(),
+    };
     format!(
-        "Conformance load mode ({backend}): {} concurrent worker(s){} replay the custom check \
-         list for {}s{}. Without --vus/--rps/-d this run is a single pass.",
-        plan.vus,
-        if vus_sized_from_rps {
-            " (sized from --rps; pass --vus to change)"
-        } else {
-            ""
-        },
+        "Conformance load mode ({backend}): {workers} replay the custom check \
+         list for {}s{rate}. Without --vus/--rps/--iterations-per-sec/-d this run is a single pass.",
         plan.duration.as_secs(),
-        plan.rps.map(|r| format!(", capped at {r} requests/s")).unwrap_or_default()
     )
 }
 
@@ -179,6 +263,10 @@ pub struct BenchCommand {
     /// where RPS is implicit (VUs × 1 req/sec from the script's `sleep(1)`).
     /// Issue #79 — Srikanth's round-3 reply.
     pub target_rps: Option<u32>,
+    /// Target k6 iterations per second (`--iterations-per-sec` / `--ips`).
+    /// One iteration sends every operation of the script once. Mutually
+    /// exclusive with `target_rps`. Issue #1986.
+    pub target_ips: Option<u32>,
     /// When true, every k6 request opens a new TCP/TLS connection
     /// (`noConnectionReuse: true` and `--no-vu-connection-reuse`). Lets users
     /// drive a high connections-per-second rate to exercise connection-limit
@@ -714,7 +802,17 @@ impl BenchCommand {
     /// limits a single client can handle. The detailed sizing table
     /// lives in `book/src/reference/bench-capacity-sizing.md`; this
     /// just nudges the user toward it before they hang their VM.
-    fn advise_capacity(&self) {
+    async fn advise_capacity(&self) {
+        if let Some(msg) = self.capacity_advisory().await {
+            TerminalReporter::print_warning(&msg);
+        }
+    }
+
+    /// The capacity advisory text, or `None` below the threshold. With
+    /// `--iterations-per-sec` the request rate is the iteration rate times
+    /// the requests one iteration sends, so the spec (or traffic file) is
+    /// read to count them, only when the advisory is printed (#1986).
+    async fn capacity_advisory(&self) -> Option<String> {
         let target_count = self
             .targets_file
             .as_ref()
@@ -723,23 +821,82 @@ impl BenchCommand {
             .and_then(|v| v.as_array().map(|a| a.len()))
             .unwrap_or(1);
         let vus = self.vus.max(1);
-        let rps_total = self.target_rps.unwrap_or(0) as usize * target_count.max(1);
         // 50 targets × 5 VUs = 250 is roughly where Srikanth's 15GB
         // client started hanging on a 10 MB spec. Surface a warning
         // well before that.
         let load_product = target_count * vus as usize;
-        if load_product >= 150 {
-            let est_ram_gb =
-                (vus as usize * 50) / 1024 + (target_count * 10 * 2) / 1024 + target_count / 2;
-            let est_cores = ((vus as usize) / 50).max(2);
-            TerminalReporter::print_warning(&format!(
-                "Capacity advisory: targets={target_count}, VUs={vus}, RPS-total≈{rps_total}. \
-                 Single-client estimate: ~{est_cores} CPU cores, ~{est_ram_gb} GB RAM. \
-                 If your machine is below that, expect OOM hangs partway through the run. \
-                 See https://docs.mockforge.dev/reference/bench-capacity-sizing.html \
-                 for the sizing table and sharding guide."
-            ));
+        if load_product < 150 {
+            return None;
         }
+        let targets = target_count.max(1) as u64;
+        let rps_total = match self.arrival_rate().ok().flatten() {
+            None => "0".to_string(),
+            Some(crate::k6_gen::ArrivalRate::RequestsPerSecond(r)) => {
+                u64::from(r).saturating_mul(targets).to_string()
+            }
+            Some(rate @ crate::k6_gen::ArrivalRate::IterationsPerSecond(i)) => {
+                match self.planned_requests_per_iteration().await {
+                    Some(n) => rate.requests_per_second(n).saturating_mul(targets).to_string(),
+                    None => format!("{i} iterations/s × requests per iteration, per target"),
+                }
+            }
+        };
+        let est_ram_gb =
+            (vus as usize * 50) / 1024 + (target_count * 10 * 2) / 1024 + target_count / 2;
+        let est_cores = ((vus as usize) / 50).max(2);
+        Some(format!(
+            "Capacity advisory: targets={target_count}, VUs={vus}, RPS-total≈{rps_total}. \
+             Single-client estimate: ~{est_cores} CPU cores, ~{est_ram_gb} GB RAM. \
+             If your machine is below that, expect OOM hangs partway through the run. \
+             See https://docs.mockforge.dev/reference/bench-capacity-sizing.html \
+             for the sizing table and sharding guide."
+        ))
+    }
+
+    /// Requests one k6 iteration of this run's script will send, read the
+    /// way the run reads its inputs: traffic cases under
+    /// `--wafbench-verbatim`, CRUD steps under `--crud-flow`, otherwise the
+    /// spec operations left after `--operations` / `--exclude-operations`.
+    /// `None` if the inputs can't be read here (the run reports that error).
+    async fn planned_requests_per_iteration(&self) -> Option<u64> {
+        if self.wafbench_verbatim {
+            let mut loader = WafBenchLoader::new();
+            loader.load_from_pattern(self.wafbench_dir.as_ref()?).ok()?;
+            let cases = crate::wafbench::traffic_cases_to_templates(loader.test_cases()).len();
+            return Some(cases.max(1) as u64);
+        }
+        let parser = SpecParser::from_spec(self.load_and_merge_specs().await.ok()?);
+        if self.crud_flow {
+            let config = self.build_crud_flow_config().unwrap_or_default();
+            let flows = if config.flows.is_empty() {
+                CrudFlowDetector::detect_flows(&parser.get_operations())
+            } else {
+                config.flows
+            };
+            return Some(Self::crud_requests_per_iteration(&flows));
+        }
+        let (operations, _) = self.selected_operations(&parser).ok()?;
+        Some(operations.len().max(1) as u64)
+    }
+
+    /// Spec operations after `--operations` and `--exclude-operations`, and
+    /// how many the exclusion removed.
+    fn selected_operations(
+        &self,
+        parser: &SpecParser,
+    ) -> Result<(Vec<crate::spec_parser::ApiOperation>, usize)> {
+        let mut operations = if let Some(filter) = &self.operations {
+            parser.filter_operations(filter)?
+        } else {
+            parser.get_operations()
+        };
+        let mut excluded_count = 0;
+        if let Some(exclude) = &self.exclude_operations {
+            let before_count = operations.len();
+            operations = parser.exclude_operations(operations, exclude)?;
+            excluded_count = before_count - operations.len();
+        }
+        Ok((operations, excluded_count))
     }
 
     /// Execute the bench command
@@ -776,6 +933,148 @@ impl BenchCommand {
         Ok(())
     }
 
+    /// The `constant-arrival-rate` target from `--rps` / `--iterations-per-sec`
+    /// (#1948, #1986). `None` keeps the `ramping-vus` executor.
+    pub fn arrival_rate(&self) -> Result<Option<crate::k6_gen::ArrivalRate>> {
+        crate::k6_gen::ArrivalRate::from_flags(self.target_rps, self.target_ips)
+            .map_err(BenchError::Other)
+    }
+
+    /// Requests one CRUD-flow iteration sends: every flow once, one request
+    /// per step (#1986).
+    fn crud_requests_per_iteration(flows: &[crate::crud_flow::CrudFlow]) -> u64 {
+        flows.iter().map(|f| f.steps.len() as u64).sum::<u64>().max(1)
+    }
+
+    /// Arrival-rate keys for `k6_crud_flow.hbs` (#1986): `arrival_rate`,
+    /// `arrival_time_unit_secs` and `arrival_rate_note`. One CRUD iteration
+    /// runs every flow once and each step sends one request, so the requests
+    /// per iteration are the total step count.
+    fn crud_flow_rate_data(
+        &self,
+        flows: &[crate::crud_flow::CrudFlow],
+    ) -> Result<(Option<u32>, u64, String)> {
+        let requests_per_iteration = Self::crud_requests_per_iteration(flows);
+        Ok(match self.arrival_rate()? {
+            Some(rate) => {
+                let (k6_rate, time_unit) = rate.k6_rate(requests_per_iteration);
+                TerminalReporter::print_progress(&rate.summary(requests_per_iteration));
+                (
+                    Some(k6_rate),
+                    time_unit,
+                    crate::k6_gen::arrival_rate_note(rate, requests_per_iteration),
+                )
+            }
+            None => (None, 1, String::new()),
+        })
+    }
+
+    /// Pre-flight VU sufficiency check for an open-model run (#79, #1948,
+    /// #1986). Probes the target, then prints [`Self::vu_sufficiency_message`].
+    async fn warn_if_vus_insufficient(&self, rate: crate::k6_gen::ArrivalRate, num_ops: u32) {
+        let probe =
+            crate::preflight::probe_target_latency(&self.target, 3, self.skip_tls_verify).await;
+        match self.vu_sufficiency_message(rate, num_ops, probe.as_ref()) {
+            Some((true, msg)) => TerminalReporter::print_warning(&msg),
+            Some((false, msg)) => TerminalReporter::print_progress(&msg),
+            None => {}
+        }
+    }
+
+    /// The VU sufficiency verdict for either rate flag: `(is_warning, text)`,
+    /// or `None` when there is nothing to say (enough VUs, no probe). The VU
+    /// need is iterations/s × ops × latency, which is requests/s × latency,
+    /// so it is computed from the iteration rate in both modes.
+    fn vu_sufficiency_message(
+        &self,
+        rate: crate::k6_gen::ArrivalRate,
+        num_ops: u32,
+        probe: Option<&crate::preflight::ProbeResult>,
+    ) -> Option<(bool, String)> {
+        let iteration_rate = rate.iterations_per_second(u64::from(num_ops));
+        let (required_vus, basis) = match probe {
+            Some(p) => (
+                p.required_vus(iteration_rate, num_ops),
+                format!("avg {:.1}ms (measured)", p.avg_latency.as_secs_f64() * 1000.0),
+            ),
+            None => {
+                // Static fallback: ~100ms heuristic × num_ops per iteration.
+                let fallback = (iteration_rate as u64)
+                    .saturating_mul(num_ops.max(1) as u64)
+                    .div_ceil(10)
+                    .min(u32::MAX as u64) as u32;
+                (fallback, "~100ms (default — probe failed)".to_string())
+            }
+        };
+
+        if self.vus < required_vus {
+            // Round 10 (#79): Srikanth's 11422-op spec at --rps 100 produced
+            // a recommendation of ~10,740 VUs, which is absurd in practice.
+            // When the recommendation goes super-linear, the real fix is to
+            // reduce the workload (use --operations filter), not bump VUs.
+            // Cap the suggestion at 1000 and steer the user toward filtering.
+            const VU_RECOMMENDATION_CAP: u32 = 1000;
+            let recommendation = required_vus.max(self.vus + 1);
+            if recommendation > VU_RECOMMENDATION_CAP {
+                Some((
+                    true,
+                    format!(
+                        "Workload is very large: {} iterations/s × {} ops/iteration × {} \
+                         baseline ⇒ ~{} VUs needed end-to-end, far beyond what's \
+                         practical to drive. Two ways to fix:\n  1. Reduce \
+                         operations per iteration with `--operations 'pattern,…'` \
+                         (or `--exclude-operations`) to focus the bench on a \
+                         representative subset.\n  2. Drop `{}` and use \
+                         `--vus {}` alone — closed-model load runs as fast as \
+                         the VU pool allows, bounded by latency, with no per-\
+                         iteration deadline. Expect 1-iteration coverage of ~{} \
+                         operations in {}s.",
+                        iteration_rate,
+                        num_ops,
+                        basis,
+                        recommendation,
+                        rate.flag(),
+                        self.vus.max(5),
+                        num_ops,
+                        Self::parse_duration(&self.duration).unwrap_or(0),
+                    ),
+                ))
+            } else {
+                Some((
+                    true,
+                    format!(
+                        "--vus {} may be insufficient for {} {} ({} requests/s, {} \
+                         ops/iteration, baseline latency {}). Each VU sends one request \
+                         at a time, so required ≈ requests/s × latency_secs VUs. Bump \
+                         --vus to ~{} if you see \"Insufficient VUs\" warnings.",
+                        self.vus,
+                        rate.flag(),
+                        rate.value(),
+                        rate.requests_per_second(u64::from(num_ops)),
+                        num_ops,
+                        basis,
+                        recommendation,
+                    ),
+                ))
+            }
+        } else if probe.is_some() {
+            Some((
+                false,
+                format!(
+                    "Pre-flight probe: target latency {}, {} ops/iteration — --vus {} \
+                     is sufficient for {} {}",
+                    basis,
+                    num_ops,
+                    self.vus,
+                    rate.flag(),
+                    rate.value(),
+                ),
+            ))
+        } else {
+            None
+        }
+    }
+
     pub async fn execute(&self) -> Result<()> {
         // Round 23 — Srikanth flagged that k6 _does_ support per-VU source
         // IPs via `--local-ips` (the round-22 warning that said otherwise
@@ -794,7 +1093,7 @@ impl BenchCommand {
         // BEFORE the run starts that their config exceeds what one
         // client can comfortably handle. Pure heuristic; rules of
         // thumb live in book/src/reference/bench-capacity-sizing.md.
-        self.advise_capacity();
+        self.advise_capacity().await;
         self.check_param_matrix_mode()?;
 
         // Check if we're in multi-target mode
@@ -902,23 +1201,12 @@ impl BenchCommand {
 
         // Get operations
         TerminalReporter::print_progress("Extracting API operations...");
-        let mut operations = if let Some(filter) = &self.operations {
-            parser.filter_operations(filter)?
-        } else {
-            parser.get_operations()
-        };
-
-        // Apply exclusions if provided
-        if let Some(exclude) = &self.exclude_operations {
-            let before_count = operations.len();
-            operations = parser.exclude_operations(operations, exclude)?;
-            let excluded_count = before_count - operations.len();
-            if excluded_count > 0 {
-                TerminalReporter::print_progress(&format!(
-                    "Excluded {} operations matching '{}'",
-                    excluded_count, exclude
-                ));
-            }
+        let (operations, excluded_count) = self.selected_operations(&parser)?;
+        if let (Some(exclude), true) = (&self.exclude_operations, excluded_count > 0) {
+            TerminalReporter::print_progress(&format!(
+                "Excluded {} operations matching '{}'",
+                excluded_count, exclude
+            ));
         }
 
         // #997: in verbatim mode the spec is optional, so an empty operation set
@@ -1023,77 +1311,12 @@ impl BenchCommand {
         // #1948: --rps is requests/s. k6's constant-arrival-rate counts
         // iterations and every iteration runs all N operations, so the arrival
         // rate is ceil(rps / N) and the VU need is about rps × latency.
+        // #1986: --iterations-per-sec sets the iteration rate directly; the
+        // request rate is then ips × N. Both rates are printed either way.
         let num_ops = operations.len() as u32;
-        if let Some(rps) = self.target_rps {
-            let iteration_rate = crate::k6_gen::iterations_per_second(rps, num_ops as usize);
-            TerminalReporter::print_progress(&format!(
-                "Requested rate: {} requests/s over {} ops/iteration = {:.2} iterations/s",
-                rps,
-                num_ops,
-                f64::from(rps) / f64::from(num_ops.max(1))
-            ));
-            let probe =
-                crate::preflight::probe_target_latency(&self.target, 3, self.skip_tls_verify).await;
-
-            let (required_vus, basis) = match probe {
-                Some(p) => (
-                    p.required_vus(iteration_rate, num_ops),
-                    format!("avg {:.1}ms (measured)", p.avg_latency.as_secs_f64() * 1000.0),
-                ),
-                None => {
-                    // Static fallback: ~100ms heuristic × num_ops per iteration.
-                    let fallback = (iteration_rate as u64)
-                        .saturating_mul(num_ops.max(1) as u64)
-                        .div_ceil(10)
-                        .min(u32::MAX as u64) as u32;
-                    (fallback, "~100ms (default — probe failed)".to_string())
-                }
-            };
-
-            if self.vus < required_vus {
-                // Round 10 (#79): Srikanth's 11422-op spec at --rps 100 produced
-                // a recommendation of ~10,740 VUs, which is absurd in practice.
-                // When the recommendation goes super-linear, the real fix is to
-                // reduce the workload (use --operations filter), not bump VUs.
-                // Cap the suggestion at 1000 and steer the user toward filtering.
-                const VU_RECOMMENDATION_CAP: u32 = 1000;
-                let recommendation = required_vus.max(self.vus + 1);
-                if recommendation > VU_RECOMMENDATION_CAP {
-                    TerminalReporter::print_warning(&format!(
-                        "Workload is very large: {} iterations/s × {} ops/iteration × {} \
-                         baseline ⇒ ~{} VUs needed end-to-end, far beyond what's \
-                         practical to drive. Two ways to fix:\n  1. Reduce \
-                         operations per iteration with `--operations 'pattern,…'` \
-                         (or `--exclude-operations`) to focus the bench on a \
-                         representative subset.\n  2. Drop `--rps` and use \
-                         `--vus {}` alone — closed-model load runs as fast as \
-                         the VU pool allows, bounded by latency, with no per-\
-                         iteration deadline. Expect 1-iteration coverage of ~{} \
-                         operations in {}s.",
-                        iteration_rate,
-                        num_ops,
-                        basis,
-                        recommendation,
-                        self.vus.max(5),
-                        num_ops,
-                        Self::parse_duration(&self.duration).unwrap_or(0),
-                    ));
-                } else {
-                    TerminalReporter::print_warning(&format!(
-                        "--vus {} may be insufficient for --rps {} requests/s ({} ops/iteration, \
-                         baseline latency {}). Each VU sends one request at a time, so \
-                         required ≈ requests/s × latency_secs VUs. Bump --vus to ~{} if you \
-                         see \"Insufficient VUs\" warnings.",
-                        self.vus, rps, num_ops, basis, recommendation,
-                    ));
-                }
-            } else if probe.is_some() {
-                TerminalReporter::print_progress(&format!(
-                    "Pre-flight probe: target latency {}, {} ops/iteration — --vus {} \
-                     is sufficient for --rps {}",
-                    basis, num_ops, self.vus, rps,
-                ));
-            }
+        if let Some(rate) = self.arrival_rate()? {
+            TerminalReporter::print_progress(&rate.summary(u64::from(num_ops)));
+            self.warn_if_vus_insufficient(rate, num_ops).await;
         }
 
         let k6_config = K6Config {
@@ -1110,7 +1333,7 @@ impl BenchCommand {
             skip_tls_verify: self.skip_tls_verify,
             security_testing_enabled,
             chunked_request_bodies: self.chunked_request_bodies,
-            target_rps: self.target_rps,
+            arrival_rate: self.arrival_rate()?,
             no_keep_alive: self.no_keep_alive,
             // Round 22.3 — wire `--geo-source-ip` / `--geo-source-header`
             // through to the k6 generator so the rendered script
@@ -1142,6 +1365,9 @@ impl BenchCommand {
             TerminalReporter::print_warning(&msg);
         }
 
+        // One k6 iteration sends one request per template (#1986); the WAF
+        // traffic breakdown projects from the same count.
+        let requests_per_iteration = templates.len().max(1) as u64;
         let generator = K6ScriptGenerator::new(k6_config, templates)
             .with_abort_valve(self.abort_on_error, self.abort_on_error_rate)
             .with_force_http1(force_http1)
@@ -1159,7 +1385,7 @@ impl BenchCommand {
 
         // Enhance script with advanced features
         if has_advanced_features {
-            script = self.generate_enhanced_script(&script)?;
+            script = self.generate_enhanced_script(&script, requests_per_iteration)?;
         }
 
         // Add mock server integration code
@@ -1289,6 +1515,7 @@ impl BenchCommand {
                 duration: self.duration.clone(),
                 vus: self.vus,
                 target_rps: self.target_rps,
+                target_ips: self.target_ips,
                 no_keep_alive: self.no_keep_alive,
                 scenario: self.scenario.clone(),
                 operations: self.operations.clone(),
@@ -1536,9 +1763,16 @@ impl BenchCommand {
 
         let mut loader = WafBenchLoader::new();
         loader.load_from_pattern(pattern)?;
-        self.emit_traffic_file_breakdown(loader.stats(), "what to expect in proxy logs");
+        let templates = crate::wafbench::traffic_cases_to_templates(loader.test_cases());
+        // Verbatim: every traffic case is one request of the script, so one
+        // iteration sends `templates.len()` requests (#1986).
+        self.emit_traffic_file_breakdown(
+            loader.stats(),
+            "what to expect in proxy logs",
+            templates.len().max(1) as u64,
+        );
 
-        Ok(crate::wafbench::traffic_cases_to_templates(loader.test_cases()))
+        Ok(templates)
     }
 
     /// Parse headers from the repeated `--headers "Key:Value"` flags.
@@ -1773,34 +2007,58 @@ impl BenchCommand {
         Some(ParallelConfig::new(count))
     }
 
-    /// Unique vs total for one bucket. When `--rps` is set, total is
-    /// unique * RPS (Srikanth's #79 (d) example: 5 unique at 50 RPS → 250).
-    fn format_unique_total(unique: usize, rps: Option<u32>) -> String {
-        match rps {
-            Some(r) if r > 0 => {
-                let projected = unique.saturating_mul(r as usize);
+    /// The rate the WAF traffic breakdown projects from (#79 (d)(e)): the
+    /// effective iterations/s of this run. `--iterations-per-sec N` is N;
+    /// `--rps R` is R / `requests_per_iteration`, the requests one k6
+    /// iteration of the generated script sends (#1948, #1986).
+    fn traffic_projection_rate(
+        &self,
+        requests_per_iteration: u64,
+    ) -> Option<TrafficProjectionRate> {
+        self.arrival_rate().ok().flatten().map(|rate| TrafficProjectionRate {
+            rate,
+            requests_per_iteration: requests_per_iteration.max(1),
+        })
+    }
+
+    /// Unique vs projected for one bucket: unique_cases * effective
+    /// iterations/s (Srikanth's #79 (d) example: 5 unique at 50 iterations/s
+    /// → 250). Plan, not k6 counters.
+    fn format_unique_total(unique: usize, rate: Option<&TrafficProjectionRate>) -> String {
+        match rate {
+            Some(r) => {
+                let (num, den) = r.projection(unique, 1);
                 format!(
-                    "unique_cases={unique} projected_per_second={projected} ({unique} * {r} RPS)"
+                    "unique_cases={unique} projected_per_second={} ({unique} * {})",
+                    exact_or_rounded_text(num, den),
+                    r.basis()
                 )
             }
-            _ => format!("unique_cases={unique}"),
+            None => format!("unique_cases={unique}"),
         }
     }
 
     fn traffic_bucket_json(
         unique: usize,
-        rps: Option<u32>,
+        rate: Option<&TrafficProjectionRate>,
         duration_secs: Option<u64>,
     ) -> serde_json::Value {
         // #79 (e): this sidecar is the *plan*, not k6 counters. unique_cases
         // is the YAML case count, not "sent on the wire". projected_* is
-        // unique_cases * rps [* duration]. Do not invent rps=1 when --rps
-        // is absent. Do not put "sent" in the names. The 0.3.219 aliases
-        // (unique / total / expected_requests) are gone: they duplicated
-        // the honest keys and people read unique_* as observed traffic.
-        let per_second = rps.filter(|&r| r > 0).map(|r| (unique as u64).saturating_mul(r as u64));
-        let projected_over_run = match (rps.filter(|&r| r > 0), duration_secs) {
-            (Some(r), Some(d)) => Some((unique as u64).saturating_mul(r as u64).saturating_mul(d)),
+        // unique_cases * effective iterations/s [* duration]. Do not invent a
+        // rate when neither --rps nor --iterations-per-sec is set. Do not put
+        // "sent" in the names. The 0.3.219 aliases (unique / total /
+        // expected_requests) are gone: they duplicated the honest keys and
+        // people read unique_* as observed traffic.
+        let per_second = rate.map(|r| {
+            let (num, den) = r.projection(unique, 1);
+            exact_or_rounded_json(num, den)
+        });
+        let projected_over_run = match (rate, duration_secs) {
+            (Some(r), Some(d)) => {
+                let (num, den) = r.projection(unique, d);
+                Some(exact_or_rounded_json(num, den))
+            }
             _ => None,
         };
         serde_json::json!({
@@ -1812,11 +2070,18 @@ impl BenchCommand {
 
     /// Print attack / normal / omitted counts per YAML file and write
     /// `traffic-breakdown.json` next to the other bench artifacts (#79 (d)(e)).
-    fn emit_traffic_file_breakdown(&self, stats: &crate::wafbench::WafBenchStats, phase: &str) {
+    /// `requests_per_iteration` is the request count of one iteration of the
+    /// script this run renders (#1986).
+    fn emit_traffic_file_breakdown(
+        &self,
+        stats: &crate::wafbench::WafBenchStats,
+        phase: &str,
+        requests_per_iteration: u64,
+    ) {
         if stats.per_file.is_empty() {
             return;
         }
-        let rps = self.target_rps.filter(|&r| r > 0);
+        let rate = self.traffic_projection_rate(requests_per_iteration);
         TerminalReporter::print_success(&format!("Traffic file breakdown ({phase}):"));
         for file in &stats.per_file {
             let other = if file.other > 0 {
@@ -1827,21 +2092,25 @@ impl BenchCommand {
             TerminalReporter::print_progress(&format!(
                 "  {}: sent {}  attack(expected 403) {}  normal(expected 200) {}  omitted={}{other}",
                 file.file,
-                Self::format_unique_total(file.sent, rps),
-                Self::format_unique_total(file.attack, rps),
-                Self::format_unique_total(file.normal, rps),
+                Self::format_unique_total(file.sent, rate.as_ref()),
+                Self::format_unique_total(file.attack, rate.as_ref()),
+                Self::format_unique_total(file.normal, rate.as_ref()),
                 file.omitted
             ));
         }
-        self.write_traffic_breakdown_json(stats);
+        self.write_traffic_breakdown_json(stats, rate.as_ref(), requests_per_iteration);
     }
 
     /// Persist the same breakdown for automation (#79 (e)).
-    fn write_traffic_breakdown_json(&self, stats: &crate::wafbench::WafBenchStats) {
+    fn write_traffic_breakdown_json(
+        &self,
+        stats: &crate::wafbench::WafBenchStats,
+        rate: Option<&TrafficProjectionRate>,
+        requests_per_iteration: u64,
+    ) {
         if stats.per_file.is_empty() {
             return;
         }
-        let rps = self.target_rps.filter(|&r| r > 0);
         let duration_secs = Self::parse_duration(&self.duration).ok();
         let files: Vec<serde_json::Value> = stats
             .per_file
@@ -1849,18 +2118,31 @@ impl BenchCommand {
             .map(|file| {
                 serde_json::json!({
                     "file": file.file,
-                    "sent": Self::traffic_bucket_json(file.sent, rps, duration_secs),
-                    "attack": Self::traffic_bucket_json(file.attack, rps, duration_secs),
-                    "normal": Self::traffic_bucket_json(file.normal, rps, duration_secs),
+                    "sent": Self::traffic_bucket_json(file.sent, rate, duration_secs),
+                    "attack": Self::traffic_bucket_json(file.attack, rate, duration_secs),
+                    "normal": Self::traffic_bucket_json(file.normal, rate, duration_secs),
                     "omitted": file.omitted,
                     "other": file.other,
                 })
             })
             .collect();
+        let (rps, ips) = match rate.map(|r| r.rate) {
+            Some(crate::k6_gen::ArrivalRate::RequestsPerSecond(r)) => (Some(r), None),
+            Some(crate::k6_gen::ArrivalRate::IterationsPerSecond(i)) => (None, Some(i)),
+            None => (None, None),
+        };
         let payload = serde_json::json!({
+            "rate_flag": rate.map(|r| r.flag_key()),
             "rps": rps,
+            "iterations_per_sec": ips,
+            "requests_per_iteration": requests_per_iteration.max(1),
+            "effective_iterations_per_second": rate.map(|r| {
+                let (num, den) = r.projection(1, 1);
+                exact_or_rounded_json(num, den)
+            }),
+            "basis": rate.map(|r| r.basis()),
             "duration_secs": duration_secs,
-            "note": "Plan, not k6 counters. unique_cases is the YAML case count (not traffic on the wire). projected_per_second is unique_cases * rps. projected_over_run is unique_cases * rps * duration_secs, assuming each k6 iteration sends every unique case. projected_* are null when --rps is unset.",
+            "note": TRAFFIC_BREAKDOWN_NOTE,
             "files": files,
         });
         if let Some(parent) = self.output.parent() {
@@ -1902,12 +2184,23 @@ impl BenchCommand {
                 // just wrote. Fall back to the 0.3.219 `unique` alias so a
                 // leftover traffic-breakdown.json from that release still
                 // prints instead of all zeros.
-                let unique = file
-                    .get(key)
+                let bucket = file.get(key);
+                let unique = bucket
                     .and_then(|b| b.get("unique_cases").or_else(|| b.get("unique")))
                     .and_then(|u| u.as_u64())
-                    .unwrap_or(0) as usize;
-                Self::format_unique_total(unique, self.target_rps.filter(|&r| r > 0))
+                    .unwrap_or(0);
+                // #1986: print the projection the sidecar recorded, so the
+                // reprint matches the load-time lines and its basis.
+                let projected =
+                    bucket.and_then(|b| b.get("projected_per_second")).filter(|p| p.is_number());
+                match (projected, v.get("basis").and_then(|b| b.as_str())) {
+                    (Some(p), Some(basis)) => {
+                        format!(
+                            "unique_cases={unique} projected_per_second={p} ({unique} * {basis})"
+                        )
+                    }
+                    _ => format!("unique_cases={unique}"),
+                }
             };
             let omitted = file.get("omitted").and_then(|o| o.as_u64()).unwrap_or(0);
             let other = file.get("other").and_then(|o| o.as_u64()).unwrap_or(0);
@@ -1932,7 +2225,7 @@ impl BenchCommand {
     /// empty payload pool. The k6 script still enabled security testing and
     /// crashed with `Cannot convert undefined or null to object` instead of
     /// saying the file was missing. Missing or empty is now an error.
-    fn load_wafbench_payloads(&self) -> Result<Vec<SecurityPayload>> {
+    fn load_wafbench_payloads(&self, requests_per_iteration: u64) -> Result<Vec<SecurityPayload>> {
         let Some(ref wafbench_dir) = self.wafbench_dir else {
             return Ok(Vec::new());
         };
@@ -1961,7 +2254,11 @@ impl BenchCommand {
             "Loaded {} WAFBench files, {} test cases, {} payloads",
             stats.files_processed, stats.test_cases_loaded, stats.payloads_extracted
         ));
-        self.emit_traffic_file_breakdown(stats, "what to expect in proxy logs");
+        self.emit_traffic_file_breakdown(
+            stats,
+            "what to expect in proxy logs",
+            requests_per_iteration,
+        );
 
         // Print category breakdown
         for (category, count) in &stats.by_category {
@@ -1977,7 +2274,14 @@ impl BenchCommand {
     }
 
     /// Generate enhanced k6 script with advanced features
-    pub(crate) fn generate_enhanced_script(&self, base_script: &str) -> Result<String> {
+    ///
+    /// `requests_per_iteration` is how many requests one iteration of the
+    /// script sends; the WAF traffic breakdown projects from it (#1986).
+    pub(crate) fn generate_enhanced_script(
+        &self,
+        base_script: &str,
+        requests_per_iteration: u64,
+    ) -> Result<String> {
         let mut enhanced_script = base_script.to_string();
         let mut additional_code = String::new();
 
@@ -2028,7 +2332,7 @@ impl BenchCommand {
         let wafbench_payloads = if verbatim {
             Vec::new()
         } else {
-            self.load_wafbench_payloads()?
+            self.load_wafbench_payloads(requests_per_iteration)?
         };
         let security_requested =
             !verbatim && (security_config.is_some() || self.wafbench_dir.is_some());
@@ -2465,12 +2769,17 @@ impl BenchCommand {
         // Check if security testing is enabled
         let security_testing_enabled = self.security_testing_enabled();
 
+        let (arrival_rate, arrival_time_unit_secs, arrival_rate_note) =
+            self.crud_flow_rate_data(&flows)?;
         let data = serde_json::json!({
             "base_url": self.target,
             "flows": flows_data,
             "extract_fields": config.default_extract_fields,
             "duration_secs": duration_secs,
             "max_vus": self.vus,
+            "arrival_rate": arrival_rate,
+            "arrival_time_unit_secs": arrival_time_unit_secs,
+            "arrival_rate_note": arrival_rate_note,
             "auth_header": self.auth,
             "custom_headers": custom_headers,
             "skip_tls_verify": self.skip_tls_verify,
@@ -2499,7 +2808,8 @@ impl BenchCommand {
 
         // Enhance script with security testing support if enabled
         if security_testing_enabled {
-            script = self.generate_enhanced_script(&script)?;
+            script =
+                self.generate_enhanced_script(&script, Self::crud_requests_per_iteration(&flows))?;
         }
 
         // Write and execute script
@@ -2601,7 +2911,7 @@ impl BenchCommand {
             skip_tls_verify: self.skip_tls_verify,
             security_testing_enabled,
             chunked_request_bodies: self.chunked_request_bodies,
-            target_rps: self.target_rps,
+            arrival_rate: self.arrival_rate()?,
             no_keep_alive: self.no_keep_alive,
             // Round 22.3 — see other K6Config site above.
             geo_source_ips: parse_ip_list(&self.geo_source_ips, "geo-source-ip")
@@ -2617,6 +2927,9 @@ impl BenchCommand {
             },
         };
 
+        // One k6 iteration sends one request per template (#1986); the WAF
+        // traffic breakdown projects from the same count.
+        let requests_per_iteration = templates.len().max(1) as u64;
         let generator = K6ScriptGenerator::new(k6_config, templates)
             .with_abort_valve(self.abort_on_error, self.abort_on_error_rate)
             .with_force_http1(force_http1)
@@ -2632,7 +2945,7 @@ impl BenchCommand {
             || self.wafbench_dir.is_some();
 
         if has_advanced_features {
-            script = self.generate_enhanced_script(&script)?;
+            script = self.generate_enhanced_script(&script, requests_per_iteration)?;
         }
 
         // Write and execute script
@@ -2896,12 +3209,17 @@ impl BenchCommand {
         // Check if security testing is enabled
         let security_testing_enabled = self.security_testing_enabled();
 
+        let (arrival_rate, arrival_time_unit_secs, arrival_rate_note) =
+            self.crud_flow_rate_data(&flows)?;
         let data = serde_json::json!({
             "base_url": self.target,
             "flows": flows_data,
             "extract_fields": config.default_extract_fields,
             "duration_secs": duration_secs,
             "max_vus": self.vus,
+            "arrival_rate": arrival_rate,
+            "arrival_time_unit_secs": arrival_time_unit_secs,
+            "arrival_rate_note": arrival_rate_note,
             "auth_header": self.auth,
             "custom_headers": custom_headers,
             "skip_tls_verify": self.skip_tls_verify,
@@ -2937,7 +3255,8 @@ impl BenchCommand {
 
         // Enhance script with security testing support if enabled
         if security_testing_enabled {
-            script = self.generate_enhanced_script(&script)?;
+            script =
+                self.generate_enhanced_script(&script, Self::crud_requests_per_iteration(&flows))?;
         }
 
         // Validate the generated CRUD flow script
@@ -2996,8 +3315,8 @@ impl BenchCommand {
     /// single pass.
     ///
     /// Load mode applies only to a custom-check-only run (`--conformance-custom`
-    /// without `--spec`, not self-test) and only when `--vus`, `--rps` or `-d`
-    /// was given explicitly. Built-in and spec-driven conformance stay one pass,
+    /// without `--spec`, not self-test) and only when `--vus`, `--rps`,
+    /// `--iterations-per-sec` or `-d` was given explicitly. Built-in and spec-driven conformance stay one pass,
     /// for the reason #980 gave: that matrix is a correctness check (one probe
     /// per feature, some of them state-changing negatives), not traffic the
     /// user authored, and replaying it for a duration proves nothing.
@@ -3011,13 +3330,14 @@ impl BenchCommand {
             self.conformance_load.duration_explicit,
             Self::parse_duration(&self.duration)?,
             self.target_rps,
+            self.target_ips,
             self.conformance_load.export_cap,
         )
         .map_err(BenchError::Other)?;
         if plan.is_some() && !in_scope {
             TerminalReporter::print_warning(
-                "--vus, --rps and -d only apply to --conformance-custom runs without --spec; \
-                 this conformance run stays a single pass.",
+                "--vus, --rps, --iterations-per-sec and -d only apply to --conformance-custom \
+                 runs without --spec; this conformance run stays a single pass.",
             );
             return Ok(None);
         }
@@ -3046,7 +3366,8 @@ impl BenchCommand {
             Some(plan) => TerminalReporter::print_progress(&conformance_load_banner(
                 plan,
                 if self.use_k6 { "k6" } else { "native" },
-                !self.conformance_load.vus_explicit && plan.rps.is_some(),
+                !self.conformance_load.vus_explicit
+                    && (plan.rps.is_some() || plan.iterations_per_sec.is_some()),
             )),
             None => TerminalReporter::print_progress(CONFORMANCE_REPLACES_LOAD_ADVISORY),
         }
@@ -4121,7 +4442,8 @@ impl BenchCommand {
             Some(plan) => TerminalReporter::print_progress(&conformance_load_banner(
                 plan,
                 if self.use_k6 { "k6" } else { "native" },
-                !self.conformance_load.vus_explicit && plan.rps.is_some(),
+                !self.conformance_load.vus_explicit
+                    && (plan.rps.is_some() || plan.iterations_per_sec.is_some()),
             )),
             None => TerminalReporter::print_progress(CONFORMANCE_REPLACES_LOAD_ADVISORY),
         }
@@ -4850,6 +5172,7 @@ mod tests {
             skip_tls_verify: false,
             chunked_request_bodies: false,
             target_rps: None,
+            target_ips: None,
             no_keep_alive: false,
             targets_file: None,
             max_concurrency: None,
@@ -5046,6 +5369,7 @@ mod tests {
             skip_tls_verify: false,
             chunked_request_bodies: false,
             target_rps: None,
+            target_ips: None,
             no_keep_alive: false,
             targets_file: None,
             max_concurrency: None,
@@ -5145,6 +5469,7 @@ mod tests {
             skip_tls_verify: false,
             chunked_request_bodies: false,
             target_rps: None,
+            target_ips: None,
             no_keep_alive: false,
             targets_file: None,
             max_concurrency: None,
@@ -5279,6 +5604,7 @@ mod tests {
             skip_tls_verify: false,
             chunked_request_bodies: false,
             target_rps: None,
+            target_ips: None,
             no_keep_alive: false,
             targets_file: None,
             max_concurrency: None,
@@ -5431,7 +5757,7 @@ mod tests {
             .any(|l| l.contains(&swallowed));
         assert!(!impl_line, "missing --wafbench-dir must not be downgraded to a warning");
         assert!(
-            src.contains("self.load_wafbench_payloads()?"),
+            src.contains("self.load_wafbench_payloads(requests_per_iteration)?"),
             "payload load errors must reach generate_enhanced_script"
         );
     }
@@ -5472,7 +5798,8 @@ mod tests {
         );
     }
 
-    /// #79 (d)(e): unique vs total (unique * RPS) plus a JSON sidecar.
+    /// #79 (d)(e): unique vs projected (unique * iterations/s) plus a JSON
+    /// sidecar. One request per iteration, so --rps 50 is 50 iterations/s.
     #[test]
     fn traffic_breakdown_json_multiplies_unique_by_rps() {
         let dir = std::env::temp_dir().join(format!(
@@ -5499,7 +5826,7 @@ mod tests {
             }],
             ..Default::default()
         };
-        cmd.emit_traffic_file_breakdown(&stats, "what to expect in proxy logs");
+        cmd.emit_traffic_file_breakdown(&stats, "what to expect in proxy logs", 1);
         let raw = std::fs::read_to_string(dir.join("traffic-breakdown.json"))
             .expect("traffic-breakdown.json");
         let v: serde_json::Value = serde_json::from_str(&raw).unwrap();
@@ -5523,9 +5850,14 @@ mod tests {
         }
         assert!(v["note"].as_str().unwrap().contains("Plan, not k6 counters"));
         assert!(v["note"].as_str().unwrap().contains("not traffic on the wire"));
+        assert_eq!(v["rate_flag"], "rps");
+        assert_eq!(v["requests_per_iteration"], 1);
+        assert_eq!(v["effective_iterations_per_second"], 50);
+        assert!(v["iterations_per_sec"].is_null());
+        let rate = cmd.traffic_projection_rate(1);
         assert_eq!(
-            BenchCommand::format_unique_total(5, Some(50)),
-            "unique_cases=5 projected_per_second=250 (5 * 50 RPS)"
+            BenchCommand::format_unique_total(5, rate.as_ref()),
+            "unique_cases=5 projected_per_second=250 (5 * 50 iterations/s from --rps 50 / 1 requests per iteration)"
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -5558,11 +5890,14 @@ mod tests {
             }],
             ..Default::default()
         };
-        cmd.emit_traffic_file_breakdown(&stats, "what to expect in proxy logs");
+        cmd.emit_traffic_file_breakdown(&stats, "what to expect in proxy logs", 1);
         let raw = std::fs::read_to_string(dir.join("traffic-breakdown.json"))
             .expect("traffic-breakdown.json");
         let v: serde_json::Value = serde_json::from_str(&raw).unwrap();
         assert!(v["rps"].is_null());
+        assert!(v["iterations_per_sec"].is_null());
+        assert!(v["rate_flag"].is_null());
+        assert!(v["effective_iterations_per_second"].is_null());
         assert_eq!(v["duration_secs"], 60);
         assert_eq!(v["files"][0]["sent"]["unique_cases"], 5);
         assert!(v["files"][0]["sent"]["projected_per_second"].is_null());
@@ -5574,5 +5909,336 @@ mod tests {
             );
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Write the breakdown for one file (5 sent: 3 attack, 2 normal) and
+    /// return the sidecar.
+    fn traffic_breakdown_for(
+        rps: Option<u32>,
+        ips: Option<u32>,
+        requests_per_iteration: u64,
+        duration: &str,
+    ) -> serde_json::Value {
+        let dir = tempdir().unwrap();
+        let mut cmd = sample_bench_command();
+        cmd.output = dir.path().to_path_buf();
+        cmd.target_rps = rps;
+        cmd.target_ips = ips;
+        cmd.duration = duration.to_string();
+        let stats = crate::wafbench::WafBenchStats {
+            per_file: vec![crate::wafbench::TrafficFileSummary {
+                file: "apisix_cve-2026-44087.yaml".into(),
+                sent: 5,
+                attack: 3,
+                normal: 2,
+                omitted: 1,
+                other: 0,
+            }],
+            ..Default::default()
+        };
+        cmd.emit_traffic_file_breakdown(
+            &stats,
+            "what to expect in proxy logs",
+            requests_per_iteration,
+        );
+        let raw = std::fs::read_to_string(dir.path().join("traffic-breakdown.json")).unwrap();
+        serde_json::from_str(&raw).unwrap()
+    }
+
+    /// #1986: --rps is requests/s since #1948, so the breakdown projects from
+    /// --rps / requests per iteration: 950 / 19 = 50 iterations/s, and 5
+    /// unique cases give 250 per second, not 5 * 950.
+    #[test]
+    fn traffic_breakdown_rps_divides_by_requests_per_iteration() {
+        let v = traffic_breakdown_for(Some(950), None, 19, "1200s");
+        assert_eq!(v["rate_flag"], "rps");
+        assert_eq!(v["rps"], 950);
+        assert_eq!(v["requests_per_iteration"], 19);
+        assert_eq!(v["effective_iterations_per_second"], 50);
+        assert_eq!(v["basis"], "50 iterations/s from --rps 950 / 19 requests per iteration");
+        assert_eq!(v["files"][0]["sent"]["projected_per_second"], 250);
+        assert_eq!(v["files"][0]["sent"]["projected_over_run"], 300_000);
+        assert_eq!(v["files"][0]["attack"]["projected_per_second"], 150);
+        assert_eq!(v["files"][0]["normal"]["projected_per_second"], 100);
+        assert!(v["note"].as_str().unwrap().contains("--rps divided by requests_per_iteration"));
+    }
+
+    /// #1986: --iterations-per-sec N is N iterations/s whatever the request
+    /// count of an iteration.
+    #[test]
+    fn traffic_breakdown_ips_uses_the_iteration_rate() {
+        let v = traffic_breakdown_for(None, Some(50), 19, "60s");
+        assert_eq!(v["rate_flag"], "iterations_per_sec");
+        assert!(v["rps"].is_null());
+        assert_eq!(v["iterations_per_sec"], 50);
+        assert_eq!(v["effective_iterations_per_second"], 50);
+        assert_eq!(v["basis"], "50 iterations/s from --iterations-per-sec 50");
+        assert_eq!(v["files"][0]["sent"]["projected_per_second"], 250);
+        assert_eq!(v["files"][0]["sent"]["projected_over_run"], 15_000);
+    }
+
+    /// Not a whole number: rounded to 2 decimal places, as the note says.
+    #[test]
+    fn traffic_breakdown_rounds_inexact_projections() {
+        // 100 / 19 = 5.263 iterations/s; 5 * 100 / 19 = 26.315...; * 60 = 1578.947...
+        let v = traffic_breakdown_for(Some(100), None, 19, "60s");
+        assert_eq!(v["effective_iterations_per_second"], 5.26);
+        assert_eq!(v["files"][0]["sent"]["projected_per_second"], 26.32);
+        assert_eq!(v["files"][0]["sent"]["projected_over_run"], 1578.95);
+        assert!(v["note"].as_str().unwrap().contains("rounded to 2 decimal places"));
+        let rate = TrafficProjectionRate {
+            rate: RequestsPerSecond(100),
+            requests_per_iteration: 19,
+        };
+        assert_eq!(
+            BenchCommand::format_unique_total(5, Some(&rate)),
+            "unique_cases=5 projected_per_second=26.32 (5 * 5.26 iterations/s from --rps 100 / 19 requests per iteration)"
+        );
+    }
+
+    /// #79 (e) wording: plan, not k6 counters, and no "sent" in projected names.
+    #[test]
+    fn traffic_breakdown_note_keeps_plan_wording() {
+        let v = traffic_breakdown_for(Some(950), None, 19, "60s");
+        let note = v["note"].as_str().unwrap();
+        assert!(note.contains("Plan, not k6 counters"));
+        assert!(note.contains("not traffic on the wire"));
+        for key in v["files"][0]["sent"].as_object().unwrap().keys() {
+            assert!(!key.contains("sent"), "projected names must not say sent: {key}");
+        }
+    }
+
+    /// #1986: under --iterations-per-sec the capacity advisory's RPS-total is
+    /// the implied request rate (iterations/s × requests per iteration ×
+    /// targets), not 0.
+    #[tokio::test]
+    async fn capacity_advisory_shows_implied_request_rate_for_ips() {
+        let dir = tempdir().unwrap();
+        let mut cmd = rate_command(dir.path(), IterationsPerSecond(7));
+        cmd.vus = 150;
+        let msg = cmd.capacity_advisory().await.unwrap();
+        // 7 iterations/s × 5 operations × 1 target.
+        assert!(msg.contains("RPS-total≈35."), "{msg}");
+
+        cmd.operations = Some("POST".to_string());
+        let msg = cmd.capacity_advisory().await.unwrap();
+        assert!(msg.contains("RPS-total≈7."), "operation filter counts: {msg}");
+
+        let mut cmd = rate_command(dir.path(), RequestsPerSecond(40));
+        cmd.vus = 150;
+        assert!(cmd.capacity_advisory().await.unwrap().contains("RPS-total≈40."));
+        cmd.vus = 10;
+        assert_eq!(cmd.capacity_advisory().await, None);
+    }
+
+    // #1986: the chosen rate reaches every k6 render path (#79 template rule).
+    // Each test runs `execute()` with `--generate-only` (no k6 needed, #1954)
+    // and reads the script the path wrote.
+
+    const RATE_SPEC: &str = r#"{
+      "openapi": "3.0.0",
+      "info": {"title": "users", "version": "1"},
+      "paths": {
+        "/users": {
+          "get": {"operationId": "listUsers", "responses": {"200": {"description": "ok"}}},
+          "post": {"operationId": "createUser", "responses": {"201": {"description": "ok"}}}
+        },
+        "/users/{id}": {
+          "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string"}}],
+          "get": {"operationId": "getUser", "responses": {"200": {"description": "ok"}}},
+          "put": {"operationId": "updateUser", "responses": {"200": {"description": "ok"}}},
+          "delete": {"operationId": "deleteUser", "responses": {"204": {"description": "ok"}}}
+        }
+      }
+    }"#;
+    const RATE_SPEC_OPS: u64 = 5;
+
+    /// A generate-only command over `RATE_SPEC` against a closed local port
+    /// (the pre-flight probe fails fast and falls back to its heuristic).
+    fn rate_command(dir: &Path, rate: crate::k6_gen::ArrivalRate) -> BenchCommand {
+        let spec = dir.join("users.json");
+        std::fs::write(&spec, RATE_SPEC).unwrap();
+        let mut cmd = sample_bench_command();
+        cmd.spec = vec![spec];
+        cmd.target = "http://127.0.0.1:9".to_string();
+        cmd.output = dir.join("out");
+        cmd.generate_only = true;
+        cmd.duration = "10s".to_string();
+        match rate {
+            RequestsPerSecond(r) => cmd.target_rps = Some(r),
+            IterationsPerSecond(i) => cmd.target_ips = Some(i),
+        }
+        cmd
+    }
+
+    fn assert_arrival_rate(script: &str, rate: u32, time_unit_secs: u64) {
+        assert!(script.contains("executor: 'constant-arrival-rate'"), "{script}");
+        assert!(script.contains(&format!("rate: {rate},")), "{script}");
+        assert!(script.contains(&format!("timeUnit: '{time_unit_secs}s',")), "{script}");
+    }
+
+    async fn crud_requests_per_iteration(spec: &Path) -> u64 {
+        let parser = SpecParser::from_file(spec).await.unwrap();
+        let flows = CrudFlowDetector::detect_flows(&parser.get_operations());
+        let steps: u64 = flows.iter().map(|f| f.steps.len() as u64).sum();
+        assert!(steps > 1, "fixture must detect a multi-step CRUD flow");
+        steps
+    }
+
+    use crate::k6_gen::ArrivalRate::{IterationsPerSecond, RequestsPerSecond};
+
+    #[tokio::test]
+    async fn rate_reaches_single_target_spec_script() {
+        for (rate, k6_rate, unit) in [
+            (IterationsPerSecond(7), 7, 1),
+            (RequestsPerSecond(100), 100, RATE_SPEC_OPS),
+        ] {
+            let dir = tempdir().unwrap();
+            let cmd = rate_command(dir.path(), rate);
+            cmd.execute().await.unwrap();
+            let script = std::fs::read_to_string(dir.path().join("out/k6-script.js")).unwrap();
+            assert_arrival_rate(&script, k6_rate, unit);
+        }
+    }
+
+    #[tokio::test]
+    async fn rate_reaches_sequential_spec_script() {
+        for (rate, k6_rate, unit) in [
+            (IterationsPerSecond(7), 7, 1),
+            (RequestsPerSecond(100), 100, RATE_SPEC_OPS),
+        ] {
+            let dir = tempdir().unwrap();
+            let mut cmd = rate_command(dir.path(), rate);
+            cmd.spec_mode = "sequential".to_string();
+            let second = dir.path().join("orders.json");
+            std::fs::write(&second, RATE_SPEC.replace("/users", "/orders")).unwrap();
+            cmd.spec.push(second);
+            cmd.execute().await.unwrap();
+            for name in ["k6-users_json.js", "k6-orders_json.js"] {
+                let script = std::fs::read_to_string(dir.path().join("out").join(name)).unwrap();
+                assert_arrival_rate(&script, k6_rate, unit);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn rate_reaches_crud_flow_script() {
+        for rate in [IterationsPerSecond(7), RequestsPerSecond(100)] {
+            let dir = tempdir().unwrap();
+            let mut cmd = rate_command(dir.path(), rate);
+            cmd.crud_flow = true;
+            let steps = crud_requests_per_iteration(&cmd.spec[0]).await;
+            cmd.execute().await.unwrap();
+            let script =
+                std::fs::read_to_string(dir.path().join("out/k6-crud-flow-script.js")).unwrap();
+            let (k6_rate, unit) = rate.k6_rate(steps);
+            assert_arrival_rate(&script, k6_rate, unit);
+            assert!(script.contains("duration: '10s',"), "{script}");
+            assert!(!script.contains("ramping-vus"), "{script}");
+            assert!(!script.contains("sleep(1);"), "{script}");
+        }
+    }
+
+    #[tokio::test]
+    async fn crud_flow_script_without_rate_keeps_ramping_vus() {
+        let dir = tempdir().unwrap();
+        let mut cmd = rate_command(dir.path(), IterationsPerSecond(1));
+        cmd.target_ips = None;
+        cmd.crud_flow = true;
+        cmd.execute().await.unwrap();
+        let script =
+            std::fs::read_to_string(dir.path().join("out/k6-crud-flow-script.js")).unwrap();
+        assert!(script.contains("executor: 'ramping-vus'"), "{script}");
+        assert!(!script.contains("executor: 'constant-arrival-rate'"), "{script}");
+        assert!(script.contains("sleep(1);"), "{script}");
+    }
+
+    #[tokio::test]
+    async fn rate_reaches_sequential_crud_flow_script() {
+        for rate in [IterationsPerSecond(7), RequestsPerSecond(100)] {
+            let dir = tempdir().unwrap();
+            let mut cmd = rate_command(dir.path(), rate);
+            cmd.crud_flow = true;
+            cmd.spec_mode = "sequential".to_string();
+            let second = dir.path().join("orders.json");
+            std::fs::write(&second, RATE_SPEC.replace("/users", "/orders")).unwrap();
+            cmd.spec.push(second);
+            let steps = crud_requests_per_iteration(&cmd.spec[0]).await;
+            cmd.execute().await.unwrap();
+            let script =
+                std::fs::read_to_string(dir.path().join("out/k6-users_json-crud-flow.js")).unwrap();
+            let (k6_rate, unit) = rate.k6_rate(steps);
+            assert_arrival_rate(&script, k6_rate, unit);
+        }
+    }
+
+    #[tokio::test]
+    async fn rate_reaches_conformance_load_script() {
+        let checks = "custom_checks:\n  - name: \"custom:a\"\n    path: /a\n    method: GET\n    expected_status: 200\n  - name: \"custom:b\"\n    path: /b\n    method: GET\n    expected_status: 200\n";
+        for (rate, k6_rate, unit, vus) in [
+            (IterationsPerSecond(7), 7, 1, 14),
+            (RequestsPerSecond(20), 20, 2, 20),
+        ] {
+            let dir = tempdir().unwrap();
+            let mut cmd = rate_command(dir.path(), rate);
+            cmd.spec = Vec::new();
+            cmd.conformance = true;
+            let checks_path = dir.path().join("checks.yaml");
+            std::fs::write(&checks_path, checks).unwrap();
+            cmd.conformance_custom = Some(checks_path);
+            std::fs::create_dir_all(&cmd.output).unwrap();
+            cmd.execute().await.unwrap();
+            let script = std::fs::read_to_string(dir.path().join("out/k6-conformance.js")).unwrap();
+            assert_arrival_rate(&script, k6_rate, unit);
+            // Without --vus the pool is sized from the request rate:
+            // 7 passes/s x 2 requests = 14 requests/s (clamped to 10..=200).
+            let vus = vus.max(10);
+            assert!(script.contains(&format!("preAllocatedVUs: {vus},")), "{script}");
+        }
+    }
+
+    #[test]
+    fn rps_and_ips_together_are_refused() {
+        let mut cmd = sample_bench_command();
+        cmd.target_rps = Some(10);
+        cmd.target_ips = Some(10);
+        let err = cmd.arrival_rate().unwrap_err().to_string();
+        assert!(err.contains("mutually exclusive"), "{err}");
+    }
+
+    /// #1986: the VU sufficiency warning works for both flags, and gives the
+    /// same verdict for the same load expressed either way.
+    #[test]
+    fn vu_sufficiency_warning_covers_both_rate_flags() {
+        let probe = crate::preflight::ProbeResult {
+            avg_latency: std::time::Duration::from_millis(10),
+            samples: 3,
+        };
+        let mut cmd = sample_bench_command();
+        cmd.vus = 5;
+        // 19 ops, 632 iterations/s ~ 12000 requests/s, 10ms => ~121 VUs.
+        for rate in [IterationsPerSecond(632), RequestsPerSecond(12_000)] {
+            let (warn, msg) = cmd.vu_sufficiency_message(rate, 19, Some(&probe)).unwrap();
+            assert!(warn, "{msg}");
+            assert!(msg.contains(&format!("{} {}", rate.flag(), rate.value())), "{msg}");
+            assert!(msg.contains("Bump --vus to ~"), "{msg}");
+        }
+        let ips = cmd.vu_sufficiency_message(IterationsPerSecond(632), 19, Some(&probe)).unwrap();
+        assert!(ips.1.contains("12008 requests/s"), "{}", ips.1);
+
+        cmd.vus = 500;
+        for rate in [IterationsPerSecond(632), RequestsPerSecond(12_000)] {
+            let (warn, msg) = cmd.vu_sufficiency_message(rate, 19, Some(&probe)).unwrap();
+            assert!(!warn, "{msg}");
+            assert!(msg.contains("is sufficient for"), "{msg}");
+        }
+        assert_eq!(cmd.vu_sufficiency_message(IterationsPerSecond(1), 19, None), None);
+
+        // Past the 1000-VU cap the advice names the flag that was passed.
+        cmd.vus = 5;
+        let (_, msg) = cmd
+            .vu_sufficiency_message(IterationsPerSecond(10_000), 19, Some(&probe))
+            .unwrap();
+        assert!(msg.contains("Drop `--iterations-per-sec`"), "{msg}");
     }
 }

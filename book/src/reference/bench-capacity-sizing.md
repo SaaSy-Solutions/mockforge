@@ -4,13 +4,20 @@ Size a k6 client from the time each iteration takes, then measure memory on
 your workload. Spec size and target count alone do not predict how many VUs
 you need or how much RAM k6 will use.
 
-## VUs and `--rps`
+## VUs, `--rps` and `--iterations-per-sec`
 
-Starting with the release that ships issue #1948, `--rps` means HTTP requests
-per second. k6's `constant-arrival-rate` executor schedules iterations, and
-each iteration sends every operation in the spec one after another, so
-MockForge sets `rate: <rps>` with `timeUnit: '<operations>s'`. That holds the
-request rate exactly, whatever the operation count.
+Starting with the release that ships issue #1948, `--rps` (alias
+`--requests-per-sec`) means HTTP requests per second. k6's
+`constant-arrival-rate` executor schedules iterations, and each iteration sends
+every operation in the spec one after another, so MockForge sets
+`rate: <rps>` with `timeUnit: '<operations>s'`. That holds the request rate
+exactly, whatever the operation count.
+
+To set the iteration rate instead, pass `--iterations-per-sec N` (alias
+`--ips`, #1986). MockForge sets `rate: N` with `timeUnit: '1s'`, so k6 starts N
+iterations per second and sends N × operations requests per second. The two
+flags are mutually exclusive, and the pre-flight summary prints both rates for
+either one.
 
 Each VU has one request in flight at a time, so:
 
@@ -25,7 +32,7 @@ Watch k6's dropped iterations and `Insufficient VUs` warnings during the run.
 
 The pre-flight check probes the target with up to 3 requests and uses the
 average successful latency. It computes iterations/s as `ceil(rps /
-operations)`, then `ceil(iterations/s × operations × latency_seconds) + 1` VUs,
+operations)` (or takes `--iterations-per-sec` as given), then `ceil(iterations/s × operations × latency_seconds) + 1` VUs,
 with latency floored at 1 ms. If the probe fails it assumes 100 ms. It warns
 when `--vus` is below that, suggests filtering operations when the estimate is
 above 1,000 VUs, and confirms when `--vus` is enough.
@@ -49,6 +56,9 @@ target of 12,000 requests/second:
 with 1.5 to 2× headroom     = about 130 to 170 VUs
 k6 runs 12,000 / 19 ≈ 632 iterations/s to send those requests
 ```
+
+The same load as an iteration rate is `--iterations-per-sec 632`, which sends
+632 × 19 = 12,008 requests/s and needs the same VUs.
 
 That matches a measured run of 160 VUs on an 8 GB client sustaining about
 21,800 requests/s at 7 ms (21,800 × 0.007 ≈ 153 VUs busy). Measure client RAM

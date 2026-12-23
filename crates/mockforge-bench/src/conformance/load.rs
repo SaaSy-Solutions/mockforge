@@ -45,15 +45,22 @@ pub struct LoadPlan {
     pub vus: u32,
     /// Wall-clock length of the run.
     pub duration: Duration,
-    /// Cap on request starts per second across all workers.
+    /// Cap on request starts per second across all workers. With
+    /// `--iterations-per-sec` it is filled in from the pass size by
+    /// [`LoadPlan::with_requests_per_iteration`].
     pub rps: Option<u32>,
+    /// `--iterations-per-sec`: passes over the check list per second (#1986).
+    pub iterations_per_sec: Option<u32>,
+    /// Whether `--vus` was given; when not, the pool is sized from the rate.
+    pub vus_explicit: bool,
     /// Max request/response pairs exported in a load run (0 = unlimited).
     pub export_cap: usize,
 }
 
 impl LoadPlan {
     /// Decide whether the run is a load run. Returns `Ok(None)` (single pass)
-    /// unless at least one of `--vus`, `-d`, `--rps` was given explicitly, so
+    /// unless at least one of `--vus`, `-d`, `--rps`, `--iterations-per-sec`
+    /// was given explicitly, so
     /// the clap defaults (10 VUs, 1m) never switch a plain run into load mode.
     ///
     /// Values outside the supported range are errors, not silent clamps:
@@ -66,10 +73,17 @@ impl LoadPlan {
         duration_explicit: bool,
         duration_secs: u64,
         rps: Option<u32>,
+        iterations_per_sec: Option<u32>,
         export_cap: Option<usize>,
     ) -> Result<Option<LoadPlan>, String> {
-        if !vus_explicit && !duration_explicit && rps.is_none() {
+        if !vus_explicit && !duration_explicit && rps.is_none() && iterations_per_sec.is_none() {
             return Ok(None);
+        }
+        if rps.is_some() && iterations_per_sec.is_some() {
+            return Err("--rps and --iterations-per-sec are mutually exclusive".to_string());
+        }
+        if iterations_per_sec == Some(0) {
+            return Err("--iterations-per-sec must be at least 1".to_string());
         }
         if vus_explicit && !(1..=MAX_VUS).contains(&vus) {
             return Err(format!("--vus must be between 1 and {MAX_VUS} (got {vus})"));
@@ -83,14 +97,34 @@ impl LoadPlan {
         let vus = if vus_explicit {
             vus
         } else {
-            rps.map(auto_vus).unwrap_or(vus).clamp(1, MAX_VUS)
+            rps.or(iterations_per_sec).map(auto_vus).unwrap_or(vus).clamp(1, MAX_VUS)
         };
         Ok(Some(LoadPlan {
             vus,
             duration: Duration::from_secs(duration_secs.clamp(1, MAX_DURATION_SECS)),
             rps,
+            iterations_per_sec,
+            vus_explicit,
             export_cap: export_cap.unwrap_or(DEFAULT_EXPORT_CAP),
         }))
+    }
+
+    /// Fill in the request cap for `--iterations-per-sec` once the pass size
+    /// is known (#1986): N passes per second of R requests each is N x R
+    /// requests per second. Without `--vus` the pool is re-sized from that
+    /// request rate, as it is for `--rps`. A `--rps` plan is returned as is.
+    #[must_use]
+    pub fn with_requests_per_iteration(mut self, requests_per_iteration: u64) -> Self {
+        if let Some(ips) = self.iterations_per_sec {
+            let rps = u64::from(ips)
+                .saturating_mul(requests_per_iteration.max(1))
+                .min(u64::from(u32::MAX)) as u32;
+            self.rps = Some(rps);
+            if !self.vus_explicit {
+                self.vus = auto_vus(rps).clamp(1, MAX_VUS);
+            }
+        }
+        self
     }
 
     /// Render the k6 `options` entries that replace `vus: 1, iterations: 1`.
@@ -99,18 +133,25 @@ impl LoadPlan {
     /// function sends (checks x repeat x chain_iterations). k6's arrival-rate
     /// executor counts iterations, so `--rps` is converted to iterations by
     /// stretching the time unit: `rate: R, timeUnit: '<reqs>s'` is R requests
-    /// per second.
+    /// per second. `--iterations-per-sec N` is `rate: N, timeUnit: '1s'`
+    /// (#1986).
     pub fn k6_options_js(&self, requests_per_iteration: u64) -> String {
-        let secs = self.duration.as_secs();
-        match self.rps {
-            None => format!("  vus: {},\n  duration: '{}s',\n", self.vus, secs),
-            Some(rps) => format!(
+        let plan = self.clone().with_requests_per_iteration(requests_per_iteration);
+        let secs = plan.duration.as_secs();
+        let rate = match (plan.iterations_per_sec, plan.rps) {
+            (Some(ips), _) => Some((ips, 1)),
+            (None, Some(rps)) => Some((rps, requests_per_iteration.max(1))),
+            (None, None) => None,
+        };
+        match rate {
+            None => format!("  vus: {},\n  duration: '{}s',\n", plan.vus, secs),
+            Some((rate, time_unit)) => format!(
                 "  scenarios: {{\n    conformance_load: {{\n      executor: 'constant-arrival-rate',\n      rate: {},\n      timeUnit: '{}s',\n      duration: '{}s',\n      preAllocatedVUs: {},\n      maxVUs: {},\n    }},\n  }},\n",
-                rps,
-                requests_per_iteration.max(1),
+                rate,
+                time_unit,
                 secs,
-                self.vus,
-                self.vus
+                plan.vus,
+                plan.vus
             ),
         }
     }
@@ -398,14 +439,14 @@ mod tests {
         dur: u64,
         rps: Option<u32>,
     ) -> LoadPlan {
-        LoadPlan::resolve(vus_explicit, vus, dur_explicit, dur, rps, None)
+        LoadPlan::resolve(vus_explicit, vus, dur_explicit, dur, rps, None, None)
             .unwrap()
             .unwrap()
     }
 
     #[test]
     fn no_explicit_flag_means_single_pass() {
-        assert_eq!(LoadPlan::resolve(false, 10, false, 60, None, None), Ok(None));
+        assert_eq!(LoadPlan::resolve(false, 10, false, 60, None, None, None), Ok(None));
     }
 
     #[test]
@@ -414,13 +455,15 @@ mod tests {
         assert_eq!((p.vus, p.duration, p.rps), (4, Duration::from_secs(60), None));
         let p = plan(false, 10, true, 3, None);
         assert_eq!(p.duration, Duration::from_secs(3));
-        let p = LoadPlan::resolve(false, 10, false, 60, Some(20), Some(5)).unwrap().unwrap();
+        let p = LoadPlan::resolve(false, 10, false, 60, Some(20), None, Some(5))
+            .unwrap()
+            .unwrap();
         assert_eq!((p.rps, p.export_cap), (Some(20), 5));
     }
 
     #[test]
     fn out_of_range_values_are_errors() {
-        let r = |ve, v, de, d, rps| LoadPlan::resolve(ve, v, de, d, rps, None);
+        let r = |ve, v, de, d, rps| LoadPlan::resolve(ve, v, de, d, rps, None, None);
         assert!(r(true, 0, false, 60, None).unwrap_err().contains("--vus"));
         assert!(r(true, 1001, false, 60, None).is_err());
         assert!(r(true, 1000, false, 60, None).is_ok());
@@ -436,6 +479,35 @@ mod tests {
         assert_eq!(plan(false, 10, true, 5, Some(50)).vus, 50);
         assert_eq!(plan(false, 10, true, 5, Some(5000)).vus, 200);
         assert_eq!(plan(true, 3, true, 5, Some(500)).vus, 3, "explicit --vus wins");
+    }
+
+    /// #1986: `--iterations-per-sec` is passes per second; the request cap is
+    /// filled in from the pass size, and the pool is sized from it.
+    #[test]
+    fn iterations_per_sec_plan() {
+        let ips = |ve, v, n| LoadPlan::resolve(ve, v, true, 3, None, Some(n), None);
+        let p = ips(false, 10, 7).unwrap().unwrap();
+        assert_eq!((p.rps, p.iterations_per_sec), (None, Some(7)));
+        let p = p.with_requests_per_iteration(8);
+        assert_eq!((p.rps, p.vus), (Some(56), 56));
+        let p = ips(true, 3, 7).unwrap().unwrap().with_requests_per_iteration(8);
+        assert_eq!((p.rps, p.vus), (Some(56), 3), "explicit --vus wins");
+        assert!(ips(false, 10, 0).unwrap_err().contains("--iterations-per-sec"));
+        let both = LoadPlan::resolve(false, 10, false, 60, Some(1), Some(1), None);
+        assert!(both.unwrap_err().contains("mutually exclusive"));
+        // A --rps plan is unchanged by the pass size.
+        let p = plan(false, 10, true, 3, Some(20)).with_requests_per_iteration(8);
+        assert_eq!((p.rps, p.vus), (Some(20), 20));
+    }
+
+    #[test]
+    fn k6_options_ips_is_rate_per_second() {
+        let p = LoadPlan::resolve(false, 10, true, 3, None, Some(7), None).unwrap().unwrap();
+        let js = p.k6_options_js(8);
+        assert!(js.contains("executor: 'constant-arrival-rate'"), "{js}");
+        assert!(js.contains("rate: 7,"), "{js}");
+        assert!(js.contains("timeUnit: '1s',"), "{js}");
+        assert!(js.contains("preAllocatedVUs: 56,"), "{js}");
     }
 
     #[test]
