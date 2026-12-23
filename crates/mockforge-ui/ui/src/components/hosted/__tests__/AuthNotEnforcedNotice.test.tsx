@@ -82,18 +82,18 @@ describe('AuthNotEnforcedNotice coverage', () => {
   const NO_SCHEME = 'Authentication is on, but this mock defines no security scheme, so it is publicly reachable. Add a scheme to protect it.';
 
   it('counts the operations the spec marks public', () => {
-    render(<AuthNotEnforcedNotice includeCoverage deployment={{ ...on, public_operation_count: 3 }} />);
+    render(<AuthNotEnforcedNotice coverage="full" deployment={{ ...on, public_operation_count: 3 }} />);
     expect(screen.getByText('3 operations your spec marks public are still reachable without credentials.')).toBeVisible();
     expect(screen.queryByRole('button')).not.toBeInTheDocument();
   });
 
   it('uses the singular for one public operation', () => {
-    render(<AuthNotEnforcedNotice includeCoverage deployment={{ ...on, public_operation_count: 1 }} />);
+    render(<AuthNotEnforcedNotice coverage="full" deployment={{ ...on, public_operation_count: 1 }} />);
     expect(screen.getByText('1 operation your spec marks public is still reachable without credentials.')).toBeVisible();
   });
 
   it('says only that the mock is public when no scheme is declared', () => {
-    render(<AuthNotEnforcedNotice includeCoverage
+    render(<AuthNotEnforcedNotice coverage="full"
       deployment={{ ...on, auth_effective: false, public_operation_count: 4 }} />);
     expect(screen.getByText(NO_SCHEME)).toBeVisible();
     expect(screen.queryByText(/operations your spec marks public/)).not.toBeInTheDocument();
@@ -103,8 +103,45 @@ describe('AuthNotEnforcedNotice coverage', () => {
     ['every operation is secured', { public_operation_count: 0 }],
     ['auth is off', { enforce_auth: false, auth_effective: false, public_operation_count: 2 }],
   ])('stays quiet when %s', (_case, overrides) => {
-    const { container } = render(<AuthNotEnforcedNotice includeCoverage deployment={{ ...on, ...overrides }} />);
+    const { container } = render(<AuthNotEnforcedNotice coverage="full" deployment={{ ...on, ...overrides }} />);
     expect(container).toBeEmptyDOMElement();
+  });
+
+  const UNKNOWN = "Auth coverage can't be checked for this mock here. "
+    + "Its configured routes require the spec's declared credentials when it runs.";
+
+  it('does not claim protection when the registry cannot tell', () => {
+    render(<AuthNotEnforcedNotice coverage="full"
+      deployment={{ ...on, auth_effective: null, public_operation_count: null }} />);
+    expect(screen.getByText(UNKNOWN)).toBeVisible();
+    expect(screen.queryByText(NO_SCHEME)).not.toBeInTheDocument();
+    expect(screen.queryByText(/marks public/)).not.toBeInTheDocument();
+  });
+
+  it('says nothing about unknown coverage with auth off', () => {
+    const { container } = render(<AuthNotEnforcedNotice coverage="full"
+      deployment={{ ...on, enforce_auth: false, auth_effective: null, public_operation_count: null }} />);
+    expect(container).toBeEmptyDOMElement();
+  });
+
+  describe('compact, in the list', () => {
+    const COMPACT = 'Auth is on, but no security scheme is defined, so this mock is publicly reachable.';
+
+    it('flags a mock with no security scheme', () => {
+      render(<AuthNotEnforcedNotice coverage="compact"
+        deployment={{ ...on, auth_effective: false, public_operation_count: 2 }} />);
+      expect(screen.getByText(COMPACT)).toBeVisible();
+      expect(screen.queryByRole('link')).not.toBeInTheDocument();
+    });
+
+    it.each([
+      ['public operations', { public_operation_count: 2 }],
+      ['unknown coverage', { auth_effective: null, public_operation_count: null }],
+      ['auth off', { enforce_auth: false, auth_effective: false }],
+    ])('stays quiet for %s', (_case, overrides) => {
+      const { container } = render(<AuthNotEnforcedNotice coverage="compact" deployment={{ ...on, ...overrides }} />);
+      expect(container).toBeEmptyDOMElement();
+    });
   });
 
   it('leaves coverage out where there is no room for it', () => {

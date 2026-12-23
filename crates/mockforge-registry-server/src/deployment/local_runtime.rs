@@ -326,30 +326,55 @@ fn snapshot_spec(
 }
 
 /// What turning auth on protects for a deployment (#1981), read from the spec
-/// snapshot it serves, by the same rules the runtime applies.
-#[derive(Debug, Default, PartialEq, Eq)]
+/// snapshot it serves, by the same rules the runtime applies. `None` means
+/// unknown: the registry can't see the spec this mock serves.
+#[derive(Debug, PartialEq, Eq)]
 pub(crate) struct AuthReport {
     /// Auth is on and the spec declares a credential, so configured routes
-    /// require one. False with no spec, no scheme, or no current snapshot
-    /// (not deployed yet, or the source changed since).
-    pub effective: bool,
+    /// require one. False with auth off, or for a shared-runtime mock with no
+    /// spec. Unknown for a mock outside the shared runtime (it loads its spec
+    /// itself, so any registry snapshot is not what it serves) and for a
+    /// snapshot that is missing or no longer matches the source (the runtime
+    /// refuses to serve it until a redeploy).
+    pub effective: Option<bool>,
     /// With auth on, the spec operations still served without credentials
-    /// because the spec marks them public. 0 with auth off.
-    pub public_operations: usize,
+    /// because the spec marks them public. 0 with auth off; unknown as above.
+    pub public_operations: Option<usize>,
 }
 
+const NOTHING_ENFORCED: AuthReport = AuthReport {
+    effective: Some(false),
+    public_operations: Some(0),
+};
+const UNKNOWN: AuthReport = AuthReport {
+    effective: None,
+    public_operations: None,
+};
+
+/// Parses the served snapshot, so list responses pay one parse per shared
+/// mock with auth on and a spec (snapshots are capped at 2 MiB). Isolated
+/// mocks skip it. Cache by snapshot digest if list latency ever shows it.
 pub(crate) fn auth_report(deployment: &HostedMock) -> AuthReport {
     if !deployment.enforce_auth {
-        return AuthReport::default();
+        return NOTHING_ENFORCED;
     }
-    let Some(spec) = parsed_snapshot(deployment).ok().flatten() else {
-        return AuthReport::default();
+    // An isolated runtime may also take its spec from the config itself
+    // (`mockforge serve` reads `MOCKFORGE_CONFIG` as one), so only the shared
+    // runtime's coverage is known here.
+    if !is_local(deployment) {
+        return UNKNOWN;
+    }
+    if deployment.openapi_spec_url.is_none() {
+        return NOTHING_ENFORCED;
+    }
+    let Ok(Some(spec)) = parsed_snapshot(deployment) else {
+        return UNKNOWN;
     };
     AuthReport {
-        effective: mockforge_openapi::openapi_routes::declared_credentials(&spec).is_some(),
-        public_operations: mockforge_openapi::openapi_routes::public_operation_count(
+        effective: Some(mockforge_openapi::openapi_routes::declared_credentials(&spec).is_some()),
+        public_operations: Some(mockforge_openapi::openapi_routes::public_operation_count(
             std::sync::Arc::new(spec),
-        ),
+        )),
     }
 }
 
@@ -1372,8 +1397,10 @@ mod configured_route_auth_tests {
 
     /// A deployed mock serving `document` as its spec snapshot, if any.
     fn deployed(document: Option<serde_json::Value>, enforce_auth: bool) -> HostedMock {
-        let mut deployment =
-            crate::deployment::cloudflare::tests::deployment(&["http"], serde_json::json!({}));
+        let mut deployment = crate::deployment::cloudflare::tests::deployment(
+            &["http"],
+            serde_json::json!({ "hosting_backend": "multitenant" }),
+        );
         deployment.enforce_auth = enforce_auth;
         if let Some(document) = document {
             let source = "https://specs.example/api.json";
@@ -1408,7 +1435,7 @@ mod configured_route_auth_tests {
     }
 
     fn effective(deployment: &HostedMock) -> bool {
-        auth_report(deployment).effective
+        auth_report(deployment).effective.expect("a shared mock's coverage is known")
     }
 
     /// Three operations: one secured, one public by `security: []`, and one
@@ -1441,26 +1468,29 @@ mod configured_route_auth_tests {
         let count = |document, enforce_auth| auth_report(&deployed(Some(document), enforce_auth));
         // Every operation secured, directly or by the top-level requirement.
         let all_secured = document(key_scheme(), Some(serde_json::json!([{ "Key": [] }])));
-        assert_eq!(count(all_secured, true).public_operations, 0);
+        assert_eq!(count(all_secured, true).public_operations, Some(0));
         // `/open` opts out; `/default` takes the top-level requirement.
         let report = count(mixed_document(Some(serde_json::json!([{ "Key": [] }]))), true);
-        assert_eq!(report.public_operations, 1);
+        assert_eq!(report.public_operations, Some(1));
         // With no top-level requirement `/default` is public too, though
         // configured routes still need the declared key.
         let report = count(mixed_document(None), true);
         assert_eq!(
             report,
             AuthReport {
-                effective: true,
-                public_operations: 2
+                effective: Some(true),
+                public_operations: Some(2)
             }
         );
-        assert_eq!(count(mixed_document(Some(serde_json::json!([]))), true).public_operations, 2);
+        assert_eq!(
+            count(mixed_document(Some(serde_json::json!([]))), true).public_operations,
+            Some(2)
+        );
         // An optional requirement leaves the operation public.
         let optional = Some(serde_json::json!([{ "Key": [] }, {}]));
-        assert_eq!(count(mixed_document(optional), true).public_operations, 2);
+        assert_eq!(count(mixed_document(optional), true).public_operations, Some(2));
         // Meaningful only with auth on: 0 when off.
-        assert_eq!(count(mixed_document(None), false), AuthReport::default());
+        assert_eq!(count(mixed_document(None), false), NOTHING_ENFORCED);
     }
 
     #[tokio::test]
@@ -1512,13 +1542,46 @@ mod configured_route_auth_tests {
     }
 
     #[test]
-    fn auth_is_not_effective_until_the_served_snapshot_matches_the_source() {
+    fn coverage_is_unknown_while_the_served_snapshot_does_not_match_the_source() {
+        // The URL changed without a redeploy: the runtime answers 503 until
+        // one, so neither "protected" nor "publicly reachable" is true.
         let mut stale = deployed(Some(document(key_scheme(), None)), true);
         stale.openapi_spec_url = Some("https://specs.example/changed.json".into());
-        assert!(!effective(&stale));
+        assert_eq!(auth_report(&stale), UNKNOWN);
+        let mut no_scheme = deployed(Some(document(serde_json::json!({}), None)), true);
+        no_scheme.openapi_spec_url = Some("https://specs.example/changed.json".into());
+        assert_eq!(auth_report(&no_scheme), UNKNOWN);
         let mut unfetched = deployed(None, true);
         unfetched.openapi_spec_url = Some("https://specs.example/api.json".into());
-        assert!(!effective(&unfetched));
+        assert_eq!(auth_report(&unfetched), UNKNOWN);
+    }
+
+    #[test]
+    fn coverage_is_unknown_for_a_mock_outside_the_shared_runtime() {
+        // An isolated runtime loads the spec itself, and may keep a snapshot
+        // from an earlier shared deploy that the metadata merge left behind.
+        for backend in [serde_json::json!("flyio"), serde_json::json!("cloudflare")] {
+            for document in [
+                document(key_scheme(), None),
+                document(serde_json::json!({}), None),
+            ] {
+                let mut isolated = deployed(Some(document), true);
+                isolated.metadata_json["hosting_backend"] = backend.clone();
+                assert_eq!(auth_report(&isolated), UNKNOWN, "{backend}");
+            }
+            // Even without a spec URL: `mockforge serve` can read the config
+            // itself as the spec.
+            let mut isolated = deployed(None, true);
+            isolated.metadata_json["hosting_backend"] = backend.clone();
+            assert_eq!(auth_report(&isolated), UNKNOWN, "{backend}");
+            // Auth off protects nothing on any runtime.
+            isolated.enforce_auth = false;
+            assert_eq!(auth_report(&isolated), NOTHING_ENFORCED, "{backend}");
+        }
+        // Not deployed yet: no backend recorded.
+        let mut undeployed = deployed(Some(document(key_scheme(), None)), true);
+        undeployed.metadata_json = serde_json::json!({});
+        assert_eq!(auth_report(&undeployed), UNKNOWN);
     }
 
     #[test]
@@ -1526,16 +1589,21 @@ mod configured_route_auth_tests {
         use crate::handlers::hosted_mocks::DeploymentResponse;
         let public = DeploymentResponse::from(deployed(None, true));
         assert!(public.enforce_auth);
-        assert!(!public.auth_effective);
+        assert_eq!(public.auth_effective, Some(false));
         let protected =
             DeploymentResponse::from(deployed(Some(document(key_scheme(), None)), true));
         assert!(protected.enforce_auth);
-        assert!(protected.auth_effective);
-        assert_eq!(protected.public_operation_count, 1);
+        assert_eq!(protected.auth_effective, Some(true));
+        assert_eq!(protected.public_operation_count, Some(1));
         let json = serde_json::to_value(&protected).unwrap();
         assert_eq!(json["auth_effective"], serde_json::json!(true));
         assert_eq!(json["enforce_auth"], serde_json::json!(true));
         assert_eq!(json["public_operation_count"], serde_json::json!(1));
+        let mut isolated = deployed(Some(document(key_scheme(), None)), true);
+        isolated.metadata_json["hosting_backend"] = serde_json::json!("flyio");
+        let json = serde_json::to_value(DeploymentResponse::from(isolated)).unwrap();
+        assert_eq!(json["auth_effective"], serde_json::Value::Null);
+        assert_eq!(json["public_operation_count"], serde_json::Value::Null);
     }
 
     #[tokio::test]

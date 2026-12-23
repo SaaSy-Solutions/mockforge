@@ -13,18 +13,23 @@ interface AuthNotEnforcedNoticeProps {
     enforce_auth?: boolean;
     /** `null` when the registry holds no copy of the spec to read. */
     spec_declares_security?: boolean | null;
-    /** False when auth is on but the spec declares no scheme to require. */
-    auth_effective?: boolean;
+    /**
+     * False when auth is on but the spec declares no scheme to require;
+     * `null` when the registry can't tell (isolated runtime, or a spec
+     * snapshot awaiting redeploy).
+     */
+    auth_effective?: boolean | null;
     /** With auth on, spec operations still served without credentials. */
-    public_operation_count?: number;
+    public_operation_count?: number | null;
   };
   /** The details have room to mention a mock whose spec could not be read. */
   includeUnknown?: boolean;
   /**
-   * The details and the deploy dialog have room to say what auth that is on
-   * leaves reachable without credentials (#1981).
+   * Say what auth that is on leaves reachable without credentials (#1981):
+   * `full` in the details and the deploy dialog, `compact` in the list,
+   * which only flags a mock with no scheme at all.
    */
-  includeCoverage?: boolean;
+  coverage?: 'full' | 'compact';
   /**
    * The registry accepted the change: `active` when it applied in place,
    * `deploying` when the mock is redeploying. Only the not-enforced notice
@@ -33,19 +38,44 @@ interface AuthNotEnforcedNoticeProps {
   onEnforced?: (status: 'active' | 'deploying') => void;
 }
 
+interface CoverageMessage {
+  severity: 'warning' | 'info';
+  text: string;
+}
+
 /** What auth that is on leaves reachable without credentials, if anything. */
-function authCoverageMessage(deployment: AuthNotEnforcedNoticeProps['deployment']): string | null {
+function authCoverageMessage(
+  deployment: AuthNotEnforcedNoticeProps['deployment'],
+  coverage: 'full' | 'compact',
+): CoverageMessage | null {
   if (deployment.enforce_auth !== true) return null;
   // No scheme means nothing is required at all, so a count would be moot.
   if (deployment.auth_effective === false) {
-    return 'Authentication is on, but this mock defines no security scheme, so it is publicly reachable. '
-      + 'Add a scheme to protect it.';
+    return {
+      severity: 'warning',
+      text: coverage === 'compact'
+        ? 'Auth is on, but no security scheme is defined, so this mock is publicly reachable.'
+        : 'Authentication is on, but this mock defines no security scheme, so it is publicly reachable. '
+          + 'Add a scheme to protect it.',
+    };
+  }
+  if (coverage === 'compact') return null;
+  // Unknown is not unprotected: say what the runtime will do, not more.
+  if (deployment.auth_effective === null) {
+    return {
+      severity: 'info',
+      text: "Auth coverage can't be checked for this mock here. "
+        + "Its configured routes require the spec's declared credentials when it runs.",
+    };
   }
   const open = deployment.public_operation_count ?? 0;
   if (open <= 0) return null;
-  return open === 1
-    ? '1 operation your spec marks public is still reachable without credentials.'
-    : `${open} operations your spec marks public are still reachable without credentials.`;
+  return {
+    severity: 'warning',
+    text: open === 1
+      ? '1 operation your spec marks public is still reachable without credentials.'
+      : `${open} operations your spec marks public are still reachable without credentials.`,
+  };
 }
 
 
@@ -57,7 +87,7 @@ function authCoverageMessage(deployment: AuthNotEnforcedNoticeProps['deployment'
 export function AuthNotEnforcedNotice({
   deployment,
   includeUnknown = false,
-  includeCoverage = false,
+  coverage,
   onEnforced,
 }: AuthNotEnforcedNoticeProps) {
   const [saving, setSaving] = useState(false);
@@ -70,11 +100,18 @@ export function AuthNotEnforcedNotice({
   // machine keeps serving, possibly without the check, so "on" is unconfirmed.
   const unconfirmed = deployment.enforce_auth === true
     && (deployment.status === 'failed' || deployment.status === 'deploying');
-  const coverage = includeCoverage && !unconfirmed ? authCoverageMessage(deployment) : null;
-  if (coverage) {
+  const message = coverage && !unconfirmed ? authCoverageMessage(deployment, coverage) : null;
+  if (message && coverage === 'compact') {
     return (
-      <Alert severity="warning" sx={{ my: 1, maxWidth: 560 }}>
-        <div>{coverage}</div>
+      <Alert severity={message.severity} sx={{ mt: 0.5, py: 0, maxWidth: 360, fontSize: '0.75rem' }}>
+        {message.text}
+      </Alert>
+    );
+  }
+  if (message) {
+    return (
+      <Alert severity={message.severity} sx={{ my: 1, maxWidth: 560 }}>
+        <div>{message.text}</div>
         <a href={`${CLOUD_DOCS_URL}#auth-enforcement`} target="_blank" rel="noopener noreferrer" className="text-xs underline">
           Learn more
         </a>

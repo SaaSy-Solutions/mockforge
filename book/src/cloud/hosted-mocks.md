@@ -46,6 +46,14 @@ Each hosted mock has a setting, `enforce_auth`, that decides whether calls must 
 
 The mock checks that a credential is **present**. It does not check that its value is valid, so any API key works.
 
+What auth that is on covers:
+
+- **Spec operations** follow the spec's own `security`. An operation the spec marks public still answers without credentials; the mock's details say how many there are.
+- **Routes defined in your mock's config** require the credentials your spec's top-level `security` asks for (or, if it sets none, any scheme the spec declares), even if the spec marks operations public.
+- A configured `GET` or `HEAD` `/health/live` stays open for the platform's health probe.
+- If the spec declares no security scheme, nothing is required. The mock's row and details warn that it is publicly reachable.
+- For a mock on an isolated runtime, MockForge Cloud can't check the spec the mock loads, so its details say coverage can't be checked here.
+
 New mocks have the setting on, unless you clear **Require the API credentials declared in the spec** when you deploy. **Mocks created before the setting existed have it off**, so that calls that already worked would not start failing.
 
 To turn it on for an existing mock, open **Hosted Mocks** and press **Turn on auth** on the mock. What happens next depends on where the mock runs:

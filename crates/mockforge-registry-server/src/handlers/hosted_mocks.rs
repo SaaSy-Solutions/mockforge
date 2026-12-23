@@ -3245,12 +3245,14 @@ pub struct DeploymentResponse {
     pub spec_declares_security: Option<bool>,
     /// Whether `enforce_auth` protects anything: true only when the served
     /// spec snapshot declares a credential to require (#1981). False with
-    /// auth on means the mock is publicly reachable.
-    pub auth_effective: bool,
+    /// auth on means the mock is publicly reachable. `null` when unknown: a
+    /// mock outside the shared runtime, or a snapshot that doesn't match the
+    /// spec source until the next deploy.
+    pub auth_effective: Option<bool>,
     /// With auth on, how many of the served spec's operations still answer
     /// without credentials because the spec marks them public (#1981).
-    /// Always 0 with auth off, or without a current spec snapshot.
-    pub public_operation_count: usize,
+    /// 0 with auth off; `null` when `auth_effective` is.
+    pub public_operation_count: Option<usize>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }

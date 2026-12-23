@@ -4095,6 +4095,8 @@ pub fn create_registry_from_json(json: Value) -> Result<OpenApiRouteRegistry> {
 }
 
 #[cfg(test)]
+mod declared_credentials_tests;
+#[cfg(test)]
 mod hosted_override_tests;
 #[cfg(test)]
 mod parameter_lookup_tests;

@@ -163,10 +163,12 @@ interface Deployment {
   /**
    * Whether enforce_auth protects anything: false when the served spec
    * declares no security scheme, so the mock is publicly reachable (#1981).
+   * `null` when the registry can't tell: an isolated runtime, or a spec
+   * snapshot awaiting redeploy.
    */
-  auth_effective?: boolean;
+  auth_effective?: boolean | null;
   /** With auth on, spec operations still served without credentials. */
-  public_operation_count?: number;
+  public_operation_count?: number | null;
   created_at: string;
   updated_at: string;
 }
@@ -1660,7 +1662,7 @@ export const HostedMocksPage: React.FC = () => {
                             {deployment.description}
                           </Typography>
                         )}
-                        <AuthNotEnforcedNotice deployment={deployment} onEnforced={loadDeployments} />
+                        <AuthNotEnforcedNotice deployment={deployment} coverage="compact" onEnforced={loadDeployments} />
                         {deployment.service_id && deployment.service_name && (
                           <Box sx={{ mt: 0.75, display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: 0.75 }}>
                             <RouterLink
@@ -1928,7 +1930,7 @@ export const HostedMocksPage: React.FC = () => {
               {t('hostedMocks.auth.toggleHelp')}
             </Typography>
             {/* Without a spec nothing is declared, so auth would protect nothing. */}
-            <AuthNotEnforcedNotice includeCoverage deployment={{
+            <AuthNotEnforcedNotice coverage="full" deployment={{
               id: '',
               name: formData.name,
               status: 'pending',
@@ -2148,7 +2150,7 @@ export const HostedMocksPage: React.FC = () => {
                     </Typography>
                   )}
 
-                  <AuthNotEnforcedNotice deployment={selectedDeployment} includeUnknown includeCoverage
+                  <AuthNotEnforcedNotice deployment={selectedDeployment} includeUnknown coverage="full"
                     onEnforced={(status) => {
                       const id = selectedDeployment.id;
                       setSelectedDeployment(previous => previous?.id === id
