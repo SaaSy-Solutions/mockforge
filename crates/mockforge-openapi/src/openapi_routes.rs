@@ -2875,8 +2875,12 @@ pub fn public_operation_count(spec: Arc<OpenApiSpec>) -> usize {
 /// such as a mock's configured routes (#1981), with the same presence check,
 /// 401 status, body and `WWW-Authenticate` challenge the spec's own routes
 /// use. GET and HEAD requests to [`PLATFORM_PROBE_PATHS`] pass unchecked.
-/// Returns the router unchanged when the spec declares no credential.
+/// Returns the router unchanged when the spec declares no credential, or
+/// when it has no routes: a mock may serve its spec alone.
 pub fn require_declared_credentials(router: Router, spec: Arc<OpenApiSpec>) -> Router {
+    if !router.has_routes() {
+        return router;
+    }
     let Some(security) = declared_credentials(&spec) else {
         return router;
     };

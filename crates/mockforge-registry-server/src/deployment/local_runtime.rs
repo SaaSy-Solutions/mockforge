@@ -1539,6 +1539,21 @@ mod configured_route_auth_tests {
     }
 
     #[tokio::test]
+    async fn a_spec_only_mock_builds_and_enforces_with_no_configured_routes() {
+        let router = build_router(
+            serde_json::from_value(serde_json::json!({})).unwrap(),
+            Some(key_spec(true)),
+            true,
+            &HashMap::new(),
+            1024,
+        )
+        .unwrap();
+        assert_eq!(get(&router, "/secure", None).await.status(), StatusCode::UNAUTHORIZED);
+        let keyed = get(&router, "/secure", Some(("X-API-Key", "any"))).await;
+        assert_eq!(keyed.status(), StatusCode::OK);
+    }
+
+    #[tokio::test]
     async fn a_mock_without_declared_credentials_has_nothing_to_require() {
         // No spec: no credential is declared, as for a spec operation without
         // `security`, so enforcement has nothing to check.
