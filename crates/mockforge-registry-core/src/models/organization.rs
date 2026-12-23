@@ -443,7 +443,7 @@ impl Plan {
 /// Limits that never stay finite for a billing-exempt organization, even on
 /// Team, which bounds them. Every reader treats `-1` as unlimited.
 #[cfg(feature = "postgres")]
-const EXEMPT_UNLIMITED_KEYS: [&str; 19] = [
+const EXEMPT_UNLIMITED_KEYS: [&str; 20] = [
     "max_collaborators",
     "max_environments",
     "requests_per_30d",
@@ -463,6 +463,7 @@ const EXEMPT_UNLIMITED_KEYS: [&str; 19] = [
     "max_plugin_invoke_ms_per_month",
     "max_plugin_memory_mb",
     "max_projects",
+    "max_hosted_mocks",
 ];
 
 /// Limits for a billing-exempt organization: Team with every quota and count
@@ -552,7 +553,9 @@ fn get_default_limits(plan: Plan) -> serde_json::Value {
             "max_publisher_keys": -1, // unlimited
             "ai_tokens_per_month": 1000000,
             "hosted_mocks": true,
-            "max_hosted_mocks": -1, // unlimited
+            // Bounded since #1985: each paid hosted mock can be a Fly machine.
+            // Raise one org's cap with an admin quota override.
+            "max_hosted_mocks": 10,
             "mock_request_body_mb": 50, // 50 MB request body cap per hosted mock
             "mock_rps_limit": 1000, // 1000 RPS per hosted mock
             "runner_seconds_per_month": 300000, // 5000 runner-minutes/month
@@ -893,7 +896,7 @@ mod tests {
         assert_eq!(limits["max_scenarios_published"], -1); // unlimited
         assert_eq!(limits["ai_tokens_per_month"], 1000000);
         assert_eq!(limits["hosted_mocks"], true);
-        assert_eq!(limits["max_hosted_mocks"], -1); // unlimited
+        assert_eq!(limits["max_hosted_mocks"], 10);
         assert_eq!(limits["mock_request_body_mb"], 50);
         assert_eq!(limits["mock_rps_limit"], 1000);
     }
