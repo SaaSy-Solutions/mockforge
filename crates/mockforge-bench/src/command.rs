@@ -5987,7 +5987,7 @@ mod tests {
         assert_eq!(v["files"][0]["sent"]["projected_over_run"], 1578.95);
         assert!(v["note"].as_str().unwrap().contains("rounded to 2 decimal places"));
         let rate = TrafficProjectionRate {
-            rate: crate::k6_gen::ArrivalRate::RequestsPerSecond(100),
+            rate: RequestsPerSecond(100),
             requests_per_iteration: 19,
         };
         assert_eq!(
@@ -6055,7 +6055,7 @@ mod tests {
 
     /// A generate-only command over `RATE_SPEC` against a closed local port
     /// (the pre-flight probe fails fast and falls back to its heuristic).
-    fn rate_command(dir: &std::path::Path, rate: crate::k6_gen::ArrivalRate) -> BenchCommand {
+    fn rate_command(dir: &Path, rate: crate::k6_gen::ArrivalRate) -> BenchCommand {
         let spec = dir.join("users.json");
         std::fs::write(&spec, RATE_SPEC).unwrap();
         let mut cmd = sample_bench_command();
@@ -6065,8 +6065,8 @@ mod tests {
         cmd.generate_only = true;
         cmd.duration = "10s".to_string();
         match rate {
-            crate::k6_gen::ArrivalRate::RequestsPerSecond(r) => cmd.target_rps = Some(r),
-            crate::k6_gen::ArrivalRate::IterationsPerSecond(i) => cmd.target_ips = Some(i),
+            RequestsPerSecond(r) => cmd.target_rps = Some(r),
+            IterationsPerSecond(i) => cmd.target_ips = Some(i),
         }
         cmd
     }
@@ -6077,7 +6077,7 @@ mod tests {
         assert!(script.contains(&format!("timeUnit: '{time_unit_secs}s',")), "{script}");
     }
 
-    async fn crud_requests_per_iteration(spec: &std::path::Path) -> u64 {
+    async fn crud_requests_per_iteration(spec: &Path) -> u64 {
         let parser = SpecParser::from_file(spec).await.unwrap();
         let flows = CrudFlowDetector::detect_flows(&parser.get_operations());
         let steps: u64 = flows.iter().map(|f| f.steps.len() as u64).sum();
