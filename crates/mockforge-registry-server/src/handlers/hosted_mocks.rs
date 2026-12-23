@@ -3,6 +3,7 @@
 //! Provides endpoints for deploying, managing, and monitoring cloud-hosted mock services
 
 pub mod service_deployment;
+mod spec_security;
 pub mod workspace;
 
 use axum::{
@@ -612,6 +613,9 @@ pub struct RedeployRequest {
     pub config_json: Option<serde_json::Value>,
     /// Updated spec URL
     pub openapi_spec_url: Option<String>,
+    /// Turn enforcement of the spec's declared credentials on or off. Omitted
+    /// keeps the stored choice, which is off for mocks older than the setting.
+    pub enforce_auth: Option<bool>,
     /// Service route hash written when the redeploy was rebuilt from a
     /// service. Internal only: clients cannot supply it in the request body.
     #[serde(skip)]
@@ -717,6 +721,7 @@ pub async fn redeploy_deployment(
     if request.config_json.is_some()
         || request.openapi_spec_url.is_some()
         || request.service_revision.is_some()
+        || request.enforce_auth.is_some()
     {
         let mut query = String::from("UPDATE hosted_mocks SET updated_at = NOW()");
         let mut param_count = 0;
@@ -740,6 +745,10 @@ pub async fn redeploy_deployment(
             param_count += 1;
             query.push_str(&format!(", service_revision = ${}", param_count));
         }
+        if request.enforce_auth.is_some() {
+            param_count += 1;
+            query.push_str(&format!(", enforce_auth = ${}", param_count));
+        }
         param_count += 1;
         query.push_str(&format!(" WHERE id = ${}", param_count));
 
@@ -749,6 +758,7 @@ pub async fn redeploy_deployment(
         let config_json = request.config_json.clone();
         let openapi_spec_url = request.openapi_spec_url.clone();
         let service_revision = request.service_revision.clone();
+        let enforce_auth = request.enforce_auth;
         crate::store::with_org_context(state.db.runtime_pool(), org_ctx.org_id, move |tx| {
             Box::pin(async move {
                 let mut q = sqlx::query(&query);
@@ -760,6 +770,9 @@ pub async fn redeploy_deployment(
                 }
                 if let Some(ref revision) = service_revision {
                     q = q.bind(revision);
+                }
+                if let Some(enforce) = enforce_auth {
+                    q = q.bind(enforce);
                 }
                 q = q.bind(deployment_id);
                 q.execute(&mut **tx).await.map(|_| ()).map_err(Into::into)
@@ -936,6 +949,7 @@ pub async fn redeploy_deployment_from_service(
         Some(Json(RedeployRequest {
             config_json: Some(config_json),
             openapi_spec_url: None,
+            enforce_auth: None,
             service_revision: Some(service_revision),
         })),
     )
@@ -2889,6 +2903,11 @@ pub struct DeploymentResponse {
     /// UI can display and (eventually) edit it without reparsing config_json.
     pub upstream_url: Option<String>,
     pub stateful: bool,
+    /// Whether calls must carry the credentials the spec declares.
+    pub enforce_auth: bool,
+    /// Whether the deployed spec requires credentials on any operation.
+    /// `null` when the registry holds no copy of the spec to read.
+    pub spec_declares_security: Option<bool>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
@@ -2900,6 +2919,8 @@ impl From<HostedMock> for DeploymentResponse {
         let enabled_protocols = mock.enabled_protocols();
         let upstream_url = mock.upstream_url();
         let stateful = mock.stateful;
+        let enforce_auth = mock.enforce_auth;
+        let spec_declares_security = spec_security::declared(&mock);
         Self {
             workspace_id: None,
             service_id: mock.service_id,
@@ -2922,6 +2943,8 @@ impl From<HostedMock> for DeploymentResponse {
             enabled_protocols,
             upstream_url,
             stateful,
+            enforce_auth,
+            spec_declares_security,
             created_at: mock.created_at,
             updated_at: mock.updated_at,
         }
