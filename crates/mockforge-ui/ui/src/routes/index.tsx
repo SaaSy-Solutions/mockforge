@@ -521,7 +521,7 @@ const routeTable: Array<RouteConfig & { navId?: string }> = [
   { path: '/waitlist', element: <WaitlistPage /> },
 
   // SSO OAuth/SAML callback — public; user is unauthenticated on arrival.
-  // AuthGuard bypasses auth checks for /auth/sso/callback via PUBLIC_PREFIXES.
+  // AuthGuard bypasses auth checks for /auth/sso/callback via utils/publicPaths.ts.
   { path: '/auth/sso/callback', element: <SsoCallbackPage /> },
 ];
 

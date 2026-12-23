@@ -25,7 +25,7 @@ const SSO_ERROR_MESSAGES: Record<string, string> = {
  * into the app. This ensures auto-refresh, axios/fetch auth headers, and the
  * localStorage sync subscriber all fire exactly as they do on a normal login.
  *
- * This route MUST be listed in AuthGuard's PUBLIC_PREFIXES so the user
+ * This route MUST be listed in utils/publicPaths.ts so the user
  * can land here before they are authenticated.
  */
 export function SsoCallbackPage() {

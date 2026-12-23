@@ -3,6 +3,7 @@ import { useLocation } from 'react-router-dom';
 import { useAuthStore } from '../../stores/useAuthStore';
 import { LoginForm } from './LoginForm';
 import { isCloudMode } from '../../utils/cloudMode';
+import { isPublicPath, restoresSession } from '../../utils/publicPaths';
 
 interface AuthGuardProps {
   children: React.ReactNode;
@@ -20,23 +21,9 @@ interface AuthGuardProps {
  */
 const SELF_AUTHED_PREFIXES = isCloudMode() ? [] : ['/registry-login', '/registry-admin'];
 
-// Public pages that render without any auth check — pricing, support,
-// verification landings, and the SSO callback (user is not yet authenticated when
-// the IdP redirects back here). These render the same shell (via AuthGuard passing
-// through) but don't require an authenticated user. Legal documents (/legal/*)
-// are routed in App.tsx outside AuthGuard and AppShell entirely.
-const PUBLIC_PREFIXES = [
-  '/pricing',
-  '/faq',
-  '/support',
-  '/verify-email',
-  '/waitlist',
-  '/auth/sso/callback',
-];
-
 export function AuthGuard({ children, requiredRole }: AuthGuardProps) {
   const location = useLocation();
-  const { isAuthenticated, user, isLoading, checkAuth } = useAuthStore();
+  const { isAuthenticated, user, token, isLoading, checkAuth } = useAuthStore();
   const [hasCheckedAuth, setHasCheckedAuth] = useState(false);
 
   // Bypass: let the registry-admin pages handle their own auth.
@@ -45,24 +32,27 @@ export function AuthGuard({ children, requiredRole }: AuthGuardProps) {
   );
 
   // Public pages (legal, pricing, etc.) render without requiring auth.
-  const isPublic = PUBLIC_PREFIXES.some((p) =>
-    location.pathname.startsWith(p),
-  );
+  const isPublic = isPublicPath(location.pathname);
+
+  // A public page needs no session, but a returning user should see it inside
+  // the app. Only what the browser remembers of a session makes it wait.
+  const restoring =
+    isPublic && !isAuthenticated && !!(user || token) && restoresSession(location.pathname);
 
   // Check authentication on mount (always called — React hooks
   // must not be conditional). The check is skipped for self-authed
   // paths in the render logic below, not here.
   useEffect(() => {
-    if (!isSelfAuthed && !isPublic) {
+    if (!isSelfAuthed && (!isPublic || restoring)) {
       checkAuth().finally(() => setHasCheckedAuth(true));
     } else {
       setHasCheckedAuth(true);
     }
-  }, [checkAuth, isSelfAuthed, isPublic]);
+  }, [checkAuth, isSelfAuthed, isPublic, restoring]);
 
   // Registry-admin pages carry their own JWT auth — render them
   // directly without waiting for the SaaS auth check.
-  if (isSelfAuthed || isPublic) {
+  if (isSelfAuthed || (isPublic && (!restoring || hasCheckedAuth))) {
     return <>{children}</>;
   }
 
