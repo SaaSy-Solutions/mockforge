@@ -29,7 +29,7 @@ import { isCloudMode } from '../../utils/cloudMode';
 import { docsUrl } from '../../utils/docsLinks';
 
 // Kept in step with the registry's FAQ (handlers/faq.rs), which /faq shows.
-const cloudFaqs = [
+const cloudFaqs: Faq[] = [
   {
     question: 'Which plans include hosted mocks?',
     answer: 'Free, Pro and Team: 1 mock on Free, 3 on Pro, unlimited on Team, with 10,000 / 250,000 / 1,000,000 requests a month.',
@@ -48,13 +48,61 @@ const cloudFaqs = [
   },
 ];
 
+interface Faq {
+  question: string;
+  answer: string;
+  /** Needs a self-hosted MockForge; left out of the cloud app like its pages. */
+  localOnly?: boolean;
+}
+
+// Questions about working in the app, which apply in both modes unless marked.
+const appFaqs: Faq[] = [
+  {
+    question: 'How do I create a new workspace?',
+    answer: 'Navigate to the Workspaces page and click the "New Workspace" button. Fill in the required details and click "Create".',
+  },
+  {
+    question: 'How do I import fixtures from OpenAPI/Swagger?',
+    answer: 'Go to the Import page, select "OpenAPI/Swagger" as the source, upload your spec file or provide a URL, and click "Import".',
+  },
+  {
+    question: 'What are chains and how do I use them?',
+    answer: 'Chains allow you to link multiple mock responses together in sequence. Create a chain in the Chains page and define the order of responses.',
+  },
+  {
+    question: 'How do I view real-time logs?',
+    answer: 'Visit the Logs page where you can see live request/response logs. Use filters to narrow down specific requests or services.',
+  },
+  {
+    question: 'Can I export my workspace configuration?',
+    answer: 'Yes! Go to the Workspaces page, select your workspace, and use the export option to download your configuration.',
+    // Export writes to a path on the machine running MockForge.
+    localOnly: true,
+  },
+];
+
+/**
+ * The FAQ groups the dialog shows. Cloud mode leads with the cloud questions
+ * under their own heading and drops self-hosted-only ones, as the sidebar
+ * drops self-hosted-only pages.
+ */
+export function helpFaqGroups(cloud: boolean): { title: string; faqs: Faq[] }[] {
+  if (!cloud) return [{ title: 'Frequently Asked Questions', faqs: appFaqs }];
+  return [
+    { title: 'MockForge Cloud', faqs: cloudFaqs },
+    { title: 'Workspaces and pages', faqs: appFaqs.filter((faq) => !faq.localOnly) },
+  ];
+}
+
 interface HelpSupportProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
 }
 
 export function HelpSupport({ open, onOpenChange }: HelpSupportProps) {
-  const [activeTab, setActiveTab] = useState('quickstart');
+  const cloud = isCloudMode();
+  // The Quick Start walks through a self-hosted setup, so cloud opens on the FAQ.
+  const [activeTab, setActiveTab] = useState(cloud ? 'faq' : 'quickstart');
   const isMac = navigator.userAgent.toUpperCase().indexOf('MAC') >= 0;
   const modKey = isMac ? '⌘' : 'Ctrl';
 
@@ -64,29 +112,7 @@ export function HelpSupport({ open, onOpenChange }: HelpSupportProps) {
     { keys: 'Shift + ?', description: 'Open Help & Support' },
   ];
 
-  const faqs = [
-    ...(isCloudMode() ? cloudFaqs : []),
-    {
-      question: 'How do I create a new workspace?',
-      answer: 'Navigate to the Workspaces page and click the "New Workspace" button. Fill in the required details and click "Create".',
-    },
-    {
-      question: 'How do I import fixtures from OpenAPI/Swagger?',
-      answer: 'Go to the Import page, select "OpenAPI/Swagger" as the source, upload your spec file or provide a URL, and click "Import".',
-    },
-    {
-      question: 'What are chains and how do I use them?',
-      answer: 'Chains allow you to link multiple mock responses together in sequence. Create a chain in the Chains page and define the order of responses.',
-    },
-    {
-      question: 'How do I view real-time logs?',
-      answer: 'Visit the Logs page where you can see live request/response logs. Use filters to narrow down specific requests or services.',
-    },
-    {
-      question: 'Can I export my workspace configuration?',
-      answer: 'Yes! Go to the Workspaces page, select your workspace, and use the export option to download your configuration.',
-    },
-  ];
+  const faqGroups = helpFaqGroups(cloud);
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -104,11 +130,13 @@ export function HelpSupport({ open, onOpenChange }: HelpSupportProps) {
 
         <TabsProvider value={activeTab} onValueChange={setActiveTab}>
           <Tabs value={activeTab} onValueChange={setActiveTab} className="w-full">
-            <TabsList className="grid w-full grid-cols-3 bg-muted">
-              <TabsTrigger value="quickstart" className="flex items-center gap-2 text-foreground data-[state=active]:text-foreground data-[state=active]:bg-card">
-                <Rocket className="h-4 w-4" />
-                <span className="hidden sm:inline">Quick Start</span>
-              </TabsTrigger>
+            <TabsList className={`grid w-full ${cloud ? 'grid-cols-2' : 'grid-cols-3'} bg-muted`}>
+              {!cloud && (
+                <TabsTrigger value="quickstart" className="flex items-center gap-2 text-foreground data-[state=active]:text-foreground data-[state=active]:bg-card">
+                  <Rocket className="h-4 w-4" />
+                  <span className="hidden sm:inline">Quick Start</span>
+                </TabsTrigger>
+              )}
               <TabsTrigger value="shortcuts" className="flex items-center gap-2 text-foreground data-[state=active]:text-foreground data-[state=active]:bg-card">
                 <Keyboard className="h-4 w-4" />
                 <span className="hidden sm:inline">Shortcuts</span>
@@ -119,7 +147,7 @@ export function HelpSupport({ open, onOpenChange }: HelpSupportProps) {
               </TabsTrigger>
             </TabsList>
 
-            <TabsContent value="quickstart" className="space-y-4 mt-4">
+            {!cloud && <TabsContent value="quickstart" className="space-y-4 mt-4">
               <div className="space-y-6">
                 <div>
                   <h3 className="text-lg font-semibold text-foreground mb-3">
@@ -180,7 +208,7 @@ export function HelpSupport({ open, onOpenChange }: HelpSupportProps) {
                   </div>
                 </div>
               </div>
-            </TabsContent>
+            </TabsContent>}
 
             <TabsContent value="shortcuts" className="space-y-4 mt-4">
               <div className="space-y-4">
@@ -218,28 +246,27 @@ export function HelpSupport({ open, onOpenChange }: HelpSupportProps) {
             </TabsContent>
 
             <TabsContent value="faq" className="space-y-4 mt-4">
-              <div className="space-y-4">
-                <div>
-                  <h3 className="text-lg font-semibold text-foreground mb-3">
-                    Frequently Asked Questions
-                  </h3>
-                </div>
-
-                <div className="space-y-4">
-                  {faqs.map((faq, index) => (
-                    <div
-                      key={index}
-                      className="p-4 bg-muted rounded-lg"
-                    >
-                      <h4 className="font-medium text-foreground mb-2">
-                        {faq.question}
-                      </h4>
-                      <p className="text-sm text-muted-foreground">
-                        {faq.answer}
-                      </p>
-                    </div>
-                  ))}
-                </div>
+              <div className="space-y-6">
+                {faqGroups.map((group) => (
+                  <section key={group.title} aria-label={group.title} className="space-y-4">
+                    <h3 className="text-lg font-semibold text-foreground">
+                      {group.title}
+                    </h3>
+                    {group.faqs.map((faq) => (
+                      <div
+                        key={faq.question}
+                        className="p-4 bg-muted rounded-lg"
+                      >
+                        <h4 className="font-medium text-foreground mb-2">
+                          {faq.question}
+                        </h4>
+                        <p className="text-sm text-muted-foreground">
+                          {faq.answer}
+                        </p>
+                      </div>
+                    ))}
+                  </section>
+                ))}
               </div>
             </TabsContent>
           </Tabs>
@@ -293,7 +320,7 @@ export function HelpSupport({ open, onOpenChange }: HelpSupportProps) {
               className="flex items-center gap-1 text-muted-foreground hover:text-orange-600 dark:hover:text-orange-400 transition-colors"
             >
               <Book className="h-4 w-4" />
-              {isCloudMode() ? 'Cloud Docs' : 'API Docs'}
+              {cloud ? 'Cloud Docs' : 'API Docs'}
             </a>
           </div>
           <Button

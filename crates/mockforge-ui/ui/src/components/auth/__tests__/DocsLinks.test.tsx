@@ -56,4 +56,22 @@ describe('documentation links', () => {
     expect(screen.queryByText('Which plans include hosted mocks?')).not.toBeInTheDocument();
     expect(screen.getByText('How do I create a new workspace?')).toBeVisible();
   });
+
+  it('keeps self-hosted help out of the cloud dialog and labels the groups', () => {
+    cloud.enabled = true;
+    const { unmount } = show(<HelpSupport open onOpenChange={vi.fn()} />);
+    // Opens on the FAQ: the Quick Start walks through a self-hosted setup.
+    expect(screen.queryByText('Quick Start')).not.toBeInTheDocument();
+    expect(screen.getByRole('region', { name: 'MockForge Cloud' })).toHaveTextContent('Which plans include hosted mocks?');
+    const general = screen.getByRole('region', { name: 'Workspaces and pages' });
+    expect(general).toHaveTextContent('How do I create a new workspace?');
+    expect(screen.queryByText('Can I export my workspace configuration?')).not.toBeInTheDocument();
+    unmount();
+
+    cloud.enabled = false;
+    show(<HelpSupport open onOpenChange={vi.fn()} />);
+    expect(screen.getByText('Quick Start')).toBeInTheDocument();
+    expect(screen.getByText('Welcome to MockForge!')).toBeVisible();
+    expect(screen.queryByRole('region', { name: 'MockForge Cloud' })).not.toBeInTheDocument();
+  });
 });
