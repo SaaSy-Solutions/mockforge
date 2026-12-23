@@ -202,6 +202,14 @@ async fn a_preflight_at_a_hosted_mock_is_rate_limited_and_costs_no_request() {
         tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
     }
 
+    // An OPTIONS that names no method is answered the same way and counted
+    // once: two in the same second are within the mock's two a second.
+    for n in 0..2 {
+        let bare = client.request(reqwest::Method::OPTIONS, &by_path).send().await.unwrap();
+        assert_eq!(bare.status(), StatusCode::OK, "bare OPTIONS {n}");
+    }
+    tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
+
     // The request a preflight announces is the one that counts.
     let served = client.get(format!("{by_path}/users/1")).send().await.unwrap();
     assert_eq!(served.status(), StatusCode::OK);
@@ -224,53 +232,50 @@ async fn a_preflight_at_a_hosted_mock_is_rate_limited_and_costs_no_request() {
     );
 }
 
-/// A preflight is held to its caller's limit, as a request to any route of
-/// the API is (#1972). The limit the registry runs with comes from
-/// RATE_LIMIT_PER_MINUTE and RATE_LIMIT_PER_USER.
+/// A preflight never spends the registry's API limiter. That limiter's
+/// global budget is shared by every caller of the API, logins and the
+/// dashboard included, and a mock route never spent it: a tenant's browser
+/// app sending preflights to its mock would otherwise refuse every other
+/// tenant's API calls (#1972). Preflights to the API itself are answered
+/// unlimited, as they always were. An `OPTIONS` that names no method is
+/// answered by the CORS layer too, so it is held to the same limits.
 #[tokio::test]
 #[ignore = "requires isolated Postgres and local HTTP listeners"]
-async fn a_burst_of_preflights_from_one_caller_is_rate_limited() {
+async fn preflights_never_spend_the_api_rate_limit() {
     let state = state().await;
     let org = organization(&state, Plan::Free).await;
     let deployment = provision(&state, &org, tiers_document(), false).await;
-    // Three requests a minute for a caller, which is what the burst is to
-    // pass. The mock has no limit of its own here: the registry runs with no
-    // Redis, so the per-caller limit is the only one asked.
-    let registry = serve(mockforge_registry_server::app::create_app(
-        state.clone(),
-        RateLimiterState::with_limits(1_000_000, 3),
-    ))
-    .await;
-    let url = format!("{}/mocks/{}/{}/users/1", registry.url, org.id, deployment.slug);
+    // A global budget of five requests a minute, for every caller at once.
+    let limiter = RateLimiterState::with_limits(5, 5);
+    let registry =
+        serve(mockforge_registry_server::app::create_app(state.clone(), limiter.clone())).await;
     let client = reqwest::Client::new();
+    let urls = [
+        format!("{}/mocks/{}/{}/users/1", registry.url, org.id, deployment.slug),
+        format!("{}/mocks/{}/no-such-mock/users/1", registry.url, org.id),
+        format!("{}/api/v1/auth/login", registry.url),
+    ];
 
-    let mut statuses = Vec::new();
-    let mut limited = None;
-    for _ in 0..10 {
-        let response = client
-            .request(reqwest::Method::OPTIONS, &url)
-            .header("Origin", "https://app.example")
-            .header("Access-Control-Request-Method", "GET")
-            .send()
-            .await
-            .unwrap();
-        let status = response.status();
-        if status == StatusCode::TOO_MANY_REQUESTS && limited.is_none() {
-            limited = Some((
-                response.headers().get("retry-after").cloned(),
-                response.json::<Value>().await.unwrap(),
-            ));
+    for url in &urls {
+        for asks in [true, false] {
+            for _ in 0..20 {
+                let mut request = client
+                    .request(reqwest::Method::OPTIONS, url)
+                    .header("Origin", "https://app.example");
+                if asks {
+                    request = request.header("Access-Control-Request-Method", "POST");
+                }
+                let status = request.send().await.unwrap().status();
+                assert_eq!(status, StatusCode::OK, "{url} asks={asks}");
+            }
         }
-        statuses.push(status);
     }
-    assert_eq!(statuses[2], StatusCode::OK, "{statuses:?}");
-    assert!(
-        statuses[3..].iter().all(|status| *status == StatusCode::TOO_MANY_REQUESTS),
-        "{statuses:?}"
-    );
-    let (retry_after, body) = limited.expect("the burst was rate limited");
-    assert_eq!(retry_after.as_ref().and_then(|value| value.to_str().ok()), Some("60"));
-    assert_eq!(body["error"]["code"], "RATE_LIMIT_EXCEEDED");
+
+    // The whole global budget is still there.
+    for n in 0..5 {
+        assert!(limiter.check_user(&format!("ip:203.0.113.{n}")).await, "request {n}");
+    }
+    assert!(!limiter.check_user("ip:203.0.113.99").await, "the budget is five");
     assert_eq!(requests(&state, org.id).await, 0, "a preflight costs no request");
 }
 

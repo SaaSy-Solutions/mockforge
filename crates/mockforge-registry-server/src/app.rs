@@ -93,10 +93,8 @@ pub fn create_app(state: AppState, rate_limiter: RateLimiterState) -> Router {
         .layer(DefaultBodyLimit::max(max_body_size))
         .layer(cors)
         // The CORS layer answers every OPTIONS request itself, so a preflight
-        // never reaches a layer inside it: its rate limits sit outside it
-        // (#1972). The layer above is outside the one below, which hides the
-        // limiter from it, so the limiter is handed in again here.
-        .layer(axum::Extension(rate_limiter.clone()))
+        // never reaches a layer inside it: the mock's own limit on preflights
+        // sits outside it (#1972). It never spends the API limiter's budget.
         .layer(axum::middleware::from_fn_with_state(
             state.clone(),
             deployment::preflight::limit_preflights,
