@@ -2789,6 +2789,77 @@ pub fn missing_credentials_response(
     Some(response)
 }
 
+/// The credentials a route defined outside the spec must carry when auth is
+/// enforced (#1981). Such a route has no operation-level `security`, so it
+/// takes the spec's top-level `security` when there is one, and otherwise any
+/// one of the spec's `securitySchemes`. `None` when the spec declares neither
+/// (or sets top-level `security: []`): a spec operation without security is
+/// served openly under enforcement too, so there is nothing to require.
+fn configured_route_security(spec: &OpenApiSpec) -> Option<Vec<openapiv3::SecurityRequirement>> {
+    if let Some(global) = spec.spec.security.as_ref() {
+        return (!global.is_empty()).then(|| global.clone());
+    }
+    let any_scheme: Vec<openapiv3::SecurityRequirement> = spec
+        .security_schemes()?
+        .keys()
+        .map(|name| indexmap::IndexMap::from([(name.clone(), Vec::new())]))
+        .collect();
+    (!any_scheme.is_empty()).then_some(any_scheme)
+}
+
+/// Require the spec's declared credentials on routes defined outside the spec,
+/// such as a mock's configured routes (#1981), with the same presence check,
+/// 401 status, body and `WWW-Authenticate` challenge the spec's own routes
+/// use. Requests to `open_paths` (health probes) pass unchecked. Returns the
+/// router unchanged when the spec declares no credential to require.
+pub fn require_declared_credentials(
+    router: Router,
+    spec: Arc<OpenApiSpec>,
+    open_paths: &[&str],
+) -> Router {
+    let Some(security) = configured_route_security(&spec) else {
+        return router;
+    };
+    let operation = openapiv3::Operation {
+        security: Some(security),
+        ..Default::default()
+    };
+    let route = Arc::new(OpenApiRoute::new("GET".into(), "/".into(), operation, spec));
+    let open_paths: Arc<[String]> = open_paths.iter().map(|path| path.to_string()).collect();
+    router.route_layer(axum::middleware::from_fn(
+        move |request: axum::extract::Request, next: axum::middleware::Next| {
+            let route = route.clone();
+            let open_paths = open_paths.clone();
+            async move {
+                let path = request.uri().path();
+                if !open_paths.iter().any(|open| open == path) {
+                    if let Some(response) = missing_credentials_response(
+                        &route,
+                        request.headers(),
+                        request.uri().query(),
+                    ) {
+                        return response;
+                    }
+                }
+                next.run(request).await
+            }
+        },
+    ))
+}
+
+impl OpenApiRouteRegistry {
+    /// Whether requests must carry the spec's declared credentials: the hosted
+    /// flag, or `MOCKFORGE_ENFORCE_AUTH` for a served mock.
+    pub fn enforces_auth(&self) -> bool {
+        self.enforce_auth
+    }
+
+    /// The specification this registry serves, shared.
+    pub fn shared_spec(&self) -> Arc<OpenApiSpec> {
+        self.spec.clone()
+    }
+}
+
 fn missing_security_credential(
     route: &OpenApiRoute,
     headers: &HeaderMap,

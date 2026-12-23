@@ -345,6 +345,16 @@ fn build_router_with_validation_overlay(
             .is_some_and(|spec| spec.all_paths_and_operations().contains_key("/health/live"));
     let mut router =
         mockforge_http::configured_routes::build_configured_routes_router(config.routes, false)?;
+    // Configured routes have no operation security of their own, so when auth
+    // is enforced they require the spec's declared credentials (#1981). The
+    // liveness route stays open for the platform's probe.
+    if let (true, Some(spec)) = (enforce_auth, spec.as_ref()) {
+        router = mockforge_openapi::openapi_routes::require_declared_credentials(
+            router,
+            std::sync::Arc::new(spec.clone()),
+            &["/health/live"],
+        );
+    }
     if let Some(spec) = spec {
         let spec =
             super::validation_overlay::spec_with_validation_overlay(&spec, validation_overlay)?
@@ -1072,6 +1082,128 @@ mod probe_tests {
             probe(&unreachable_pool(), &broken, "/health/live", 1024).await.unwrap_err(),
             StatusCode::SERVICE_UNAVAILABLE
         );
+    }
+}
+
+#[cfg(test)]
+mod configured_route_auth_tests {
+    use super::*;
+    use axum::http::Request as HttpRequest;
+
+    /// A spec whose operation and top-level `security` require an API key.
+    fn key_spec(global: bool) -> mockforge_openapi::OpenApiSpec {
+        let mut document = serde_json::json!({
+            "openapi": "3.0.3",
+            "info": { "title": "Secured", "version": "1" },
+            "paths": {
+                "/secure": { "get": {
+                    "security": [{ "Key": [] }],
+                    "responses": { "200": { "description": "ok" } }
+                } }
+            },
+            "components": { "securitySchemes": {
+                "Key": { "type": "apiKey", "in": "header", "name": "X-API-Key" },
+                "Bearer": { "type": "http", "scheme": "bearer" }
+            } }
+        });
+        if global {
+            document["security"] = serde_json::json!([{ "Key": [] }]);
+        }
+        mockforge_openapi::OpenApiSpec::from_json(document).unwrap()
+    }
+
+    fn config(paths: &[&str]) -> mockforge_core::config::ServerConfig {
+        let routes: Vec<serde_json::Value> = paths
+            .iter()
+            .map(|path| {
+                serde_json::json!({
+                    "path": path, "method": "GET",
+                    "response": { "status": 200, "body": { "configured": true } }
+                })
+            })
+            .collect();
+        serde_json::from_value(serde_json::json!({ "routes": routes })).unwrap()
+    }
+
+    fn router(spec: Option<mockforge_openapi::OpenApiSpec>, enforce_auth: bool) -> Router {
+        build_router(config(&["/configured"]), spec, enforce_auth, &HashMap::new(), 1024).unwrap()
+    }
+
+    async fn get(router: &Router, path: &str, header: Option<(&str, &str)>) -> Response {
+        let mut request = HttpRequest::builder().uri(path);
+        if let Some((name, value)) = header {
+            request = request.header(name, value);
+        }
+        router.clone().oneshot(request.body(Body::empty()).unwrap()).await.unwrap()
+    }
+
+    #[tokio::test]
+    async fn enforced_auth_refuses_anonymous_configured_routes_like_spec_routes() {
+        let router = router(Some(key_spec(true)), true);
+        let spec_route = get(&router, "/secure", None).await;
+        let configured = get(&router, "/configured", None).await;
+        assert_eq!(spec_route.status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(configured.status(), spec_route.status());
+        let body = to_bytes(configured.into_body(), 1024).await.unwrap();
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&body).unwrap(),
+            serde_json::json!({"error":"unauthorized","message":"Missing credential: Key"})
+        );
+    }
+
+    #[tokio::test]
+    async fn enforced_auth_serves_configured_routes_the_declared_credential() {
+        let router = router(Some(key_spec(true)), true);
+        let response = get(&router, "/configured", Some(("X-API-Key", "any"))).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        // The top-level requirement is the key, so another scheme is not enough.
+        let bearer = get(&router, "/configured", Some(("Authorization", "Bearer t"))).await;
+        assert_eq!(bearer.status(), StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn without_top_level_security_configured_routes_take_any_declared_scheme() {
+        let router = router(Some(key_spec(false)), true);
+        let anonymous = get(&router, "/configured", None).await;
+        assert_eq!(anonymous.status(), StatusCode::UNAUTHORIZED);
+        let bearer = get(&router, "/configured", Some(("Authorization", "Bearer t"))).await;
+        assert_eq!(bearer.status(), StatusCode::OK);
+        let key = get(&router, "/configured", Some(("X-API-Key", "any"))).await;
+        assert_eq!(key.status(), StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn auth_off_serves_configured_routes_anonymously() {
+        let router = router(Some(key_spec(true)), false);
+        assert_eq!(get(&router, "/configured", None).await.status(), StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn health_stays_open_under_enforced_auth() {
+        let router = router(Some(key_spec(true)), true);
+        assert_eq!(get(&router, "/health/live", None).await.status(), StatusCode::OK);
+        // A configured liveness route answers the platform probe too.
+        let configured_health = build_router(
+            config(&["/health/live", "/configured"]),
+            Some(key_spec(true)),
+            true,
+            &HashMap::new(),
+            1024,
+        )
+        .unwrap();
+        assert_eq!(get(&configured_health, "/health/live", None).await.status(), StatusCode::OK);
+        assert_eq!(
+            get(&configured_health, "/configured", None).await.status(),
+            StatusCode::UNAUTHORIZED
+        );
+    }
+
+    #[tokio::test]
+    async fn a_mock_without_declared_credentials_has_nothing_to_require() {
+        // No spec: no credential is declared, as for a spec operation without
+        // `security`, so enforcement has nothing to check.
+        let router = router(None, true);
+        assert_eq!(get(&router, "/configured", None).await.status(), StatusCode::OK);
     }
 }
 

@@ -1,5 +1,9 @@
 ## [Unreleased]
 
+### Security
+
+- **[Cloud][Contracts]** "Turn on auth" now covers a hosted mock's configured routes (`routes` in its config), not only the operations of its OpenAPI spec. Those routes answered anonymous requests even with auth on. A configured route has no `security` of its own, so it requires the spec's top-level `security`, or, without one, any one of the spec's `securitySchemes`, with the same presence check and the same 401 the spec's operations give. A mock with no spec, or a spec that declares no scheme, has no credential to require and still serves openly, as a spec operation without `security` does. The liveness route stays open for the platform's probe. `mockforge serve` with `MOCKFORGE_ENFORCE_AUTH` (the Fly runtime) does the same, leaving its health routes open. (#1981)
+
 ## [0.3.256] - 2026-12-21
 
 **Upgrade notes:** The registry server runs eight migrations: the email change tables, `hosted_mocks.enforce_auth` (on for new deployments, set to off for existing ones), `hosted_mock_state`, the service link columns on `hosted_mocks`, `import_history`, `hosted_mock_webhook_secrets`, and a `quota_exhausted` health state. `PATCH /api/v1/users/me` no longer changes the email address; use the confirmed flow under `/api/v1/auth/email/change`. `MOCKFORGE_ENFORCE_AUTH` is new for `mockforge serve` and off by default; a value it does not recognize turns enforcement on. After the registry is deployed, operators of a hosted registry can run the usage repair in `ops/2026-12-probe-inflated-usage`.

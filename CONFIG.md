@@ -376,7 +376,7 @@ All configuration options can be overridden using environment variables.
 | `MOCKFORGE_LATENCY_ENABLED` | Enable latency injection | `true` |
 | `MOCKFORGE_FAILURES_ENABLED` | Enable failure injection | `true` |
 | `MOCKFORGE_OVERRIDES_ENABLED` | Sets `core.overrides_enabled` (not yet read at runtime; `overrides:` rules always apply) | `true` |
-| `MOCKFORGE_ENFORCE_AUTH` | Require the credentials an operation's OpenAPI `security` declares; requests missing them get a 401. Checks presence only, not validity. `1`/`true`/`yes`/`on` to enable, default off; an unrecognized value enforces and logs an error. Hosted mocks set it from the deployment's auth setting | `true` |
+| `MOCKFORGE_ENFORCE_AUTH` | Require the credentials an operation's OpenAPI `security` declares (config-file routes: the spec's top-level `security`, or any of its `securitySchemes`; health routes stay open); requests missing them get a 401. Checks presence only, not validity. `1`/`true`/`yes`/`on` to enable, default off; an unrecognized value enforces and logs an error. Hosted mocks set it from the deployment's auth setting | `true` |
 
 ### AI/RAG Configuration
 

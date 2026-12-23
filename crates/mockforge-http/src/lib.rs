@@ -1781,6 +1781,9 @@ pub async fn build_router_with_chains_and_multi_tenant(
         .map(|route| route.path.clone())
         .collect();
     let mut captured_routes: Vec<RouteInfo> = Vec::new();
+    // The spec whose declared credentials configured routes require when
+    // `MOCKFORGE_ENFORCE_AUTH` is on (#1981).
+    let mut credential_spec: Option<Arc<OpenApiSpec>> = None;
 
     // If an OpenAPI spec is provided, integrate it
     if let Some(ref spec) = spec_path {
@@ -1828,6 +1831,9 @@ pub async fn build_router_with_chains_and_multi_tenant(
                     }
                 }
                 registry = registry.with_overrides(Arc::new(overrides.clone()));
+                if registry.enforces_auth() {
+                    credential_spec = Some(registry.shared_spec());
+                }
 
                 mock_health_paths.extend(
                     registry
@@ -1922,7 +1928,18 @@ pub async fn build_router_with_chains_and_multi_tenant(
 
     if let Some(routes) = route_configs {
         match configured_routes::build_configured_routes_router(routes, template_expand) {
-            Ok(configured_mock_router) => app = app.merge(configured_mock_router),
+            Ok(configured_mock_router) => {
+                // Health probes stay open, as the built-in ones are.
+                let configured_mock_router = match credential_spec {
+                    Some(spec) => mockforge_openapi::openapi_routes::require_declared_credentials(
+                        configured_mock_router,
+                        spec,
+                        &health::HEALTH_PATHS,
+                    ),
+                    None => configured_mock_router,
+                };
+                app = app.merge(configured_mock_router)
+            }
             Err(error) => warn!("Invalid configured HTTP routes: {}", error),
         }
     }
