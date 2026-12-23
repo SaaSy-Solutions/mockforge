@@ -1780,6 +1780,14 @@ pub async fn ingest_runtime_captures(
     for (capture_id, exchange) in &exchanges {
         let req = &exchange.request;
         let resp = exchange.response.as_ref();
+        // A form's body is a query string: its credentials are redacted as a
+        // query's are (#1972).
+        let request_body = match req.body.as_deref() {
+            Some(body) if req.body_encoding == "utf8" => {
+                Some(crate::hosted_capture::redact_stored_form_body(&req.headers, body))
+            }
+            other => other.map(str::to_string),
+        };
         sqlx::query(
             r#"
             INSERT INTO runtime_captures (
@@ -1804,7 +1812,7 @@ pub async fn ingest_runtime_captures(
         .bind(&req.path)
         .bind(req.query_params.as_deref().map(crate::hosted_capture::redact_query))
         .bind(crate::hosted_capture::redact_stored_headers(&req.headers))
-        .bind(req.body.as_ref())
+        .bind(request_body)
         .bind(&req.body_encoding)
         .bind(req.client_ip.as_ref())
         .bind(req.trace_id.as_ref())

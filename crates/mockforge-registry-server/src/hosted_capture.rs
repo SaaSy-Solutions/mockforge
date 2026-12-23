@@ -134,14 +134,25 @@ const CREDENTIAL_QUERY_PARAMETERS: &[&str] = &[
 /// A parameter is matched by name, case-insensitively and after
 /// percent-decoding the name, as the request log's own redaction of a URI
 /// does. The rest of the string is kept as written.
+///
+/// A capture's query may also be a JSON object of names to values: the
+/// recorder stores a broker message's metadata that way. Its members are
+/// matched by the same names, at any depth (#1972).
 pub fn redact_query(query: &str) -> String {
+    if query.trim_start().starts_with('{') {
+        if let Ok(Value::Object(mut fields)) = serde_json::from_str::<Value>(query) {
+            return if redact_credential_members(&mut fields) {
+                Value::Object(fields).to_string()
+            } else {
+                query.to_string()
+            };
+        }
+    }
     query
         .split('&')
         .map(|pair| {
             let name = pair.split('=').next().unwrap_or_default();
-            let credential = CREDENTIAL_QUERY_PARAMETERS
-                .contains(&decode_query_component(name).to_ascii_lowercase().as_str());
-            if credential {
+            if is_credential_parameter(&decode_query_component(name)) {
                 format!("{name}={REDACTED}")
             } else {
                 pair.to_string()
@@ -149,6 +160,65 @@ pub fn redact_query(query: &str) -> String {
         })
         .collect::<Vec<_>>()
         .join("&")
+}
+
+fn is_credential_parameter(name: &str) -> bool {
+    CREDENTIAL_QUERY_PARAMETERS.contains(&name.to_ascii_lowercase().as_str())
+}
+
+/// Replace the value of every member of `fields` named as a credential, and
+/// look inside the others. Whether anything was replaced.
+fn redact_credential_members(fields: &mut serde_json::Map<String, Value>) -> bool {
+    let mut redacted = false;
+    for (name, value) in fields.iter_mut() {
+        if is_credential_parameter(name) {
+            if value.as_str() != Some(REDACTED) {
+                *value = Value::String(REDACTED.to_string());
+                redacted = true;
+            }
+        } else {
+            redacted |= redact_credential_values(value);
+        }
+    }
+    redacted
+}
+
+fn redact_credential_values(value: &mut Value) -> bool {
+    match value {
+        Value::Object(fields) => redact_credential_members(fields),
+        Value::Array(items) => items
+            .iter_mut()
+            .fold(false, |redacted, item| redact_credential_values(item) | redacted),
+        _ => false,
+    }
+}
+
+/// Whether a `Content-Type` is a form's, whose body is a query string
+fn is_form_content_type(value: &str) -> bool {
+    value
+        .split(';')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .eq_ignore_ascii_case("application/x-www-form-urlencoded")
+}
+
+/// A form body as the request log stores it: its credentials redacted by the
+/// names a query's are, when the stored headers say it is a form (#1972).
+/// Any other body is kept as it was.
+pub fn redact_stored_form_body(stored_headers: &str, body: &str) -> String {
+    let Ok(Value::Object(fields)) = serde_json::from_str::<Value>(stored_headers) else {
+        return body.to_string();
+    };
+    let form = fields.iter().any(|(name, value)| {
+        name.eq_ignore_ascii_case("content-type")
+            && value.as_str().is_some_and(is_form_content_type)
+    });
+    if form {
+        redact_query(body)
+    } else {
+        body.to_string()
+    }
 }
 
 /// A stored capture's headers with credentials redacted (#1972).
@@ -184,7 +254,14 @@ pub fn capture_body(headers: &HeaderMap, body: &[u8]) -> Option<String> {
     if !textual {
         return None;
     }
-    Some(String::from_utf8_lossy(&body[..body.len().min(BODY_LIMIT)]).into_owned())
+    let text = String::from_utf8_lossy(&body[..body.len().min(BODY_LIMIT)]).into_owned();
+    // A form's body is a query string, and its credentials are redacted the
+    // same way (#1972).
+    let form = headers
+        .get(axum::http::header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(is_form_content_type);
+    Some(if form { redact_query(&text) } else { text })
 }
 
 pub async fn capture_response_body(response: Response) -> (Response, Option<String>, i64) {
@@ -626,6 +703,66 @@ mod tests {
         assert_eq!(redact_query("token"), format!("token={REDACTED}"));
         assert_eq!(redact_query("token="), format!("token={REDACTED}"));
         assert_eq!(redact_query(""), "");
+    }
+
+    /// A query stored as a JSON object, as the recorder stores a broker
+    /// message's metadata, has its credentials redacted member by member, at
+    /// any depth, by the names a query string's are (#1972).
+    #[test]
+    fn credentials_in_a_json_query_are_redacted() {
+        let stored = r#"{"topic":"orders","partition":3,"API_KEY":"sk-live","headers":{"access_token":"tok","trace":"t1"},"list":[{"signature":"s"}]}"#;
+        let redacted: Value = serde_json::from_str(&redact_query(stored)).unwrap();
+        assert_eq!(
+            redacted,
+            serde_json::json!({
+                "topic": "orders",
+                "partition": 3,
+                "API_KEY": REDACTED,
+                "headers": {"access_token": REDACTED, "trace": "t1"},
+                "list": [{"signature": REDACTED}],
+            })
+        );
+        // Nothing to redact: kept exactly as written.
+        let clean = r#"{"topic":"orders", "key_id":1}"#;
+        assert_eq!(redact_query(clean), clean);
+        // Not JSON after all: read as a query string.
+        assert_eq!(redact_query("{token=abc"), "{token=abc");
+        assert_eq!(redact_query("{x=1&token=abc"), format!("{{x=1&token={REDACTED}"));
+    }
+
+    /// A form's body is a query string, and its credentials are redacted the
+    /// same way, whether the registry captured it or a machine did (#1972).
+    #[test]
+    fn credentials_in_a_form_body_are_redacted() {
+        let body = b"username=ada&password=hunter2&client_secret=cs&remember=1";
+        let mut form = HeaderMap::new();
+        form.insert(
+            axum::http::header::CONTENT_TYPE,
+            "application/x-www-form-urlencoded; charset=utf-8".parse().unwrap(),
+        );
+        let expected =
+            format!("username=ada&password={REDACTED}&client_secret={REDACTED}&remember=1");
+        assert_eq!(capture_body(&form, body).as_deref(), Some(expected.as_str()));
+
+        // A body of another type is kept as it was.
+        let mut json = HeaderMap::new();
+        json.insert(axum::http::header::CONTENT_TYPE, "text/plain".parse().unwrap());
+        assert_eq!(
+            capture_body(&json, body).as_deref(),
+            Some("username=ada&password=hunter2&client_secret=cs&remember=1")
+        );
+
+        // A machine's record: the stored headers say what the body is.
+        let text = std::str::from_utf8(body).unwrap();
+        assert_eq!(
+            redact_stored_form_body(
+                r#"{"Content-Type":"application/x-www-form-urlencoded"}"#,
+                text
+            ),
+            expected
+        );
+        assert_eq!(redact_stored_form_body(r#"{"content-type":"text/plain"}"#, text), text);
+        assert_eq!(redact_stored_form_body("not json", text), text);
     }
 
     /// Headers are redacted where a capture is stored, whoever wrote them
