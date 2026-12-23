@@ -4,6 +4,7 @@ import type { ReactNode } from 'react';
 import { Button } from '../ui/DesignSystem';
 import { AlertTriangle, Home, RotateCcw } from 'lucide-react';
 import { reportError } from '../../services/errorReporting';
+import { isChunkLoadError, reloadForStaleChunk } from '../../utils/chunkReload';
 
 interface FallbackProps {
   error: Error;
@@ -20,6 +21,8 @@ interface State {
   hasError: boolean;
   error?: Error;
   errorInfo?: React.ErrorInfo;
+  /** A stale build's chunk failed to load and the page is reloading. */
+  reloading?: boolean;
 }
 
 export class ErrorBoundary extends Component<Props, State> {
@@ -33,6 +36,12 @@ export class ErrorBoundary extends Component<Props, State> {
   }
 
   componentDidCatch(error: Error, errorInfo: React.ErrorInfo) {
+    // React.lazy keeps the rejected import, so only a reload can load the
+    // page. The reload is guarded so a missing chunk cannot loop.
+    if (isChunkLoadError(error) && reloadForStaleChunk()) {
+      this.setState({ reloading: true });
+      return;
+    }
     logger.error('ErrorBoundary caught an error', error, { componentStack: errorInfo.componentStack });
     this.setState({
       error,
@@ -50,12 +59,21 @@ export class ErrorBoundary extends Component<Props, State> {
 
   componentDidUpdate(previous: Props) {
     if (previous.resetKey !== this.props.resetKey && this.state.hasError) {
-      this.handleRetry();
+      this.reset();
     }
   }
 
   handleRetry = () => {
-    this.setState({ hasError: false, error: undefined, errorInfo: undefined });
+    // Re-rendering would reuse the failed import; fetch the current build.
+    if (isChunkLoadError(this.state.error)) {
+      window.location.reload();
+      return;
+    }
+    this.reset();
+  };
+
+  reset = () => {
+    this.setState({ hasError: false, error: undefined, errorInfo: undefined, reloading: false });
   };
 
   handleGoHome = () => {
@@ -63,6 +81,13 @@ export class ErrorBoundary extends Component<Props, State> {
   };
 
   render() {
+    if (this.state.hasError && this.state.reloading) {
+      return (
+        <div className="flex min-h-[60vh] items-center justify-center p-4" role="status">
+          <p className="text-sm text-muted-foreground">Loading the latest version…</p>
+        </div>
+      );
+    }
     if (this.state.hasError) {
       if (this.props.fallback) {
         // Support both ReactNode and function fallbacks

@@ -2,7 +2,7 @@
  * @jest-environment jsdom
  */
 
-import { render, screen } from '@testing-library/react';
+import { fireEvent, render, screen } from '@testing-library/react';
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { ErrorBoundary } from '../../error/ErrorBoundary';
 import * as errorReporting from '../../../services/errorReporting';
@@ -38,6 +38,30 @@ describe('ErrorBoundary', () => {
     rerender(<ErrorBoundary resetKey="/cloud-recorder"><ThrowError /></ErrorBoundary>);
     expect(screen.getByTestId('working-component')).toBeInTheDocument();
     expect(screen.queryByTestId('error-boundary-fallback')).not.toBeInTheDocument();
+  });
+
+  it('reloads once when a lazy page chunk is gone after a deploy', () => {
+    const reload = vi.fn();
+    vi.spyOn(window, 'location', 'get').mockReturnValue({ ...window.location, reload });
+    window.sessionStorage.clear();
+    const StaleChunk = () => {
+      throw new TypeError('Failed to fetch dynamically imported module: /assets/FAQPage-old.js');
+    };
+
+    const first = render(<ErrorBoundary><StaleChunk /></ErrorBoundary>);
+    expect(reload).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole('status')).toHaveTextContent('Loading the latest version');
+    first.unmount();
+
+    // The reloaded page still cannot load it: show the error, do not loop.
+    render(<ErrorBoundary><StaleChunk /></ErrorBoundary>);
+    expect(reload).toHaveBeenCalledTimes(1);
+    expect(screen.getByTestId('error-boundary-fallback')).toBeInTheDocument();
+
+    // Try Again reloads instead of re-rendering the cached failed import.
+    fireEvent.click(screen.getByRole('button', { name: /try again/i }));
+    expect(reload).toHaveBeenCalledTimes(2);
+    window.sessionStorage.clear();
   });
 
   it('renders children when there are no errors', () => {

@@ -16,6 +16,7 @@ import { registerServiceWorker, unregisterServiceWorker } from './utils/serviceW
 import { I18nProvider } from './i18n/I18nProvider'
 import { initErrorReporting } from './services/errorReporting'
 import { initChartTheme } from './utils/chartTheme'
+import { installChunkReloadHandler } from './utils/chunkReload'
 
 // Lazy load React Query DevTools only in development
 const ReactQueryDevtools = import.meta.env.DEV
@@ -33,6 +34,9 @@ useThemePaletteStore.getState().init();
 // already uses brand colors.
 initChartTheme();
 void initErrorReporting();
+
+// A tab from before a deploy asks for chunks that no longer exist.
+installChunkReloadHandler();
 
 // Always unregister service workers in dev to prevent stale cache issues
 if (import.meta.env.DEV) {
