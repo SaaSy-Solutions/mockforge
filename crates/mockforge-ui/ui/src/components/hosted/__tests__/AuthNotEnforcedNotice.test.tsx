@@ -2,7 +2,8 @@ import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ConfirmationDialog } from '@/components/ui/ConfirmationDialog';
-import { AuthNotEnforcedNotice, turnOnAuthMessage } from '../AuthNotEnforcedNotice';
+import { AuthNotEnforcedNotice } from '../AuthNotEnforcedNotice';
+import { turnOnAuthMessage } from '../turnOnAuthMessage';
 
 const unread = { id: 'dep-1', name: 'Claims', status: 'active', enforce_auth: false, spec_declares_security: null };
 
