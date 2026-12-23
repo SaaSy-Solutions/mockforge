@@ -1224,6 +1224,8 @@ describe('Hosted mock auth enforcement', () => {
     await userEvent.click(await screen.findByRole('button', { name: 'Confirm' }));
 
     await waitFor(() => expect(screen.queryByText(NOTICE)).not.toBeInTheDocument());
+    // Stored but not yet applied: the row says so until the deploy finishes.
+    expect(await row.findByText(/not confirmed while the mock is deploying/)).toBeVisible();
     expect(redeployCalls()).toHaveLength(1);
     expect(JSON.parse(String(redeployCalls()[0][1]?.body))).toEqual({ enforce_auth: true });
   });
@@ -1241,6 +1243,12 @@ describe('Hosted mock auth enforcement', () => {
     const row = await listWith(mock({ status: 'stopped' }));
     expect(row.getByText(NOTICE)).toBeVisible();
     expect(row.getByRole('button', { name: 'Turn on auth for Claims' })).toBeDisabled();
+  });
+
+  it('warns when a redeploy that turned auth on failed', async () => {
+    const row = await listWith(mock({ enforce_auth: true, status: 'failed' }));
+    expect(row.getByText(/not confirmed while the mock is failed/)).toBeVisible();
+    expect(row.getByRole('button', { name: 'Turn on auth for Claims' })).toBeEnabled();
   });
 
   it.each([

@@ -35,7 +35,12 @@ export function AuthNotEnforcedNotice({ deployment, includeUnknown = false, onEn
 
   const declared = deployment.spec_declares_security;
   const unknown = includeUnknown && declared === null;
-  if (deployment.enforce_auth !== false || !(declared || unknown)) return null;
+  // The registry stores enforce_auth before the redeploy that applies it. If
+  // that redeploy is still running or failed, an isolated mock's previous
+  // machine keeps serving, possibly without the check, so "on" is unconfirmed.
+  const unconfirmed = deployment.enforce_auth === true
+    && (deployment.status === 'failed' || deployment.status === 'deploying');
+  if (!(deployment.enforce_auth === false || unconfirmed) || !(declared || unknown)) return null;
 
   // The registry only redeploys a mock in one of these states.
   const canRedeploy = deployment.status === 'active' || deployment.status === 'failed';
@@ -67,9 +72,12 @@ export function AuthNotEnforcedNotice({ deployment, includeUnknown = false, onEn
   return (
     <Alert severity="warning" sx={{ my: 1, maxWidth: 560 }}>
       <div>
-        {unknown
-          ? 'Auth is not enforced on this mock. If its spec declares credentials, calls without them are accepted.'
-          : 'Auth from your spec is not enforced on this mock'}
+        {unconfirmed
+          ? `Auth is on in this mock's settings, but it is not confirmed while the mock is ${deployment.status}. `
+            + 'If this deploy turned auth on, the copy still running may accept calls without credentials.'
+          : unknown
+            ? 'Auth is not enforced on this mock. If its spec declares credentials, calls without them are accepted.'
+            : 'Auth from your spec is not enforced on this mock'}
       </div>
       <div className="mt-1 flex flex-wrap items-center gap-3">
         <Button
@@ -79,13 +87,17 @@ export function AuthNotEnforcedNotice({ deployment, includeUnknown = false, onEn
           disabled={saving || !canRedeploy}
           aria-label={`Turn on auth for ${deployment.name}`}
         >
-          {saving ? 'Turning on…' : 'Turn on auth'}
+          {saving ? 'Turning on…' : unconfirmed ? 'Redeploy with auth' : 'Turn on auth'}
         </Button>
         <a href={`${CLOUD_DOCS_URL}#auth-enforcement`} target="_blank" rel="noopener noreferrer" className="text-xs underline">
           Learn more
         </a>
       </div>
-      {!canRedeploy && <div className="mt-1 text-xs">Available once the mock is active.</div>}
+      {!canRedeploy && (
+        <div className="mt-1 text-xs">
+          {deployment.status === 'deploying' ? 'Available once the deploy finishes.' : 'Available once the mock is active.'}
+        </div>
+      )}
       {error && <div role="alert" className="mt-1 text-xs">{error}</div>}
     </Alert>
   );

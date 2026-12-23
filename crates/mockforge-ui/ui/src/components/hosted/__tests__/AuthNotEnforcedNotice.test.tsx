@@ -49,4 +49,28 @@ describe('AuthNotEnforcedNotice', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Confirm' }));
     await waitFor(() => expect(onEnforced).toHaveBeenCalledWith('active'));
   });
+
+  it.each(['failed', 'deploying'])('keeps warning while auth is on but the mock is %s', (status) => {
+    render(
+      <AuthNotEnforcedNotice
+        deployment={{ ...unread, enforce_auth: true, spec_declares_security: true, status }}
+        onEnforced={vi.fn()}
+      />,
+    );
+    expect(screen.getByText(new RegExp(`not confirmed while the mock is ${status}`))).toBeVisible();
+    const button = screen.getByRole('button', { name: 'Turn on auth for Claims' });
+    expect(button).toHaveTextContent('Redeploy with auth');
+    if (status === 'failed') expect(button).toBeEnabled();
+    else expect(button).toBeDisabled();
+  });
+
+  it('is quiet once a mock with auth on is active', () => {
+    const { container } = render(
+      <AuthNotEnforcedNotice
+        deployment={{ ...unread, enforce_auth: true, spec_declares_security: true, status: 'active' }}
+        onEnforced={vi.fn()}
+      />,
+    );
+    expect(container).toBeEmptyDOMElement();
+  });
 });
