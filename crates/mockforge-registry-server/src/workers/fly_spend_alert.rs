@@ -85,11 +85,15 @@ pub fn start_fly_spend_alert_worker(state: AppState) {
         // Runs on boot too: a replica that starts after a spike should stop it.
         let mut interval = tokio::time::interval(SPEND_STOP_INTERVAL);
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        let mut failures = 0;
         loop {
             interval.tick().await;
-            if let Err(e) = check_spend_stop(stop_state.db.pool(), ceiling_cents, Utc::now()).await
-            {
+            let result = check_spend_stop(stop_state.db.pool(), ceiling_cents, Utc::now()).await;
+            if let Err(e) = &result {
                 error!("fly_spend_alert: spend stop check failed: {e:?}");
+            }
+            if record_check(&mut failures, result.is_ok()) {
+                spend_stop_unchecked_alert(failures);
             }
         }
     });
@@ -104,6 +108,35 @@ pub const SPEND_STOP_ENV: &str = "MOCKFORGE_FLY_SPEND_STOP_USD";
 /// under three days of a full fleet, long before a month's bill can surprise.
 pub const DEFAULT_SPEND_STOP_CENTS: i64 = 25_000;
 const SPEND_STOP_INTERVAL: Duration = Duration::from_secs(15 * 60);
+/// Consecutive failed spend checks (an hour at the 15-minute interval) after
+/// which ops is told the stop is no longer being evaluated.
+const SPEND_STOP_FAILURE_ALERT_AFTER: u32 = 4;
+
+/// Count consecutive failed checks. Returns true on every
+/// [`SPEND_STOP_FAILURE_ALERT_AFTER`]th failure in a row.
+fn record_check(failures: &mut u32, ok: bool) -> bool {
+    if ok {
+        *failures = 0;
+        return false;
+    }
+    *failures = failures.saturating_add(1);
+    *failures % SPEND_STOP_FAILURE_ALERT_AFTER == 0
+}
+
+fn spend_stop_unchecked_alert(failures: u32) {
+    error!(
+        alert = "fly_spend_stop_check_failing",
+        failures,
+        "OPS ALERT: Fly spend stop check keeps failing: the spend ceiling is not being enforced"
+    );
+    fly_capacity::notify_ops(
+        "fly_spend_stop_check_failing",
+        "Fly spend stop check keeps failing",
+        format!(
+            "The platform Fly spend check failed {failures} times in a row, so {SPEND_STOP_ENV} is not being enforced. The live machine ceiling still applies. Check the registry logs for 'spend stop check failed'."
+        ),
+    );
+}
 
 /// The spend stop ceiling in cents, `None` when explicitly turned off.
 fn spend_stop_ceiling_cents() -> Option<i64> {
@@ -139,10 +172,12 @@ pub async fn check_spend_stop(
     let Some(period_start) = period_start_of(now) else {
         return Ok(false);
     };
-    // Owner pool: a platform total spans every org. Deleted rows count for the
-    // part of this month they ran.
+    // Owner pool: a platform total spans every org. Every row that holds (or
+    // held) a Fly machine counts, whatever its status, and deleted rows count
+    // for the part of this month they ran. Only rows the deployer confirmed
+    // never got a machine are left out (see `fly_machine_counted`).
     let deployments = sqlx::query_as::<_, HostedMock>(
-        "SELECT * FROM hosted_mocks WHERE (metadata_json->>'hosting_backend' = 'flyio' OR metadata_json->>'backend' = 'flyio' OR metadata_json ? 'flyio_machine_id') AND (deleted_at IS NULL OR deleted_at >= $1)",
+        "SELECT * FROM hosted_mocks WHERE fly_machine_counted(metadata_json) AND (deleted_at IS NULL OR deleted_at >= $1)",
     )
     .bind(period_start)
     .fetch_all(pool)
@@ -173,8 +208,10 @@ pub async fn check_spend_stop(
 }
 
 /// Month-to-date compute estimate across Fly deployments. Unlike
-/// [`estimate_org_spend_cents`] it counts machines deleted this month for the
-/// hours they existed, and rounds each machine's partial hour up.
+/// [`estimate_org_spend_cents`] it counts every machine, stopped and failed
+/// ones included, from creation (or the start of the month) until deletion,
+/// and rounds each machine's partial hour up. Stopped machines bill less than
+/// this assumes, so the estimate errs high.
 fn estimate_platform_spend_cents(
     deployments: &[HostedMock],
     period_start: DateTime<Utc>,
@@ -182,13 +219,7 @@ fn estimate_platform_spend_cents(
 ) -> i64 {
     let mut total: i64 = 0;
     for d in deployments {
-        let end = match d.deleted_at {
-            Some(deleted) => deleted.min(now),
-            None => match d.status() {
-                DeploymentStatus::Stopped | DeploymentStatus::Failed => continue,
-                _ => now,
-            },
-        };
+        let end = d.deleted_at.map_or(now, |deleted| deleted.min(now));
         let start = d.created_at.max(period_start);
         if start >= end {
             continue;
@@ -563,12 +594,34 @@ mod tests {
             "deleting",
             Some(period + chrono::Duration::hours(10)),
         );
+        // Stopped and failed machines still exist and count in full.
         let stopped = mk_deployment("shared-cpu-1x", period, "stopped", None);
+        let failed =
+            mk_deployment("shared-cpu-1x", period + chrono::Duration::hours(40), "failed", None);
+        // Created last month: only this month's hours count.
+        let older =
+            mk_deployment("shared-cpu-1x", period - chrono::Duration::days(3), "active", None);
         // A partial hour rounds up.
         let fresh =
             mk_deployment("shared-cpu-1x", now - chrono::Duration::minutes(5), "active", None);
-        let spend = estimate_platform_spend_cents(&[running, deleted, stopped, fresh], period, now);
-        assert_eq!(spend, (100 + 10 + 1) * 16);
+        let spend = estimate_platform_spend_cents(
+            &[running, deleted, stopped, failed, older, fresh],
+            period,
+            now,
+        );
+        assert_eq!(spend, (100 + 10 + 100 + 60 + 100 + 1) * 16);
+    }
+
+    #[test]
+    fn spend_check_alerts_after_four_consecutive_failures() {
+        let mut failures = 0;
+        let alerts: Vec<bool> = [
+            false, false, false, false, false, true, false, false, false, false,
+        ]
+        .into_iter()
+        .map(|ok| record_check(&mut failures, ok))
+        .collect();
+        assert_eq!(alerts, [false, false, false, true, false, false, false, false, false, true]);
     }
 
     #[test]
