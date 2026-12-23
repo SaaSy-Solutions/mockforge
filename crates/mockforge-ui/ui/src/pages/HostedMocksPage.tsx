@@ -2129,10 +2129,10 @@ export const HostedMocksPage: React.FC = () => {
                   )}
 
                   <AuthNotEnforcedNotice deployment={selectedDeployment} includeUnknown
-                    onEnforced={() => {
+                    onEnforced={(status) => {
                       const id = selectedDeployment.id;
                       setSelectedDeployment(previous => previous?.id === id
-                        ? { ...previous, enforce_auth: true, status: 'deploying' } : previous);
+                        ? { ...previous, enforce_auth: true, status } : previous);
                       void loadDeployments();
                     }} />
 

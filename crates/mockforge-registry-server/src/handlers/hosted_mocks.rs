@@ -717,6 +717,17 @@ pub async fn redeploy_deployment(
         )));
     }
 
+    // A change that only flips enforce_auth leaves the spec alone, so it must
+    // not load the spec again: an unreachable URL would fail the mock and an
+    // edited document would change its responses without the owner asking.
+    let auth_only = is_auth_only(&request);
+    let in_place = auth_only && applies_auth_in_place(&deployment);
+    if let (true, Some(enforce)) = (in_place, request.enforce_auth) {
+        let mut candidate = deployment.clone();
+        candidate.enforce_auth = enforce;
+        crate::deployment::local_runtime::validate(&candidate).map_err(ApiError::InvalidRequest)?;
+    }
+
     // Update spec if provided
     if request.config_json.is_some()
         || request.openapi_spec_url.is_some()
@@ -782,6 +793,18 @@ pub async fn redeploy_deployment(
         .map_err(|e| ApiError::Internal(anyhow::anyhow!("Failed to update deployment: {}", e)))?;
     }
 
+    // The shared runtime reads enforce_auth from the row on each request and
+    // rebuilds its router when `updated_at` moves, so the mock stays active
+    // and serves its deployed spec with the new setting at once.
+    if in_place {
+        return Ok(Json(serde_json::json!({
+            "id": deployment_id,
+            "status": "active",
+            "enforce_auth": request.enforce_auth,
+            "message": "Auth enforcement updated"
+        })));
+    }
+
     // Update status to deploying
     state
         .store
@@ -798,6 +821,11 @@ pub async fn redeploy_deployment(
     )
     .await
     .ok();
+    let spec_refresh = if auth_only {
+        crate::deployment::orchestrator::SpecRefresh::KeepCurrentSnapshot
+    } else {
+        crate::deployment::orchestrator::SpecRefresh::Fetch
+    };
 
     // Trigger redeployment in background
     let deployment_id_clone = deployment_id;
@@ -859,7 +887,9 @@ pub async fn redeploy_deployment(
         let orchestrator =
             crate::deployment::orchestrator::DeploymentOrchestrator::from_env(owner_pool)
                 .with_storage(storage);
-        if let Err(e) = orchestrator.redeploy_on_backend(&updated_deployment).await {
+        if let Err(e) =
+            orchestrator.redeploy_on_backend_with(&updated_deployment, spec_refresh).await
+        {
             tracing::error!("Redeployment failed for {}: {:#}", deployment_id_clone, e);
             let _ =
                 set_status(DeploymentStatus::Failed, Some(format!("Redeployment failed: {:#}", e)))
@@ -894,6 +924,23 @@ pub async fn redeploy_deployment(
         "status": "deploying",
         "message": "Redeployment initiated"
     })))
+}
+
+/// Whether a redeploy request changes only `enforce_auth`.
+fn is_auth_only(request: &RedeployRequest) -> bool {
+    request.enforce_auth.is_some()
+        && request.config_json.is_none()
+        && request.openapi_spec_url.is_none()
+        && request.service_revision.is_none()
+}
+
+/// An active shared-runtime mock with a current spec snapshot takes an
+/// `enforce_auth` change without redeploying. Other mocks redeploy; isolated
+/// backends load their spec on start.
+fn applies_auth_in_place(deployment: &HostedMock) -> bool {
+    crate::deployment::local_runtime::is_local(deployment)
+        && deployment.status() == DeploymentStatus::Active
+        && crate::deployment::spec_source::snapshot_is_current(deployment)
 }
 
 /// Rebuild a service-linked deployment from the service's current routes and
@@ -992,6 +1039,96 @@ pub async fn get_capabilities(
         plugins: capabilities.plugins,
         protocols_beyond_http: capabilities.protocols_beyond_http,
     })
+}
+
+#[cfg(test)]
+mod enforce_auth_change_tests {
+    use super::*;
+    use axum::{body::Body, http::Request, http::StatusCode};
+    use tower::ServiceExt;
+
+    // The source cannot be fetched: nothing listens on port 1, and the strict
+    // SSRF policy refuses loopback anyway. Only the snapshot can serve it.
+    const UNREACHABLE: &str = "http://127.0.0.1:1/spec.json";
+
+    fn shared_mock_with_snapshot() -> HostedMock {
+        let mut mock = crate::deployment::cloudflare::tests::deployment(
+            &["http"],
+            serde_json::json!({
+                "hosting_backend": "multitenant",
+                "runtime_openapi": {
+                    "openapi": "3.0.0", "info": {"title": "t", "version": "1"},
+                    "components": {"securitySchemes": {"key": {"type": "apiKey", "in": "header", "name": "X-Key"}}},
+                    "security": [{"key": []}],
+                    "paths": {"/claims": {"get": {"responses": {"200": {"description": "ok"}}}}}
+                },
+                "runtime_openapi_source_sha256": crate::deployment::spec_source::fingerprint(UNREACHABLE),
+            }),
+        );
+        mock.config_json = serde_json::json!({});
+        mock.openapi_spec_url = Some(UNREACHABLE.into());
+        mock.enforce_auth = false;
+        mock
+    }
+
+    fn auth_request(enforce: bool) -> RedeployRequest {
+        RedeployRequest {
+            enforce_auth: Some(enforce),
+            ..RedeployRequest::default()
+        }
+    }
+
+    async fn status(mock: &HostedMock) -> StatusCode {
+        let pool = sqlx::PgPool::connect_lazy("postgres://nobody@127.0.0.1:1/none").unwrap();
+        let router = crate::deployment::local_runtime::prepare(&pool, mock, 1024).await.unwrap();
+        let request = Request::builder().uri("/claims").body(Body::empty()).unwrap();
+        router.oneshot(request).await.unwrap().status()
+    }
+
+    #[test]
+    fn only_a_lone_enforce_auth_counts_as_auth_only() {
+        assert!(is_auth_only(&auth_request(true)));
+        assert!(!is_auth_only(&RedeployRequest::default()));
+        let with_url = RedeployRequest {
+            openapi_spec_url: Some("https://specs.example/a.json".into()),
+            ..auth_request(true)
+        };
+        assert!(!is_auth_only(&with_url));
+        let with_config = RedeployRequest {
+            config_json: Some(serde_json::json!({})),
+            ..auth_request(true)
+        };
+        assert!(!is_auth_only(&with_config));
+    }
+
+    #[tokio::test]
+    async fn auth_change_applies_to_the_deployed_snapshot_without_fetching() {
+        let mock = shared_mock_with_snapshot();
+        assert!(applies_auth_in_place(&mock));
+        assert_eq!(status(&mock).await, StatusCode::OK);
+
+        // What the handler checks and then writes: same spec, new flag.
+        let mut enforced = mock.clone();
+        enforced.enforce_auth = true;
+        crate::deployment::local_runtime::validate(&enforced).unwrap();
+        enforced.updated_at += chrono::Duration::seconds(1);
+        assert_eq!(status(&enforced).await, StatusCode::UNAUTHORIZED);
+    }
+
+    #[test]
+    fn mocks_without_a_current_snapshot_or_not_active_redeploy() {
+        let mut stale = shared_mock_with_snapshot();
+        stale.openapi_spec_url = Some("https://specs.example/other.json".into());
+        assert!(!applies_auth_in_place(&stale));
+
+        let mut failed = shared_mock_with_snapshot();
+        failed.status = "failed".into();
+        assert!(!applies_auth_in_place(&failed));
+
+        let mut isolated = shared_mock_with_snapshot();
+        isolated.metadata_json["hosting_backend"] = serde_json::json!("flyio");
+        assert!(!applies_auth_in_place(&isolated));
+    }
 }
 
 #[cfg(test)]
