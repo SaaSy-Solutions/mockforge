@@ -6,6 +6,7 @@ mod account_allowance;
 
 pub mod cleanup;
 pub mod cloudflare;
+pub mod fly_capacity;
 pub mod fly_services;
 pub mod flyio;
 pub mod health_check;

@@ -507,8 +507,14 @@ impl DeploymentOrchestrator {
         } else {
             fly.map_or("multitenant", |_| "flyio")
         };
-        sqlx::query("UPDATE hosted_mocks SET metadata_json = COALESCE(metadata_json, '{}'::jsonb) || jsonb_build_object('hosting_backend', $2::text, 'backend', $2::text) WHERE id = $1 AND org_id = $3")
-            .bind(deployment.id).bind(backend).bind(deployment.org_id).execute(pool).await?;
+        // A Fly machine passes the platform bounds (#1985) under the same lock
+        // creation uses, even when creation predicted another backend or the
+        // spend stop was set since. Other backends release any Fly admission.
+        if fly.is_some() && cf.is_none() {
+            super::fly_capacity::admit_provision(pool, deployment).await?;
+        }
+        sqlx::query("UPDATE hosted_mocks SET metadata_json = (CASE WHEN $2::text = 'flyio' THEN COALESCE(metadata_json, '{}'::jsonb) ELSE COALESCE(metadata_json, '{}'::jsonb) - $4::text END) || jsonb_build_object('hosting_backend', $2::text, 'backend', $2::text) WHERE id = $1 AND org_id = $3")
+            .bind(deployment.id).bind(backend).bind(deployment.org_id).bind(super::fly_capacity::ADMITTED_KEY).execute(pool).await?;
         if let Some(cf) = cf {
             self.deploy_to_cloudflare(cf, deployment).await?;
         } else if let Some(fly) = fly {
@@ -575,6 +581,9 @@ impl DeploymentOrchestrator {
         let cf = self.cloudflare.as_ref().ok_or_else(|| {
             anyhow::anyhow!("Cloudflare is not configured; cannot confirm migration cleanup")
         })?;
+        // Moving to Fly creates a new machine: admit it before the Cloudflare
+        // container is destroyed, so a refusal leaves the mock serving.
+        super::fly_capacity::admit_provision(self.db.as_ref(), deployment).await?;
         cf.destroy(deployment).await?;
         // Persist the new provider before provisioning: a timeout must leave
         // cleanup targeting Fly, without an orphaned Cloudflare container.
