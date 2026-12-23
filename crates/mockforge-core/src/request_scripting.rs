@@ -89,10 +89,15 @@ impl ScriptEngine {
         let script_context_clone = script_context.clone();
 
         let timeout_duration = std::time::Duration::from_millis(timeout_ms);
+        // The same deadline drives the QuickJS interrupt handler, so a runaway
+        // script stops its blocking thread instead of spinning after the
+        // tokio timeout has already returned to the caller. checked_add keeps
+        // an absurd timeout_ms from panicking; tokio's timeout still applies.
+        let deadline = start_time.checked_add(timeout_duration);
         let timeout_result = tokio::time::timeout(
             timeout_duration,
             tokio::task::spawn_blocking(move || {
-                execute_script_in_runtime(&script_clone, &script_context_clone)
+                execute_script_in_runtime(&script_clone, &script_context_clone, deadline)
             }),
         )
         .await;
@@ -115,12 +120,25 @@ impl ScriptEngine {
     }
 }
 
+/// Heap limit for one script runtime. QuickJS fails allocations past this
+/// with an out-of-memory exception instead of growing the host process.
+const SCRIPT_MEMORY_LIMIT_BYTES: usize = 64 * 1024 * 1024;
+
 /// Execute script in a new JavaScript runtime (blocking helper)
 /// This function is used by spawn_blocking to avoid panics
-fn execute_script_in_runtime(script: &str, script_context: &ScriptContext) -> Result<ScriptResult> {
+fn execute_script_in_runtime(
+    script: &str,
+    script_context: &ScriptContext,
+    deadline: Option<std::time::Instant>,
+) -> Result<ScriptResult> {
     // Create JavaScript runtime with proper error handling
     let runtime = Runtime::new()
         .map_err(|e| Error::internal(format!("Failed to create JavaScript runtime: {:?}", e)))?;
+    runtime.set_memory_limit(SCRIPT_MEMORY_LIMIT_BYTES);
+    if let Some(deadline) = deadline {
+        runtime
+            .set_interrupt_handler(Some(Box::new(move || std::time::Instant::now() >= deadline)));
+    }
 
     let context = Context::full(&runtime)
         .map_err(|e| Error::internal(format!("Failed to create JavaScript context: {:?}", e)))?;
@@ -895,6 +913,72 @@ mod tests {
         assert!(result.is_ok() || result.is_err());
     }
 
+    fn far_deadline() -> Option<std::time::Instant> {
+        Some(std::time::Instant::now() + std::time::Duration::from_secs(30))
+    }
+
+    #[test]
+    fn test_runaway_script_is_interrupted_at_deadline() {
+        // Call the blocking helper directly: the tokio timeout alone returns to
+        // the caller but cannot stop the thread; the interrupt handler must.
+        let ctx = create_empty_script_context();
+        let started = std::time::Instant::now();
+        let deadline = Some(started + std::time::Duration::from_millis(100));
+
+        let result = execute_script_in_runtime("while (true) {}", &ctx, deadline);
+
+        assert!(result.is_err(), "runaway script must not complete");
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(10),
+            "interrupt handler did not stop the script, took {:?}",
+            started.elapsed()
+        );
+    }
+
+    #[tokio::test]
+    async fn test_runaway_script_times_out() {
+        let engine = ScriptEngine::new();
+        let ctx = create_empty_script_context();
+
+        let result = engine.execute_script("while (true) {}", &ctx, 100).await;
+
+        assert!(result.is_err(), "runaway script must not complete");
+    }
+
+    #[tokio::test]
+    async fn test_huge_timeout_does_not_overflow_deadline() {
+        let engine = ScriptEngine::new();
+        let ctx = create_empty_script_context();
+
+        let result = engine.execute_script("1 === 1", &ctx, u64::MAX).await;
+
+        assert_eq!(result.unwrap().return_value, Some(json!(true)));
+    }
+
+    #[test]
+    fn test_large_allocation_hits_memory_limit() {
+        let ctx = create_empty_script_context();
+        let deadline = far_deadline();
+
+        // One 128 MiB buffer, twice the runtime limit.
+        let script = "new ArrayBuffer(128 * 1024 * 1024).byteLength > 0";
+        let result = execute_script_in_runtime(script, &ctx, deadline);
+
+        assert!(result.is_err(), "allocation past SCRIPT_MEMORY_LIMIT_BYTES must fail");
+    }
+
+    #[test]
+    fn test_allocation_under_memory_limit_succeeds() {
+        let ctx = create_empty_script_context();
+        let deadline = far_deadline();
+
+        // 8 MiB stays well inside the limit.
+        let script = "new ArrayBuffer(8 * 1024 * 1024).byteLength === 8 * 1024 * 1024";
+        let result = execute_script_in_runtime(script, &ctx, deadline);
+
+        assert_eq!(result.unwrap().return_value, Some(json!(true)));
+    }
+
     #[tokio::test]
     async fn test_script_with_request_context() {
         let engine = ScriptEngine::new();
@@ -1297,7 +1381,7 @@ mod tests {
     #[test]
     fn test_execute_script_in_runtime_success() {
         let ctx = create_empty_script_context();
-        let result = execute_script_in_runtime(r#""hello""#, &ctx);
+        let result = execute_script_in_runtime(r#""hello""#, &ctx, far_deadline());
         assert!(result.is_ok());
         assert_eq!(result.unwrap().return_value, Some(json!("hello")));
     }
@@ -1305,14 +1389,14 @@ mod tests {
     #[test]
     fn test_execute_script_in_runtime_with_context() {
         let ctx = create_full_script_context();
-        let result = execute_script_in_runtime(r#"mockforge.request.method"#, &ctx);
+        let result = execute_script_in_runtime(r#"mockforge.request.method"#, &ctx, far_deadline());
         assert!(result.is_ok());
     }
 
     #[test]
     fn test_execute_script_in_runtime_error() {
         let ctx = create_empty_script_context();
-        let result = execute_script_in_runtime(r#"throw new Error("test");"#, &ctx);
+        let result = execute_script_in_runtime(r#"throw new Error("test");"#, &ctx, far_deadline());
         assert!(result.is_err());
     }
 
