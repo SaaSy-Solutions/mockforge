@@ -508,6 +508,9 @@ enum MachineFailure {
 
 /// How long the registry waits for a machine's answer
 const MACHINE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+/// Shorter than [`MACHINE_TIMEOUT`], so a stalled connect is reported as a
+/// connect failure rather than as a timeout after the request was sent.
+const MACHINE_CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// Answer from the deployment's own machine.
 #[allow(clippy::too_many_arguments)]
@@ -657,7 +660,13 @@ async fn proxy_request(
 ) -> Result<Response, MachineFailure> {
     let before = |status| MachineFailure::Before(Refused::with_status(status));
     let after = |status| MachineFailure::After(Refused::with_status(status));
-    let client = reqwest::Client::new();
+    // A connect stall must fail as a connect error (logged as a refusal the
+    // machine never saw), not as the overall timeout, which reads as "the
+    // machine got it" and leaves the counted request with no log row.
+    let client = reqwest::Client::builder()
+        .connect_timeout(MACHINE_CONNECT_TIMEOUT)
+        .build()
+        .map_err(|_| before(StatusCode::BAD_GATEWAY))?;
 
     // Fast-path: reject obvious oversize bodies before reading them
     if let Some(declared) = headers
