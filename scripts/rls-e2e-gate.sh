@@ -23,6 +23,8 @@
 #                                          #   (RLS inert) to attribute a failure
 #   scripts/rls-e2e-gate.sh rearm          # put it back on the NOBYPASSRLS role
 #   scripts/rls-e2e-gate.sh psql-app       # psql shell as the NOBYPASSRLS role
+#   scripts/rls-e2e-gate.sh fly-limits     # hosted-mock Fly limit DB tests (#1985)
+#                                          #   with the request pool on that role
 #   scripts/rls-e2e-gate.sh down           # tear everything down
 #
 # Attribution matters more than it sounds: several of these E2E suites are
@@ -531,6 +533,17 @@ cmd_test() {
     -- --ignored --nocapture --test-threads=1 "${filters[@]}"
 }
 
+# Hosted-mock limits (#1985) are enforced in SQL that request handlers call
+# on the runtime pool, so run their DB tests with that pool on the
+# NOBYPASSRLS role. They share platform-wide state, hence one thread.
+cmd_fly_limits() {
+  require_tools
+  log "Running hosted mock Fly limit tests with APP_DATABASE_URL on $APP_ROLE"
+  TEST_DATABASE_URL="$OWNER_URL" APP_DATABASE_URL="$APP_URL" \
+    cargo test --locked -p mockforge-registry-server --lib fly_limit_tests \
+    -- --ignored --nocapture --test-threads=1
+}
+
 start_evidence() {
   # Optional for the local dev loop; CI supplies a unique per-run output path.
   [ -n "${EVIDENCE_OUTPUT:-}" ] || return 0
@@ -600,6 +613,7 @@ cmd_all() {
   cmd_up
   start_evidence
   cmd_test || rc=$?
+  cmd_fly_limits || rc=$?
   if [ "$rc" -ne 0 ]; then
     log "E2E failed under RLS — dumping server log tail"
     tail -200 "$SERVER_LOG" || true
@@ -624,6 +638,7 @@ case "${1:-all}" in
   rearm)    shift; cmd_rearm "$@" ;;
   down)     shift; cmd_down "$@" ;;
   psql-app) shift; cmd_psql_app "$@" ;;
+  fly-limits) shift; cmd_fly_limits "$@" ;;
   all)      shift; cmd_all "$@" ;;
-  *)        die "unknown subcommand '$1' (expected: all|up|test|control|rearm|down|psql-app)" ;;
+  *)        die "unknown subcommand '$1' (expected: all|up|test|control|rearm|down|psql-app|fly-limits)" ;;
 esac
