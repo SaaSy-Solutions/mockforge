@@ -3243,6 +3243,16 @@ pub struct DeploymentResponse {
     /// Whether the deployed spec requires credentials on any operation.
     /// `null` when the registry holds no copy of the spec to read.
     pub spec_declares_security: Option<bool>,
+    /// Whether `enforce_auth` protects anything: true only when the served
+    /// spec snapshot declares a credential to require (#1981). False with
+    /// auth on means the mock is publicly reachable. `null` when unknown: a
+    /// mock outside the shared runtime, or a snapshot that doesn't match the
+    /// spec source until the next deploy.
+    pub auth_effective: Option<bool>,
+    /// With auth on, how many of the served spec's operations still answer
+    /// without credentials because the spec marks them public (#1981).
+    /// 0 with auth off; `null` when `auth_effective` is.
+    pub public_operation_count: Option<usize>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
@@ -3256,6 +3266,7 @@ impl From<HostedMock> for DeploymentResponse {
         let stateful = mock.stateful;
         let enforce_auth = mock.enforce_auth;
         let spec_declares_security = spec_security::declared(&mock);
+        let auth = crate::deployment::local_runtime::auth_report(&mock);
         Self {
             workspace_id: None,
             service_id: mock.service_id,
@@ -3280,6 +3291,8 @@ impl From<HostedMock> for DeploymentResponse {
             stateful,
             enforce_auth,
             spec_declares_security,
+            auth_effective: auth.effective,
+            public_operation_count: auth.public_operations,
             created_at: mock.created_at,
             updated_at: mock.updated_at,
         }

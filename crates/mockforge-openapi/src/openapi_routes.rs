@@ -2811,6 +2811,119 @@ pub fn missing_credentials_response(
     Some(response)
 }
 
+/// The paths the hosted platforms probe for liveness, with GET: the
+/// registry's health checker and the Fly machine check both request
+/// `/health/live`. A configured route at one of these paths answers GET and
+/// HEAD without credentials, so enforcing auth cannot fail the platform's
+/// probe; every other method there needs credentials.
+pub const PLATFORM_PROBE_PATHS: &[&str] = &["/health/live"];
+
+/// The credentials a route defined outside the spec must carry when auth is
+/// enforced (#1981). Such a route has no operation-level `security`, so it
+/// takes the non-empty requirements of the spec's top-level `security`, and
+/// otherwise any one of the spec's `securitySchemes`.
+///
+/// A top-level `security: []`, or one whose only requirements are empty
+/// (`[{}]`, "anonymous allowed"), sets the default for the spec's own
+/// operations; it does not make the owner's configured routes public when
+/// the owner turned auth on, so it falls back to any declared scheme like an
+/// absent one. An optional requirement list (`[{Key: []}, {}]`) likewise
+/// keeps only `Key`. `None` only when no scheme is declared at all: there is
+/// then no credential to require.
+///
+/// The hosted registry reports a mock's auth as effective from this same
+/// rule, so what the dashboard says and what the runtime does cannot drift.
+pub fn declared_credentials(spec: &OpenApiSpec) -> Option<Vec<openapiv3::SecurityRequirement>> {
+    let top_level: Vec<openapiv3::SecurityRequirement> = spec
+        .spec
+        .security
+        .iter()
+        .flatten()
+        .filter(|requirement| !requirement.is_empty())
+        .cloned()
+        .collect();
+    if !top_level.is_empty() {
+        return Some(top_level);
+    }
+    let any_scheme: Vec<openapiv3::SecurityRequirement> = spec
+        .security_schemes()?
+        .keys()
+        .map(|name| indexmap::IndexMap::from([(name.clone(), Vec::new())]))
+        .collect();
+    (!any_scheme.is_empty()).then_some(any_scheme)
+}
+
+/// How many of the spec's operations a hosted router with auth enforced still
+/// serves without credentials: the ones whose own `security`, or else the
+/// spec's top-level `security`, is absent, `[]`, or allows `{}` (#1981).
+/// Counted with the exact check the router runs on each request.
+pub fn public_operation_count(spec: Arc<OpenApiSpec>) -> usize {
+    let anonymous = HeaderMap::new();
+    spec.all_paths_and_operations()
+        .into_iter()
+        .flat_map(|(path, operations)| {
+            let spec = spec.clone();
+            operations.into_iter().map(move |(method, operation)| {
+                OpenApiRoute::new(method, path.clone(), operation, spec.clone())
+            })
+        })
+        .filter(|route| missing_security_credential(route, &anonymous, None).is_none())
+        .count()
+}
+
+/// Require the spec's declared credentials on routes defined outside the spec,
+/// such as a mock's configured routes (#1981), with the same presence check,
+/// 401 status, body and `WWW-Authenticate` challenge the spec's own routes
+/// use. GET and HEAD requests to [`PLATFORM_PROBE_PATHS`] pass unchecked.
+/// Returns the router unchanged when the spec declares no credential, or
+/// when it has no routes: a mock may serve its spec alone.
+pub fn require_declared_credentials(router: Router, spec: Arc<OpenApiSpec>) -> Router {
+    if !router.has_routes() {
+        return router;
+    }
+    let Some(security) = declared_credentials(&spec) else {
+        return router;
+    };
+    let operation = openapiv3::Operation {
+        security: Some(security),
+        ..Default::default()
+    };
+    let route = Arc::new(OpenApiRoute::new("GET".into(), "/".into(), operation, spec));
+    router.route_layer(axum::middleware::from_fn(
+        move |request: axum::extract::Request, next: axum::middleware::Next| {
+            let route = route.clone();
+            async move {
+                let probe =
+                    matches!(*request.method(), axum::http::Method::GET | axum::http::Method::HEAD)
+                        && PLATFORM_PROBE_PATHS.contains(&request.uri().path());
+                if !probe {
+                    if let Some(response) = missing_credentials_response(
+                        &route,
+                        request.headers(),
+                        request.uri().query(),
+                    ) {
+                        return response;
+                    }
+                }
+                next.run(request).await
+            }
+        },
+    ))
+}
+
+impl OpenApiRouteRegistry {
+    /// Whether requests must carry the spec's declared credentials: the hosted
+    /// flag, or `MOCKFORGE_ENFORCE_AUTH` for a served mock.
+    pub fn enforces_auth(&self) -> bool {
+        self.enforce_auth
+    }
+
+    /// The specification this registry serves, shared.
+    pub fn shared_spec(&self) -> Arc<OpenApiSpec> {
+        self.spec.clone()
+    }
+}
+
 fn missing_security_credential(
     route: &OpenApiRoute,
     headers: &HeaderMap,
@@ -3981,6 +4094,8 @@ pub fn create_registry_from_json(json: Value) -> Result<OpenApiRouteRegistry> {
     Ok(OpenApiRouteRegistry::new(spec))
 }
 
+#[cfg(test)]
+mod declared_credentials_tests;
 #[cfg(test)]
 mod hosted_override_tests;
 #[cfg(test)]

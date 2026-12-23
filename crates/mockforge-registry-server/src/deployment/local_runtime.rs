@@ -318,6 +318,70 @@ fn spec_with_webhook_secrets(
 fn snapshot_spec(
     deployment: &HostedMock,
 ) -> Result<Option<mockforge_openapi::OpenApiSpec>, String> {
+    let spec = parsed_snapshot(deployment)?;
+    if let Some(spec) = spec.as_ref() {
+        validate_spec(spec, &deployment.config_json)?;
+    }
+    Ok(spec)
+}
+
+/// What turning auth on protects for a deployment (#1981), read from the spec
+/// snapshot it serves, by the same rules the runtime applies. `None` means
+/// unknown: the registry can't see the spec this mock serves.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct AuthReport {
+    /// Auth is on and the spec declares a credential, so configured routes
+    /// require one. False with auth off, or for a shared-runtime mock with no
+    /// spec. Unknown for a mock outside the shared runtime (it loads its spec
+    /// itself, so any registry snapshot is not what it serves) and for a
+    /// snapshot that is missing or no longer matches the source (the runtime
+    /// refuses to serve it until a redeploy).
+    pub effective: Option<bool>,
+    /// With auth on, the spec operations still served without credentials
+    /// because the spec marks them public. 0 with auth off; unknown as above.
+    pub public_operations: Option<usize>,
+}
+
+const NOTHING_ENFORCED: AuthReport = AuthReport {
+    effective: Some(false),
+    public_operations: Some(0),
+};
+const UNKNOWN: AuthReport = AuthReport {
+    effective: None,
+    public_operations: None,
+};
+
+/// Parses the served snapshot, so list responses pay one parse per shared
+/// mock with auth on and a spec (snapshots are capped at 2 MiB). Isolated
+/// mocks skip it. Cache by snapshot digest if list latency ever shows it.
+pub(crate) fn auth_report(deployment: &HostedMock) -> AuthReport {
+    if !deployment.enforce_auth {
+        return NOTHING_ENFORCED;
+    }
+    // An isolated runtime may also take its spec from the config itself
+    // (`mockforge serve` reads `MOCKFORGE_CONFIG` as one), so only the shared
+    // runtime's coverage is known here.
+    if !is_local(deployment) {
+        return UNKNOWN;
+    }
+    if deployment.openapi_spec_url.is_none() {
+        return NOTHING_ENFORCED;
+    }
+    let Ok(Some(spec)) = parsed_snapshot(deployment) else {
+        return UNKNOWN;
+    };
+    AuthReport {
+        effective: Some(mockforge_openapi::openapi_routes::declared_credentials(&spec).is_some()),
+        public_operations: Some(mockforge_openapi::openapi_routes::public_operation_count(
+            std::sync::Arc::new(spec),
+        )),
+    }
+}
+
+/// The parsed snapshot for the configured source, without compiling routes.
+fn parsed_snapshot(
+    deployment: &HostedMock,
+) -> Result<Option<mockforge_openapi::OpenApiSpec>, String> {
     let Some(source) = deployment.openapi_spec_url.as_deref() else {
         return Ok(None);
     };
@@ -336,7 +400,6 @@ fn snapshot_spec(
         .ok_or_else(|| "OpenAPI specification snapshot is missing".to_string())?;
     let spec = mockforge_openapi::OpenApiSpec::from_json(document.clone())
         .map_err(|_| "Invalid OpenAPI specification".to_string())?;
-    validate_spec(&spec, &deployment.config_json)?;
     Ok(Some(spec))
 }
 
@@ -409,6 +472,15 @@ fn build_router_with_validation_overlay(
             .is_some_and(|spec| spec.all_paths_and_operations().contains_key("/health/live"));
     let mut router =
         mockforge_http::configured_routes::build_configured_routes_router(config.routes, false)?;
+    // Configured routes have no operation security of their own, so when auth
+    // is enforced they require the spec's declared credentials (#1981). GET
+    // and HEAD of the platform's probe path stay open.
+    if let (true, Some(spec)) = (enforce_auth, spec.as_ref()) {
+        router = mockforge_openapi::openapi_routes::require_declared_credentials(
+            router,
+            std::sync::Arc::new(spec.clone()),
+        );
+    }
     if let Some(spec) = spec {
         let spec =
             super::validation_overlay::spec_with_validation_overlay(&spec, validation_overlay)?
@@ -1139,6 +1211,422 @@ mod probe_tests {
             probe(&unreachable_pool(), &broken, "/health/live", 1024).await.unwrap_err(),
             StatusCode::SERVICE_UNAVAILABLE
         );
+    }
+}
+
+#[cfg(test)]
+mod configured_route_auth_tests {
+    use super::*;
+    use axum::http::Request as HttpRequest;
+
+    /// A spec whose operation and top-level `security` require an API key.
+    fn key_spec(global: bool) -> mockforge_openapi::OpenApiSpec {
+        let mut document = serde_json::json!({
+            "openapi": "3.0.3",
+            "info": { "title": "Secured", "version": "1" },
+            "paths": {
+                "/secure": { "get": {
+                    "security": [{ "Key": [] }],
+                    "responses": { "200": { "description": "ok" } }
+                } }
+            },
+            "components": { "securitySchemes": {
+                "Key": { "type": "apiKey", "in": "header", "name": "X-API-Key" },
+                "Bearer": { "type": "http", "scheme": "bearer" }
+            } }
+        });
+        if global {
+            document["security"] = serde_json::json!([{ "Key": [] }]);
+        }
+        mockforge_openapi::OpenApiSpec::from_json(document).unwrap()
+    }
+
+    fn config(paths: &[&str]) -> mockforge_core::config::ServerConfig {
+        let routes: Vec<serde_json::Value> = paths
+            .iter()
+            .map(|path| {
+                serde_json::json!({
+                    "path": path, "method": "GET",
+                    "response": { "status": 200, "body": { "configured": true } }
+                })
+            })
+            .collect();
+        serde_json::from_value(serde_json::json!({ "routes": routes })).unwrap()
+    }
+
+    fn router(spec: Option<mockforge_openapi::OpenApiSpec>, enforce_auth: bool) -> Router {
+        build_router(config(&["/configured"]), spec, enforce_auth, &HashMap::new(), 1024).unwrap()
+    }
+
+    async fn get(router: &Router, path: &str, header: Option<(&str, &str)>) -> Response {
+        let mut request = HttpRequest::builder().uri(path);
+        if let Some((name, value)) = header {
+            request = request.header(name, value);
+        }
+        router.clone().oneshot(request.body(Body::empty()).unwrap()).await.unwrap()
+    }
+
+    #[tokio::test]
+    async fn enforced_auth_refuses_anonymous_configured_routes_like_spec_routes() {
+        let router = router(Some(key_spec(true)), true);
+        let spec_route = get(&router, "/secure", None).await;
+        let configured = get(&router, "/configured", None).await;
+        assert_eq!(spec_route.status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(configured.status(), spec_route.status());
+        let body = to_bytes(configured.into_body(), 1024).await.unwrap();
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&body).unwrap(),
+            serde_json::json!({"error":"unauthorized","message":"Missing credential: Key"})
+        );
+    }
+
+    #[tokio::test]
+    async fn enforced_auth_serves_configured_routes_the_declared_credential() {
+        let router = router(Some(key_spec(true)), true);
+        let response = get(&router, "/configured", Some(("X-API-Key", "any"))).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        // The top-level requirement is the key, so another scheme is not enough.
+        let bearer = get(&router, "/configured", Some(("Authorization", "Bearer t"))).await;
+        assert_eq!(bearer.status(), StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn without_top_level_security_configured_routes_take_any_declared_scheme() {
+        let router = router(Some(key_spec(false)), true);
+        let anonymous = get(&router, "/configured", None).await;
+        assert_eq!(anonymous.status(), StatusCode::UNAUTHORIZED);
+        let bearer = get(&router, "/configured", Some(("Authorization", "Bearer t"))).await;
+        assert_eq!(bearer.status(), StatusCode::OK);
+        let key = get(&router, "/configured", Some(("X-API-Key", "any"))).await;
+        assert_eq!(key.status(), StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn auth_off_serves_configured_routes_anonymously() {
+        let router = router(Some(key_spec(true)), false);
+        assert_eq!(get(&router, "/configured", None).await.status(), StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn health_stays_open_under_enforced_auth() {
+        let router = router(Some(key_spec(true)), true);
+        assert_eq!(get(&router, "/health/live", None).await.status(), StatusCode::OK);
+        // A configured liveness route answers the platform probe too.
+        let configured_health = build_router(
+            config(&["/health/live", "/configured"]),
+            Some(key_spec(true)),
+            true,
+            &HashMap::new(),
+            1024,
+        )
+        .unwrap();
+        assert_eq!(get(&configured_health, "/health/live", None).await.status(), StatusCode::OK);
+        assert_eq!(
+            get(&configured_health, "/configured", None).await.status(),
+            StatusCode::UNAUTHORIZED
+        );
+    }
+
+    /// Operations declare their own security under a top-level `global`
+    /// that requires nothing, as in a spec that is public by default.
+    fn per_operation_spec(global: serde_json::Value) -> mockforge_openapi::OpenApiSpec {
+        mockforge_openapi::OpenApiSpec::from_json(serde_json::json!({
+            "openapi": "3.0.3",
+            "info": { "title": "Per operation", "version": "1" },
+            "security": global,
+            "paths": {
+                "/secure": { "get": {
+                    "security": [{ "Key": [] }],
+                    "responses": { "200": { "description": "ok" } }
+                } }
+            },
+            "components": { "securitySchemes": {
+                "Key": { "type": "apiKey", "in": "header", "name": "X-API-Key" }
+            } }
+        }))
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn an_empty_top_level_security_does_not_open_configured_routes() {
+        for global in [serde_json::json!([]), serde_json::json!([{}])] {
+            let router = router(Some(per_operation_spec(global.clone())), true);
+            assert_eq!(
+                get(&router, "/secure", None).await.status(),
+                StatusCode::UNAUTHORIZED,
+                "{global}"
+            );
+            assert_eq!(
+                get(&router, "/configured", None).await.status(),
+                StatusCode::UNAUTHORIZED,
+                "{global}"
+            );
+            let keyed = get(&router, "/configured", Some(("X-API-Key", "any"))).await;
+            assert_eq!(keyed.status(), StatusCode::OK, "{global}");
+        }
+    }
+
+    #[tokio::test]
+    async fn only_get_and_head_of_the_probe_path_skip_credentials() {
+        let routes = serde_json::json!({ "routes": [
+            { "path": "/health/live", "method": "GET", "response": { "status": 200 } },
+            { "path": "/health/live", "method": "POST", "response": { "status": 200, "body": { "owner": true } } },
+            { "path": "/health", "method": "GET", "response": { "status": 200, "body": { "owner": true } } }
+        ] });
+        let router = build_router(
+            serde_json::from_value(routes).unwrap(),
+            Some(key_spec(true)),
+            true,
+            &HashMap::new(),
+            1024,
+        )
+        .unwrap();
+        let send = |method: &'static str, path: &'static str| {
+            let router = router.clone();
+            async move {
+                let request = HttpRequest::builder().method(method).uri(path);
+                router.oneshot(request.body(Body::empty()).unwrap()).await.unwrap().status()
+            }
+        };
+        assert_eq!(send("GET", "/health/live").await, StatusCode::OK);
+        assert_eq!(send("HEAD", "/health/live").await, StatusCode::OK);
+        assert_eq!(send("POST", "/health/live").await, StatusCode::UNAUTHORIZED);
+        // Not a path the platform probes, so it is an ordinary configured route.
+        assert_eq!(send("GET", "/health").await, StatusCode::UNAUTHORIZED);
+    }
+
+    /// A deployed mock serving `document` as its spec snapshot, if any.
+    fn deployed(document: Option<serde_json::Value>, enforce_auth: bool) -> HostedMock {
+        let mut deployment = crate::deployment::cloudflare::tests::deployment(
+            &["http"],
+            serde_json::json!({ "hosting_backend": "multitenant" }),
+        );
+        deployment.enforce_auth = enforce_auth;
+        if let Some(document) = document {
+            let source = "https://specs.example/api.json";
+            deployment.openapi_spec_url = Some(source.into());
+            deployment.metadata_json = serde_json::json!({
+                "hosting_backend": "multitenant",
+                "runtime_openapi": document,
+                "runtime_openapi_source_sha256": crate::deployment::spec_source::fingerprint(source),
+            });
+        }
+        deployment
+    }
+
+    fn document(
+        schemes: serde_json::Value,
+        global: Option<serde_json::Value>,
+    ) -> serde_json::Value {
+        let mut document = serde_json::json!({
+            "openapi": "3.0.3",
+            "info": { "title": "Doc", "version": "1" },
+            "paths": { "/a": { "get": { "responses": { "200": { "description": "ok" } } } } },
+            "components": { "securitySchemes": schemes }
+        });
+        if let Some(global) = global {
+            document["security"] = global;
+        }
+        document
+    }
+
+    fn key_scheme() -> serde_json::Value {
+        serde_json::json!({ "Key": { "type": "apiKey", "in": "header", "name": "X-API-Key" } })
+    }
+
+    fn effective(deployment: &HostedMock) -> bool {
+        auth_report(deployment).effective.expect("a shared mock's coverage is known")
+    }
+
+    /// Three operations: one secured, one public by `security: []`, and one
+    /// that falls back to the top-level `global`.
+    fn mixed_document(global: Option<serde_json::Value>) -> serde_json::Value {
+        let mut document = serde_json::json!({
+            "openapi": "3.0.3",
+            "info": { "title": "Mixed", "version": "1" },
+            "paths": {
+                "/secure": { "get": {
+                    "security": [{ "Key": [] }],
+                    "responses": { "200": { "description": "ok" } }
+                } },
+                "/open": { "get": {
+                    "security": [],
+                    "responses": { "200": { "description": "ok" } }
+                } },
+                "/default": { "post": { "responses": { "200": { "description": "ok" } } } }
+            },
+            "components": { "securitySchemes": key_scheme() }
+        });
+        if let Some(global) = global {
+            document["security"] = global;
+        }
+        document
+    }
+
+    #[test]
+    fn public_operations_are_counted_by_the_routers_own_rule() {
+        let count = |document, enforce_auth| auth_report(&deployed(Some(document), enforce_auth));
+        // Every operation secured, directly or by the top-level requirement.
+        let all_secured = document(key_scheme(), Some(serde_json::json!([{ "Key": [] }])));
+        assert_eq!(count(all_secured, true).public_operations, Some(0));
+        // `/open` opts out; `/default` takes the top-level requirement.
+        let report = count(mixed_document(Some(serde_json::json!([{ "Key": [] }]))), true);
+        assert_eq!(report.public_operations, Some(1));
+        // With no top-level requirement `/default` is public too, though
+        // configured routes still need the declared key.
+        let report = count(mixed_document(None), true);
+        assert_eq!(
+            report,
+            AuthReport {
+                effective: Some(true),
+                public_operations: Some(2)
+            }
+        );
+        assert_eq!(
+            count(mixed_document(Some(serde_json::json!([]))), true).public_operations,
+            Some(2)
+        );
+        // An optional requirement leaves the operation public.
+        let optional = Some(serde_json::json!([{ "Key": [] }, {}]));
+        assert_eq!(count(mixed_document(optional), true).public_operations, Some(2));
+        // Meaningful only with auth on: 0 when off.
+        assert_eq!(count(mixed_document(None), false), NOTHING_ENFORCED);
+    }
+
+    #[tokio::test]
+    async fn spec_operations_marked_public_stay_open_while_configured_routes_need_credentials() {
+        for global in [None, Some(serde_json::json!([]))] {
+            let spec =
+                mockforge_openapi::OpenApiSpec::from_json(mixed_document(global.clone())).unwrap();
+            let router = router(Some(spec), true);
+            let label = format!("{global:?}");
+            assert_eq!(get(&router, "/open", None).await.status(), StatusCode::OK, "{label}");
+            let default = HttpRequest::builder().method("POST").uri("/default");
+            let default = router.clone().oneshot(default.body(Body::empty()).unwrap()).await;
+            assert_eq!(default.unwrap().status(), StatusCode::OK, "{label}");
+            assert_eq!(
+                get(&router, "/secure", None).await.status(),
+                StatusCode::UNAUTHORIZED,
+                "{label}"
+            );
+            assert_eq!(
+                get(&router, "/configured", None).await.status(),
+                StatusCode::UNAUTHORIZED,
+                "{label}"
+            );
+        }
+    }
+
+    #[test]
+    fn auth_is_effective_only_when_on_and_a_credential_is_declared() {
+        // Auth on, but nothing declared: publicly reachable.
+        assert!(!effective(&deployed(None, true)));
+        assert!(!effective(&deployed(Some(document(serde_json::json!({}), None)), true)));
+        assert!(!effective(&deployed(
+            Some(document(serde_json::json!({}), Some(serde_json::json!([{}])))),
+            true
+        )));
+        // A declared scheme with top-level `security: []` or `[{}]` still
+        // protects configured routes, so auth is effective.
+        for empty in [serde_json::json!([]), serde_json::json!([{}])] {
+            assert!(effective(&deployed(Some(document(key_scheme(), Some(empty))), true)));
+        }
+        // A declared scheme, with or without top-level security.
+        assert!(effective(&deployed(Some(document(key_scheme(), None)), true)));
+        assert!(effective(&deployed(
+            Some(document(key_scheme(), Some(serde_json::json!([{ "Key": [] }])))),
+            true
+        )));
+        // Auth off never protects.
+        assert!(!effective(&deployed(Some(document(key_scheme(), None)), false)));
+    }
+
+    #[test]
+    fn coverage_is_unknown_while_the_served_snapshot_does_not_match_the_source() {
+        // The URL changed without a redeploy: the runtime answers 503 until
+        // one, so neither "protected" nor "publicly reachable" is true.
+        let mut stale = deployed(Some(document(key_scheme(), None)), true);
+        stale.openapi_spec_url = Some("https://specs.example/changed.json".into());
+        assert_eq!(auth_report(&stale), UNKNOWN);
+        let mut no_scheme = deployed(Some(document(serde_json::json!({}), None)), true);
+        no_scheme.openapi_spec_url = Some("https://specs.example/changed.json".into());
+        assert_eq!(auth_report(&no_scheme), UNKNOWN);
+        let mut unfetched = deployed(None, true);
+        unfetched.openapi_spec_url = Some("https://specs.example/api.json".into());
+        assert_eq!(auth_report(&unfetched), UNKNOWN);
+    }
+
+    #[test]
+    fn coverage_is_unknown_for_a_mock_outside_the_shared_runtime() {
+        // An isolated runtime loads the spec itself, and may keep a snapshot
+        // from an earlier shared deploy that the metadata merge left behind.
+        for backend in [serde_json::json!("flyio"), serde_json::json!("cloudflare")] {
+            for document in [
+                document(key_scheme(), None),
+                document(serde_json::json!({}), None),
+            ] {
+                let mut isolated = deployed(Some(document), true);
+                isolated.metadata_json["hosting_backend"] = backend.clone();
+                assert_eq!(auth_report(&isolated), UNKNOWN, "{backend}");
+            }
+            // Even without a spec URL: `mockforge serve` can read the config
+            // itself as the spec.
+            let mut isolated = deployed(None, true);
+            isolated.metadata_json["hosting_backend"] = backend.clone();
+            assert_eq!(auth_report(&isolated), UNKNOWN, "{backend}");
+            // Auth off protects nothing on any runtime.
+            isolated.enforce_auth = false;
+            assert_eq!(auth_report(&isolated), NOTHING_ENFORCED, "{backend}");
+        }
+        // Not deployed yet: no backend recorded.
+        let mut undeployed = deployed(Some(document(key_scheme(), None)), true);
+        undeployed.metadata_json = serde_json::json!({});
+        assert_eq!(auth_report(&undeployed), UNKNOWN);
+    }
+
+    #[test]
+    fn deployment_responses_report_enforce_auth_and_auth_effective() {
+        use crate::handlers::hosted_mocks::DeploymentResponse;
+        let public = DeploymentResponse::from(deployed(None, true));
+        assert!(public.enforce_auth);
+        assert_eq!(public.auth_effective, Some(false));
+        let protected =
+            DeploymentResponse::from(deployed(Some(document(key_scheme(), None)), true));
+        assert!(protected.enforce_auth);
+        assert_eq!(protected.auth_effective, Some(true));
+        assert_eq!(protected.public_operation_count, Some(1));
+        let json = serde_json::to_value(&protected).unwrap();
+        assert_eq!(json["auth_effective"], serde_json::json!(true));
+        assert_eq!(json["enforce_auth"], serde_json::json!(true));
+        assert_eq!(json["public_operation_count"], serde_json::json!(1));
+        let mut isolated = deployed(Some(document(key_scheme(), None)), true);
+        isolated.metadata_json["hosting_backend"] = serde_json::json!("flyio");
+        let json = serde_json::to_value(DeploymentResponse::from(isolated)).unwrap();
+        assert_eq!(json["auth_effective"], serde_json::Value::Null);
+        assert_eq!(json["public_operation_count"], serde_json::Value::Null);
+    }
+
+    #[tokio::test]
+    async fn a_spec_only_mock_builds_and_enforces_with_no_configured_routes() {
+        let router = build_router(
+            serde_json::from_value(serde_json::json!({})).unwrap(),
+            Some(key_spec(true)),
+            true,
+            &HashMap::new(),
+            1024,
+        )
+        .unwrap();
+        assert_eq!(get(&router, "/secure", None).await.status(), StatusCode::UNAUTHORIZED);
+        let keyed = get(&router, "/secure", Some(("X-API-Key", "any"))).await;
+        assert_eq!(keyed.status(), StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn a_mock_without_declared_credentials_has_nothing_to_require() {
+        // No spec: no credential is declared, as for a spec operation without
+        // `security`, so enforcement has nothing to check.
+        let router = router(None, true);
+        assert_eq!(get(&router, "/configured", None).await.status(), StatusCode::OK);
     }
 }
 

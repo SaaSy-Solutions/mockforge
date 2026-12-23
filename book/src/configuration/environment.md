@@ -74,6 +74,16 @@ options are YAML-configured under the relevant section (see CLI `--help`).
 - `MOCKFORGE_ENFORCE_AUTH=true|false` (default: `false`)
   - Require the credentials each operation's OpenAPI `security` (or the
     spec's top-level `security`) declares
+  - Routes from the config file's `routes` have no `security` of their own:
+    they require the non-empty requirements of the spec's top-level
+    `security`, or, when it is absent, `[]` or only `{}` (anonymous), any one
+    of the spec's `securitySchemes`. A spec that is public by default
+    therefore does not make configured routes public. With no spec, or a spec
+    that declares no scheme, there is nothing to require and they are served
+    openly. `GET` and `HEAD` of `/health/live`, the path the hosted platform
+    probes, are never checked; a configured route there answers those
+    methods without credentials, and any other method or health path needs
+    them
   - Checks presence only, not validity: an API key header, query parameter
     or cookie with the declared name, an `Authorization` header with the
     declared HTTP scheme (for example `Bearer ...`), or a bearer token for

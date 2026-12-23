@@ -157,8 +157,18 @@ interface Deployment {
   enabled_protocols?: DeploymentProtocol[];
   upstream_url?: string;
   stateful?: boolean;
+  /** Whether calls must carry the credentials the spec declares. */
   enforce_auth?: boolean;
   spec_declares_security?: boolean | null;
+  /**
+   * Whether enforce_auth protects anything: false when the served spec
+   * declares no security scheme, so the mock is publicly reachable (#1981).
+   * `null` when the registry can't tell: an isolated runtime, or a spec
+   * snapshot awaiting redeploy.
+   */
+  auth_effective?: boolean | null;
+  /** With auth on, spec operations still served without credentials. */
+  public_operation_count?: number | null;
   created_at: string;
   updated_at: string;
 }
@@ -1652,7 +1662,7 @@ export const HostedMocksPage: React.FC = () => {
                             {deployment.description}
                           </Typography>
                         )}
-                        <AuthNotEnforcedNotice deployment={deployment} onEnforced={loadDeployments} />
+                        <AuthNotEnforcedNotice deployment={deployment} coverage="compact" onEnforced={loadDeployments} />
                         {deployment.service_id && deployment.service_name && (
                           <Box sx={{ mt: 0.75, display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: 0.75 }}>
                             <RouterLink
@@ -1912,9 +1922,21 @@ export const HostedMocksPage: React.FC = () => {
               onChange={setPickedWorkspaceId} />
 
             <FormControlLabel
-              control={<Checkbox checked={enforceAuth} onChange={(event) => setEnforceAuth(event.target.checked)} />}
+              control={<Checkbox checked={enforceAuth} onChange={(event) => setEnforceAuth(event.target.checked)}
+                aria-describedby="hosted-mock-auth-help" />}
               label="Require the API credentials declared in the spec"
             />
+            <Typography id="hosted-mock-auth-help" variant="caption" color="text.secondary" component="p" sx={{ mt: -1 }}>
+              {t('hostedMocks.auth.toggleHelp')}
+            </Typography>
+            {/* Without a spec nothing is declared, so auth would protect nothing. */}
+            <AuthNotEnforcedNotice coverage="full" deployment={{
+              id: '',
+              name: formData.name,
+              status: 'pending',
+              enforce_auth: enforceAuth,
+              auth_effective: formData.openapi_spec_url.trim() ? undefined : false,
+            }} />
 
             <FormControl fullWidth>
               <InputLabel id="hosted-mock-region-label">Region</InputLabel>
@@ -2128,7 +2150,7 @@ export const HostedMocksPage: React.FC = () => {
                     </Typography>
                   )}
 
-                  <AuthNotEnforcedNotice deployment={selectedDeployment} includeUnknown
+                  <AuthNotEnforcedNotice deployment={selectedDeployment} includeUnknown coverage="full"
                     onEnforced={(status) => {
                       const id = selectedDeployment.id;
                       setSelectedDeployment(previous => previous?.id === id

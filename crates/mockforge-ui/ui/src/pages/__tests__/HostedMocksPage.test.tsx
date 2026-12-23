@@ -1171,6 +1171,143 @@ describe('Hosted mock status and health', () => {
   });
 });
 
+// Auth that is on but has no declared scheme to require protects nothing, so
+// the dashboard says the mock is publicly reachable (#1981).
+describe('Hosted mock auth without a security scheme', () => {
+  const WARNING = 'Authentication is on, but this mock defines no security scheme, so it is publicly reachable. Add a scheme to protect it.';
+  const deployment = (enforce_auth: boolean, auth_effective: boolean) => ({
+    id: 'dep-auth',
+    org_id: 'org-1',
+    name: 'Orders',
+    slug: 'orders',
+    status: 'active',
+    health_status: 'healthy',
+    deployment_url: 'https://orders.mocks.example.test',
+    region: 'iad',
+    instance_type: 'shared-cpu-1x',
+    enabled_protocols: ['http'],
+    enforce_auth,
+    auth_effective,
+    created_at: '2026-12-17T12:00:00Z',
+    updated_at: '2026-12-17T12:00:00Z',
+  });
+
+  beforeEach(() => {
+    vi.stubGlobal('fetch', vi.fn());
+    vi.stubGlobal('EventSource', class {
+      onopen: (() => void) | null = null;
+      onerror: ((event: Event) => void) | null = null;
+      addEventListener = vi.fn();
+      close = vi.fn();
+    });
+  });
+
+  async function openDetails(enforce_auth: boolean, auth_effective: boolean) {
+    respondWith((url) => ({
+      body: url === '/api/v1/hosted-mocks' ? [deployment(enforce_auth, auth_effective)] : [],
+    }));
+    render(<MemoryRouter><I18nProvider><HostedMocksPage /></I18nProvider></MemoryRouter>);
+    await userEvent.click(await screen.findByRole('button', { name: 'View details for Orders' }));
+    const dialog = await screen.findByRole('dialog');
+    await within(dialog).findByText('Deployment URL');
+    return dialog;
+  }
+
+  it('warns on the details when auth is on but not effective', async () => {
+    const dialog = await openDetails(true, false);
+    expect(within(dialog).getByText(WARNING)).toBeVisible();
+  });
+
+  it.each([
+    ['auth is on and effective', true, true],
+    ['auth is off', false, false],
+    ['auth is off and a scheme exists', false, true],
+  ])('does not warn on the details when %s', async (_label, enforce_auth, auth_effective) => {
+    const dialog = await openDetails(enforce_auth, auth_effective);
+    expect(within(dialog).queryByText(WARNING)).not.toBeInTheDocument();
+  });
+
+  it('explains beside the auth toggle what turning auth on covers', async () => {
+    respondWith((url) => ({
+      body: url === '/api/v1/hosted-mocks/capabilities'
+        ? { paid: false, plugins: true, protocols_beyond_http: false }
+        : url === '/api/v1/billing/subscription' ? { plan: 'free' } : [],
+    }));
+    const dialog = await openDeployDialog();
+    const help = within(dialog).getByText(
+      "With auth on, routes defined in your mock's config require the credentials your spec's top-level security "
+      + 'asks for (or, if it sets none, any scheme the spec declares), even if the spec marks operations public. '
+      + "Spec operations follow the spec's own security. "
+      + "A configured GET or HEAD /health/live stays open for the platform's health probe. "
+      + 'If the spec declares no security scheme, nothing is required and the dashboard warns.',
+    );
+    expect(help).toBeVisible();
+    const toggle = within(dialog).getByRole('checkbox', { name: 'Require the API credentials declared in the spec' });
+    expect(toggle).toHaveAttribute('aria-describedby', help.id);
+  });
+
+  it('flags a mock with no security scheme in the list', async () => {
+    const COMPACT = 'Auth is on, but no security scheme is defined, so this mock is publicly reachable.';
+    respondWith((url) => ({
+      body: url === '/api/v1/hosted-mocks'
+        ? [deployment(true, false), { ...deployment(true, true), id: 'dep-safe', name: 'Billing', slug: 'billing' },
+          { ...deployment(true, true), id: 'dep-fly', name: 'Fleet', slug: 'fleet', auth_effective: null }]
+        : [],
+    }));
+    render(<MemoryRouter><I18nProvider><HostedMocksPage /></I18nProvider></MemoryRouter>);
+    const flagged = await screen.findAllByText(COMPACT);
+    expect(flagged).toHaveLength(1);
+    expect(flagged[0].closest('tr')).toHaveTextContent('Orders');
+  });
+
+  it('does not claim protection on the details when coverage is unknown', async () => {
+    respondWith((url) => ({
+      body: url === '/api/v1/hosted-mocks'
+        ? [{ ...deployment(true, true), auth_effective: null, public_operation_count: null }]
+        : [],
+    }));
+    render(<MemoryRouter><I18nProvider><HostedMocksPage /></I18nProvider></MemoryRouter>);
+    await userEvent.click(await screen.findByRole('button', { name: 'View details for Orders' }));
+    const dialog = await screen.findByRole('dialog');
+    expect(await within(dialog).findByText(
+      "Auth coverage can't be checked for this mock here. "
+      + "Its configured routes require the spec's declared credentials when it runs.",
+    )).toBeVisible();
+    expect(within(dialog).queryByText(WARNING)).not.toBeInTheDocument();
+  });
+
+  it('counts public operations on the details when auth is on', async () => {
+    respondWith((url) => ({
+      body: url === '/api/v1/hosted-mocks'
+        ? [{ ...deployment(true, true), public_operation_count: 2 }]
+        : [],
+    }));
+    render(<MemoryRouter><I18nProvider><HostedMocksPage /></I18nProvider></MemoryRouter>);
+    await userEvent.click(await screen.findByRole('button', { name: 'View details for Orders' }));
+    const dialog = await screen.findByRole('dialog');
+    expect(await within(dialog).findByText(
+      '2 operations your spec marks public are still reachable without credentials.',
+    )).toBeVisible();
+  });
+
+  it('warns beside the auth toggle while auth is on and no spec is given', async () => {
+    respondWith((url) => ({
+      body: url === '/api/v1/hosted-mocks/capabilities'
+        ? { paid: false, plugins: true, protocols_beyond_http: false }
+        : url === '/api/v1/billing/subscription' ? { plan: 'free' } : [],
+    }));
+    const dialog = await openDeployDialog();
+    expect(within(dialog).getByText(WARNING)).toBeVisible();
+    const spec = within(dialog).getByLabelText(/OpenAPI Spec URL/);
+    await userEvent.type(spec, 'https://specs.example.test/orders.json');
+    expect(within(dialog).queryByText(WARNING)).not.toBeInTheDocument();
+    await userEvent.clear(spec);
+    expect(within(dialog).getByText(WARNING)).toBeVisible();
+    await userEvent.click(within(dialog).getByRole('checkbox', { name: 'Require the API credentials declared in the spec' }));
+    expect(within(dialog).queryByText(WARNING)).not.toBeInTheDocument();
+  });
+});
+
 // Mocks made before auth enforcement existed have it off, so the API key their
 // spec declares is never asked for and auth looks broken.
 describe('Hosted mock auth enforcement', () => {
