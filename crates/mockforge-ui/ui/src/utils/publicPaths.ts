@@ -24,4 +24,8 @@ export const isPublicPath = (pathname: string): boolean =>
  * underneath it.
  */
 export const restoresSession = (pathname: string): boolean =>
-  !pathname.startsWith(SSO_CALLBACK_PATH);
+  !isSsoCallbackPath(pathname);
+
+/** The SSO callback, which signs the user in while it is on screen. */
+export const isSsoCallbackPath = (pathname: string): boolean =>
+  pathname.startsWith(SSO_CALLBACK_PATH);
