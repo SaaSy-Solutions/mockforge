@@ -54,6 +54,9 @@ END $$;
 CREATE TRIGGER fly_spend_stop_events_append_only
 BEFORE UPDATE OR DELETE ON fly_spend_stop_events
 FOR EACH ROW EXECUTE FUNCTION fly_spend_stop_events_append_only();
+CREATE TRIGGER fly_spend_stop_events_no_truncate
+BEFORE TRUNCATE ON fly_spend_stop_events
+FOR EACH STATEMENT EXECUTE FUNCTION fly_spend_stop_events_append_only();
 
 -- Audit event for a site admin clearing the stop (recorded with org_id nil).
 -- Mirrors `AuditEventType::FlySpendStopCleared`.
