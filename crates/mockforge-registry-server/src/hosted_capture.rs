@@ -168,7 +168,7 @@ fn is_credential_parameter(name: &str) -> bool {
 
 /// Replace the value of every member of `fields` named as a credential, and
 /// look inside the others. Whether anything was replaced.
-fn redact_credential_members(fields: &mut serde_json::Map<String, Value>) -> bool {
+fn redact_credential_members(fields: &mut Map<String, Value>) -> bool {
     let mut redacted = false;
     for (name, value) in fields.iter_mut() {
         if is_credential_parameter(name) {
