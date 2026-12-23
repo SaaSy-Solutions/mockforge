@@ -3,7 +3,7 @@ import { PasswordRecoveryPage } from './pages/PasswordRecoveryPage';
 import { EmailChangeConfirmationPage } from './pages/EmailChangeConfirmationPage';
 import { ConfirmationDialog } from './components/ui/ConfirmationDialog';
 import { Routes, Route, Navigate, useNavigate, useParams, useLocation } from 'react-router-dom';
-import { AppShell } from './components/layout/AppShell';
+import { PageFrame } from './components/layout/PageFrame';
 import { AuthGuard } from './components/auth/AuthGuard';
 import { ErrorBoundary } from './components/error/ErrorBoundary';
 import { ToastProvider } from './components/ui/ToastProvider';
@@ -163,7 +163,7 @@ function App() {
 
   const guardedApp = (
     <AuthGuard>
-      <AppShell>
+      <PageFrame>
         <ErrorBoundary resetKey={location.pathname}>
           <Suspense key={location.pathname} fallback={loadingFallback}>
             <Routes>
@@ -187,7 +187,7 @@ function App() {
             </Routes>
           </Suspense>
         </ErrorBoundary>
-      </AppShell>
+      </PageFrame>
     </AuthGuard>
   );
 

@@ -74,6 +74,7 @@
 
 ## Team and Cloud
 
+- [Hosted Mocks (Cloud)](cloud/hosted-mocks.md)
 - [Cloud Workspaces](user-guide/cloud-workspaces.md)
 - [MockOps Pipelines](user-guide/cloud/mockops-pipelines.md)
 - [Multi-Workspace Federation](user-guide/cloud/federation.md)

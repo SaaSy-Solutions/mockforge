@@ -9,6 +9,8 @@
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::sync::atomic::AtomicU64;
+use std::sync::Arc;
 
 /// Configuration for a single override rule
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
@@ -88,6 +90,15 @@ impl PatchOp {
             PatchOp::Add { path, .. }
             | PatchOp::Replace { path, .. }
             | PatchOp::Remove { path } => path,
+        }
+    }
+
+    /// `add`, `replace` or `remove`
+    pub fn kind(&self) -> &'static str {
+        match self {
+            PatchOp::Add { .. } => "add",
+            PatchOp::Replace { .. } => "replace",
+            PatchOp::Remove { .. } => "remove",
         }
     }
 }
@@ -173,6 +184,14 @@ pub enum OverridesError {
 pub struct Overrides {
     rules: Vec<OverrideRule>,
     targets: Vec<Vec<Target>>,
+    /// Unix time each rule's last failure was logged at `WARN`
+    pub(super) failures_logged: Arc<Vec<AtomicU64>>,
+    /// Whether the rules are a tenant's, run by a process the tenant does
+    /// not control ([`Overrides::new_sandboxed`])
+    sandboxed: bool,
+    /// What deciding whether the rules apply may use: nothing for the
+    /// operator's own rules, a budget for a sandboxed set
+    condition_budget: Option<(u32, std::time::Duration)>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -199,6 +218,40 @@ impl From<Overrides> for OverridesWire {
 impl Overrides {
     /// Validate a rule set and compile its targets
     pub fn new(rules: Vec<OverrideRule>) -> Result<Self, OverridesError> {
+        Self::compile(rules, false, None)
+    }
+
+    /// Validate a rule set that a shared process runs on behalf of somebody
+    /// who does not control it, and compile its targets (#1972).
+    ///
+    /// A registry that serves many tenants from one process runs each
+    /// tenant's rules inside it on every response of that tenant's mock.
+    /// Such a set is bounded while it runs, where the operator's own set is
+    /// not:
+    ///
+    /// - Deciding whether its rules apply to one response is limited to a
+    ///   number of conditions and an amount of time, after which the rules
+    ///   whose conditions were not evaluated are skipped and reported.
+    /// - Its conditions are never given a request body larger than
+    ///   [`super::SANDBOX_CONDITION_BODY_BYTES`], since one JSONPath over a
+    ///   body costs by the size of the body and a plan's body cap is
+    ///   megabytes.
+    /// - The templating a rule asks for after its patch generates values
+    ///   only: `{{fs.readFile}}` reads no file, and `{{encrypt}}`,
+    ///   `{{secure}}` and `{{decrypt}}` use no key, whatever this process
+    ///   has configured.
+    ///
+    /// The set does not bound the rules themselves: the caller that stores
+    /// them decides how many, how large and how deep they may be.
+    pub fn new_sandboxed(rules: Vec<OverrideRule>) -> Result<Self, OverridesError> {
+        Self::compile(rules, true, Some((super::SANDBOX_CONDITIONS, super::SANDBOX_CONDITION_TIME)))
+    }
+
+    fn compile(
+        rules: Vec<OverrideRule>,
+        sandboxed: bool,
+        condition_budget: Option<(u32, std::time::Duration)>,
+    ) -> Result<Self, OverridesError> {
         let mut targets = Vec::with_capacity(rules.len());
         for (index, rule) in rules.iter().enumerate() {
             if rule.targets.is_empty() {
@@ -225,7 +278,37 @@ impl Overrides {
             }
             targets.push(parsed);
         }
-        Ok(Self { rules, targets })
+        let failures_logged = Arc::new(rules.iter().map(|_| AtomicU64::new(0)).collect());
+        Ok(Self {
+            rules,
+            targets,
+            failures_logged,
+            sandboxed,
+            condition_budget,
+        })
+    }
+
+    /// Whether the set runs with the bounds of [`Self::new_sandboxed`]
+    pub fn is_sandboxed(&self) -> bool {
+        self.sandboxed
+    }
+
+    /// The budget the set's conditions may use for one response
+    pub(super) fn condition_budget(&self) -> Option<crate::conditions::ConditionBudget> {
+        self.condition_budget
+            .map(|(evaluations, time)| crate::conditions::ConditionBudget::new(evaluations, time))
+    }
+
+    /// Give the set another condition budget, for tests
+    #[cfg(test)]
+    pub(super) fn with_condition_budget(
+        mut self,
+        evaluations: u32,
+        time: std::time::Duration,
+    ) -> Self {
+        self.condition_budget = Some((evaluations, time));
+        self.sandboxed = true;
+        self
     }
 
     /// The rules in this set, in application order

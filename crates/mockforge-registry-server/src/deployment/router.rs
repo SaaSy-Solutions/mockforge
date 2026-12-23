@@ -2,6 +2,12 @@
 //!
 //! Routes requests to the correct mock service based on org/project/env.
 //! Also handles custom-domain routing for `*.mocks.mockforge.dev`.
+//!
+//! A request the org's quota admits is written to the deployment's request
+//! log with the response the client got, whether the mock answered it or the
+//! registry refused it, so counted usage is never missing from the log. A
+//! machine's response is recorded by the machine, which ships the record
+//! here; the registry records only its own answers.
 
 use axum::{
     body::HttpBody,
@@ -9,12 +15,13 @@ use axum::{
     http::{HeaderMap, Method, StatusCode, Uri},
     response::{IntoResponse, Response},
     routing::any,
-    Router,
+    Json, Router,
 };
 use uuid::Uuid;
 
 use crate::error::ApiError;
 use crate::middleware::org_rate_limit::record_proxy_usage;
+use crate::middleware::rate_limit::constant_time_eq;
 use crate::models::{HostedMock, Organization, Plan, UsageCounter};
 use crate::redis::{current_month_period, RedisPool};
 use crate::AppState;
@@ -139,13 +146,6 @@ impl MultitenantRouter {
             Err(response) => return Ok(response),
         };
 
-        // Resolve plan-derived per-deployment caps (#450) and enforce the RPS
-        // bucket before we touch the body. Body cap is applied inside
-        // `proxy_request`.
-        let limits = admission.limits;
-        enforce_rps(state.redis.as_ref(), deployment.id, limits.rps).await?;
-        let request_started = std::time::Instant::now();
-
         let path_after_slug = uri
             .path()
             .strip_prefix(&format!("/mocks/{}/{}", org_id_str, slug))
@@ -155,63 +155,19 @@ impl MultitenantRouter {
         } else {
             path_after_slug
         };
-        if super::local_runtime::is_local(&deployment) {
-            ensure_local_reservation(&state, &deployment).await?;
-            let request_headers = headers.clone();
-            let (headers, body, request_body) =
-                capture_request_body(&headers, body, limits.max_body_bytes).await?;
-            let request_method = method.clone();
-            let response = super::local_runtime::serve(
-                state.db.runtime_pool(),
-                &deployment,
-                request_method.clone(),
-                path_after_slug,
-                uri.query(),
-                headers,
-                body,
-                limits.max_body_bytes,
-            )
-            .await?;
-            let response = enqueue_capture_with_request(
-                &state,
-                &deployment,
-                request_method.as_str(),
-                path_after_slug,
-                uri.query(),
-                crate::hosted_capture::capture_headers(&request_headers),
-                request_body,
-                request_started.elapsed(),
-                response,
-            )
-            .await;
-            bump_proxy_usage(
-                &state,
-                deployment.org_id,
-                &response,
-                admission.request_already_counted,
-            );
-            return Ok(response);
-        }
 
-        // Get the target base URL (prefer internal_url for Fly.io internal routing)
-        let base_url = deployment
-            .internal_url
-            .as_ref()
-            .or(deployment.deployment_url.as_ref())
-            .ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
-
-        // Extract path from URI (strip /mocks/:org_id/:slug prefix)
-        let path = uri.path();
-        let path_after_slug =
-            path.strip_prefix(&format!("/mocks/{}/{}", org_id_str, slug)).unwrap_or("/");
-
-        // Build target URL
-        let target_url = build_target_url(base_url, path_after_slug, uri.query());
-
-        let response =
-            proxy_request(method, headers, body, &target_url, limits.max_body_bytes).await?;
-        bump_proxy_usage(&state, deployment.org_id, &response, admission.request_already_counted);
-        Ok(response)
+        Ok(serve_admitted(
+            &state,
+            &deployment,
+            method,
+            path_after_slug,
+            uri.query(),
+            headers,
+            body,
+            admission.limits,
+            admission.request_already_counted,
+        )
+        .await)
     }
 }
 
@@ -235,15 +191,8 @@ pub async fn custom_domain_fallback(
         Err(_) => return Err(StatusCode::NOT_FOUND),
     };
 
-    // Extract host from headers (strip port if present)
     let host = headers.get("host").and_then(|v| v.to_str().ok()).unwrap_or("");
-    let host = host.split(':').next().unwrap_or(host);
-
-    // Check if host matches <slug>.<mocks_domain>
-    let slug = match host.strip_suffix(&format!(".{}", mocks_domain)) {
-        Some(s) if !s.is_empty() && !s.contains('.') => s,
-        _ => return Err(StatusCode::NOT_FOUND),
-    };
+    let slug = custom_domain_slug(host, &mocks_domain).ok_or(StatusCode::NOT_FOUND)?;
 
     tracing::debug!("Custom domain proxy: {} -> slug '{}'", host, slug);
 
@@ -270,57 +219,318 @@ pub async fn custom_domain_fallback(
         Err(response) => return Ok(response),
     };
 
-    // Resolve plan-derived per-deployment caps (#450); body cap is applied
-    // inside `proxy_request`, RPS check fires here.
-    let limits = admission.limits;
-    enforce_rps(state.redis.as_ref(), deployment.id, limits.rps).await?;
-    let request_started = std::time::Instant::now();
+    Ok(serve_admitted(
+        &state,
+        &deployment,
+        method,
+        uri.path(),
+        uri.query(),
+        headers,
+        body,
+        admission.limits,
+        admission.request_already_counted,
+    )
+    .await)
+}
 
-    if super::local_runtime::is_local(&deployment) {
-        ensure_local_reservation(&state, &deployment).await?;
-        let request_headers = headers.clone();
-        let (headers, body, request_body) =
-            capture_request_body(&headers, body, limits.max_body_bytes).await?;
-        let request_method = method.clone();
-        let response = super::local_runtime::serve(
-            state.db.runtime_pool(),
-            &deployment,
-            request_method.clone(),
-            uri.path(),
-            uri.query(),
+/// The mock a request's `Host` names with a domain of its own: the one
+/// label before `MOCKFORGE_MOCKS_DOMAIN`, with the port taken off the host.
+/// `None` for any other host, and for one with more than one label before
+/// the domain, which would name no one mock.
+pub(super) fn custom_domain_slug<'a>(host: &'a str, mocks_domain: &str) -> Option<&'a str> {
+    let host = host.split(':').next().unwrap_or(host);
+    host.strip_suffix(&format!(".{mocks_domain}"))
+        .filter(|slug| !slug.is_empty() && !slug.contains('.'))
+}
+
+/// Why the registry answered an admitted request itself instead of the mock.
+///
+/// Also what the preflight limit answers a preflight it refuses (#1972).
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Refused {
+    pub(super) status: StatusCode,
+    /// A stable name for the reason, for the client and the request log
+    pub(super) reason: &'static str,
+    /// What happened, for the client
+    pub(super) message: &'static str,
+}
+
+impl Refused {
+    /// More requests this second than the org's plan allows for one deployment
+    pub(super) const RATE_LIMITED: Self = Self {
+        status: StatusCode::TOO_MANY_REQUESTS,
+        reason: "rate_limited",
+        message: "This mock received more requests this second than the plan allows.",
+    };
+
+    /// No runtime is serving the mock right now
+    const UNAVAILABLE: Self = Self {
+        status: StatusCode::SERVICE_UNAVAILABLE,
+        reason: "service_unavailable",
+        message: "This mock is not serving requests right now.",
+    };
+
+    /// The refusal that stands for a status a serving step failed with.
+    fn with_status(status: StatusCode) -> Self {
+        let (reason, message) = match status {
+            StatusCode::TOO_MANY_REQUESTS => {
+                ("runtime_busy", "The shared mock runtime is at capacity. Try again in a moment.")
+            }
+            StatusCode::PAYLOAD_TOO_LARGE => {
+                ("payload_too_large", "The request body is larger than the plan allows.")
+            }
+            StatusCode::SERVICE_UNAVAILABLE => return Self::UNAVAILABLE,
+            StatusCode::GATEWAY_TIMEOUT => ("timeout", "The mock took too long to answer."),
+            StatusCode::BAD_REQUEST => ("bad_request", "The request could not be read."),
+            StatusCode::METHOD_NOT_ALLOWED => {
+                ("method_not_allowed", "This mock does not serve that method.")
+            }
+            StatusCode::BAD_GATEWAY => {
+                ("bad_gateway", "The machine serving this mock could not be reached.")
+            }
+            StatusCode::INTERNAL_SERVER_ERROR => {
+                ("internal_error", "The mock could not answer the request.")
+            }
+            _ => ("refused", "The registry refused the request."),
+        };
+        Self {
+            status,
+            reason,
+            message,
+        }
+    }
+}
+
+impl IntoResponse for Refused {
+    fn into_response(self) -> Response {
+        (
+            self.status,
+            Json(serde_json::json!({
+                "error": self.message,
+                "reason": self.reason,
+                "status": self.status.as_u16(),
+            })),
+        )
+            .into_response()
+    }
+}
+
+/// What the request log needs to know about an admitted request.
+struct Admitted<'a> {
+    method: &'a Method,
+    path: &'a str,
+    query: Option<&'a str>,
+    /// The request's headers as the log stores them, credentials redacted
+    headers: String,
+    started: std::time::Instant,
+}
+
+/// Serve a request the org's quota has admitted, from this registry's own
+/// runtime or from the deployment's machine.
+///
+/// Whatever this registry answers after admission is written to the
+/// deployment's request log: the response of its own runtime, or its own
+/// refusal (a rate limit, the body cap, a runtime that is full or down). A
+/// Free org's request was counted at admission, so one that never reached
+/// the log would be usage its owner cannot account for. A machine's
+/// response is the exception: the machine records each request it serves
+/// and ships the record here, so a record made here as well would be a
+/// second entry for the same request. Of a machine's requests only a
+/// refusal is recorded here, since the registry refused it before the
+/// machine saw it and the machine has no record of it. An answer that
+/// failed after the machine was sent the request is not a refusal: the
+/// machine may have recorded it (#1972).
+#[allow(clippy::too_many_arguments)]
+async fn serve_admitted(
+    state: &AppState,
+    deployment: &HostedMock,
+    method: Method,
+    path: &str,
+    query: Option<&str>,
+    headers: HeaderMap,
+    body: axum::body::Body,
+    limits: ProxyLimits,
+    request_already_counted: bool,
+) -> Response {
+    let admitted = Admitted {
+        method: &method,
+        path,
+        query,
+        headers: crate::hosted_capture::capture_headers(&headers),
+        started: std::time::Instant::now(),
+    };
+
+    // Enforce the RPS bucket before we touch the body. The body cap is
+    // applied by whichever path reads it.
+    let local = super::local_runtime::is_local(deployment);
+    let served = match enforce_rps(state.redis.as_ref(), deployment.id, limits.rps).await {
+        // Nothing bounds how many requests go past the rate limit, and each
+        // is counted against the owner's quota. A few of them take an entry
+        // in each second, standing for the rest (#1972).
+        Err(_) => {
+            let (entry, response) =
+                entry_for(deployment, &admitted, None, Refused::RATE_LIMITED.into_response()).await;
+            if let Some(entry) = crate::hosted_capture::refusal(entry) {
+                crate::hosted_capture::enqueue(&state.hosted_capture_tx, entry);
+            }
+            return response;
+        }
+        Ok(()) if local => {
+            serve_in_process(
+                state,
+                deployment,
+                method.clone(),
+                path,
+                query,
+                headers,
+                body,
+                limits.max_body_bytes,
+            )
+            .await
+        }
+        Ok(()) => match serve_from_machine(
+            deployment,
+            method.clone(),
             headers,
             body,
+            path,
+            query,
             limits.max_body_bytes,
         )
-        .await?;
-        let response = enqueue_capture_with_request(
-            &state,
-            &deployment,
-            request_method.as_str(),
-            uri.path(),
-            uri.query(),
-            crate::hosted_capture::capture_headers(&request_headers),
-            request_body,
-            request_started.elapsed(),
-            response,
-        )
-        .await;
-        bump_proxy_usage(&state, deployment.org_id, &response, admission.request_already_counted);
-        return Ok(response);
-    }
+        .await
+        {
+            Ok(response) => Ok((response, None)),
+            Err(MachineFailure::Before(refused)) => Err(refused),
+            // The machine was sent the request, and may have served and
+            // recorded it before the registry gave up on its answer. Its
+            // record is the request's entry in the log: one made here as
+            // well would be a second (#1972).
+            Err(MachineFailure::After(refused)) => Ok((refused.into_response(), None)),
+        },
+    };
+    let refused = served.is_err();
+    let (response, request_body) = match served {
+        Ok((response, request_body)) => (response, request_body),
+        Err(refused) => (refused.into_response(), None),
+    };
 
-    // Get the target base URL (prefer internal_url for Fly.io internal routing)
+    let response = if local || refused {
+        // A refusal held back for the deployment goes in first, so the log
+        // keeps its order.
+        for held in crate::hosted_capture::held_back(deployment.id) {
+            crate::hosted_capture::enqueue(&state.hosted_capture_tx, held);
+        }
+        let (entry, response) = entry_for(deployment, &admitted, request_body, response).await;
+        crate::hosted_capture::enqueue(&state.hosted_capture_tx, entry);
+        response
+    } else {
+        response
+    };
+    bump_proxy_usage(state, deployment.org_id, &response, request_already_counted);
+    response
+}
+
+/// Answer from the runtime this registry runs for the deployment, with the
+/// request body as the log stores it.
+#[allow(clippy::too_many_arguments)]
+async fn serve_in_process(
+    state: &AppState,
+    deployment: &HostedMock,
+    method: Method,
+    path: &str,
+    query: Option<&str>,
+    headers: HeaderMap,
+    body: axum::body::Body,
+    max_body_bytes: usize,
+) -> Result<(Response, Option<String>), Refused> {
+    ensure_local_reservation(state, deployment)
+        .await
+        .map_err(Refused::with_status)?;
+    let owner = carries_management_token(deployment, &headers);
+    let (headers, body, request_body) = capture_request_body(&headers, body, max_body_bytes)
+        .await
+        .map_err(Refused::with_status)?;
+    let mut response = super::local_runtime::serve(
+        state.db.runtime_pool(),
+        deployment,
+        method,
+        path,
+        query,
+        headers,
+        body,
+        max_body_bytes,
+    )
+    .await
+    .map_err(Refused::with_status)?;
+    // The runtime took the names of the rules it could not apply off the
+    // response, and left a marker for the caller. The owner's own call gets
+    // the names back.
+    if owner {
+        if let Some(errors) = response.extensions().get::<super::local_runtime::OverrideErrors>() {
+            if let Ok(named) = axum::http::HeaderValue::from_str(&errors.0) {
+                response
+                    .headers_mut()
+                    .insert(mockforge_openapi::openapi_routes::OVERRIDE_ERROR_HEADER, named);
+            }
+        }
+    }
+    Ok((response, request_body))
+}
+
+/// Whether a request to a served mock carries the mock's management token.
+///
+/// Only the mock's owner can read that token (#1085), so a request that
+/// carries it is the owner's: a call to debug the mock. Such a call is told
+/// which override rules could not be applied to its response, as the
+/// request log tells the owner of every call. A caller without the token is
+/// told only that a rule was skipped, since a rule's name and the paths its
+/// patches aim at are the owner's (#1972).
+fn carries_management_token(deployment: &HostedMock, headers: &HeaderMap) -> bool {
+    let Some(presented) = headers
+        .get(crate::handlers::management_token::MANAGEMENT_TOKEN_HEADER)
+        .and_then(|value| value.to_str().ok())
+    else {
+        return false;
+    };
+    crate::handlers::management_token::token_for(deployment.id)
+        .is_some_and(|expected| constant_time_eq(presented.as_bytes(), expected.as_bytes()))
+}
+
+/// Why a machine's answer could not be passed on
+#[derive(Debug, Clone, Copy)]
+enum MachineFailure {
+    /// The request never reached the machine, which has no record of it
+    Before(Refused),
+    /// The request was sent to the machine, which may have served and
+    /// recorded it: its answer did not come back in time, or in full
+    After(Refused),
+}
+
+/// How long the registry waits for a machine's answer
+const MACHINE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+/// Shorter than [`MACHINE_TIMEOUT`], so a stalled connect is reported as a
+/// connect failure rather than as a timeout after the request was sent.
+const MACHINE_CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Answer from the deployment's own machine.
+#[allow(clippy::too_many_arguments)]
+async fn serve_from_machine(
+    deployment: &HostedMock,
+    method: Method,
+    headers: HeaderMap,
+    body: axum::body::Body,
+    path: &str,
+    query: Option<&str>,
+    max_body_bytes: usize,
+) -> Result<Response, MachineFailure> {
+    // Prefer internal_url for Fly.io internal routing.
     let base_url = deployment
         .internal_url
         .as_ref()
         .or(deployment.deployment_url.as_ref())
-        .ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
-
-    let target_url = build_target_url(base_url, uri.path(), uri.query());
-
-    let response = proxy_request(method, headers, body, &target_url, limits.max_body_bytes).await?;
-    bump_proxy_usage(&state, deployment.org_id, &response, admission.request_already_counted);
-    Ok(response)
+        .ok_or(MachineFailure::Before(Refused::UNAVAILABLE))?;
+    let target_url = build_target_url(base_url, path, query);
+    proxy_request(method, headers, body, &target_url, max_body_bytes, MACHINE_TIMEOUT).await
 }
 
 async fn capture_request_body(
@@ -335,43 +545,51 @@ async fn capture_request_body(
     Ok((headers.clone(), axum::body::Body::from(bytes), captured))
 }
 
-#[allow(clippy::too_many_arguments)]
-async fn enqueue_capture_with_request(
-    state: &AppState,
+/// Capture an answered request for its deployment's request log: the entry
+/// for the log, and the response for the client.
+async fn entry_for(
     deployment: &HostedMock,
-    method: &str,
-    path: &str,
-    query: Option<&str>,
-    request_headers: String,
+    admitted: &Admitted<'_>,
     request_body: Option<String>,
-    latency: std::time::Duration,
     response: Response,
-) -> Response {
+) -> (crate::hosted_capture::HostedCaptureEvent, Response) {
     let (response, body, response_size_bytes) =
         crate::hosted_capture::capture_response_body(response).await;
-    let response_headers = crate::hosted_capture::capture_headers(response.headers());
-    crate::hosted_capture::enqueue(
-        &state.hosted_capture_tx,
+    (
         crate::hosted_capture::HostedCaptureEvent {
             capture_id: Uuid::new_v4().to_string(),
             deployment_id: deployment.id,
             workspace_id: deployment.workspace_id,
             org_id: deployment.org_id,
-            method: method.to_string(),
-            path: path.to_string(),
-            query: query.map(str::to_string),
+            method: admitted.method.as_str().to_string(),
+            path: admitted.path.to_string(),
+            query: admitted.query.map(str::to_string),
             status: response.status().as_u16() as i32,
-            latency_ms: latency.as_millis().min(i64::MAX as u128) as i64,
-            request_headers,
-            response_headers,
+            latency_ms: admitted.started.elapsed().as_millis().min(i64::MAX as u128) as i64,
+            request_headers: admitted.headers.clone(),
+            response_headers: logged_response_headers(&response),
             request_body,
             response_body: body,
             response_size_bytes,
             occurred_at: chrono::Utc::now(),
             source: "hosted".to_string(),
+            refused_requests: 0,
         },
-    );
-    response
+        response,
+    )
+}
+
+/// The response's headers as its entry in the request log stores them. The
+/// log keeps what the caller was not told: the override rules the registry's
+/// runtime could not apply, which it names for the owner alone (#1972).
+fn logged_response_headers(response: &Response) -> String {
+    let mut headers = response.headers().clone();
+    if let Some(errors) = response.extensions().get::<super::local_runtime::OverrideErrors>() {
+        if let Ok(named) = axum::http::HeaderValue::from_str(&errors.0) {
+            headers.insert(mockforge_openapi::openapi_routes::OVERRIDE_ERROR_HEADER, named);
+        }
+    }
+    crate::hosted_capture::capture_headers(&headers)
 }
 
 /// Build the full target URL from base, path, and optional query string
@@ -438,8 +656,17 @@ async fn proxy_request(
     body: axum::body::Body,
     target_url: &str,
     max_body_bytes: usize,
-) -> Result<Response, StatusCode> {
-    let client = reqwest::Client::new();
+    timeout: std::time::Duration,
+) -> Result<Response, MachineFailure> {
+    let before = |status| MachineFailure::Before(Refused::with_status(status));
+    let after = |status| MachineFailure::After(Refused::with_status(status));
+    // A connect stall must fail as a connect error (logged as a refusal the
+    // machine never saw), not as the overall timeout, which reads as "the
+    // machine got it" and leaves the counted request with no log row.
+    let client = reqwest::Client::builder()
+        .connect_timeout(MACHINE_CONNECT_TIMEOUT)
+        .build()
+        .map_err(|_| before(StatusCode::BAD_GATEWAY))?;
 
     // Fast-path: reject obvious oversize bodies before reading them
     if let Some(declared) = headers
@@ -453,7 +680,7 @@ async fn proxy_request(
                 declared,
                 max_body_bytes
             );
-            return Err(StatusCode::PAYLOAD_TOO_LARGE);
+            return Err(before(StatusCode::PAYLOAD_TOO_LARGE));
         }
     }
 
@@ -463,7 +690,7 @@ async fn proxy_request(
         Ok(b) => b,
         Err(e) => {
             tracing::warn!("Proxy body read failed (cap={} bytes): {}", max_body_bytes, e);
-            return Err(StatusCode::PAYLOAD_TOO_LARGE);
+            return Err(before(StatusCode::PAYLOAD_TOO_LARGE));
         }
     };
 
@@ -493,10 +720,10 @@ async fn proxy_request(
             req
         }
         "DELETE" => client.delete(target_url),
-        _ => return Err(StatusCode::METHOD_NOT_ALLOWED),
+        _ => return Err(before(StatusCode::METHOD_NOT_ALLOWED)),
     };
 
-    let mut request = request_builder.timeout(std::time::Duration::from_secs(30));
+    let mut request = request_builder.timeout(timeout);
 
     // Forward relevant headers
     for header_name in ["accept", "content-type", "authorization", "x-request-id"] {
@@ -507,9 +734,18 @@ async fn proxy_request(
         }
     }
 
+    // A request that could not be built, or whose connection could not be
+    // made, never reached the machine. Any other failure came after it was
+    // sent: the machine may have served it.
     let response = request.send().await.map_err(|e| {
         tracing::error!("Failed to proxy request to {}: {}", target_url, e);
-        StatusCode::BAD_GATEWAY
+        if e.is_builder() || e.is_connect() {
+            before(StatusCode::BAD_GATEWAY)
+        } else if e.is_timeout() {
+            after(StatusCode::GATEWAY_TIMEOUT)
+        } else {
+            after(StatusCode::BAD_GATEWAY)
+        }
     })?;
 
     // Convert response
@@ -529,7 +765,11 @@ async fn proxy_request(
 
     let resp_body = response.bytes().await.map_err(|e| {
         tracing::error!("Failed to read proxy response body: {}", e);
-        StatusCode::BAD_GATEWAY
+        if e.is_timeout() {
+            after(StatusCode::GATEWAY_TIMEOUT)
+        } else {
+            after(StatusCode::BAD_GATEWAY)
+        }
     })?;
 
     let mut response_builder = Response::builder().status(status);
@@ -539,7 +779,7 @@ async fn proxy_request(
 
     response_builder.body(axum::body::Body::from(resp_body.to_vec())).map_err(|e| {
         tracing::error!("Failed to build proxy response: {}", e);
-        StatusCode::INTERNAL_SERVER_ERROR
+        after(StatusCode::INTERNAL_SERVER_ERROR)
     })
 }
 
@@ -838,7 +1078,9 @@ pub(crate) async fn resolve_proxy_limits(pool: &sqlx::PgPool, org_id: Uuid) -> P
 /// Returns 429 if the deployment has already served `>= rps` requests in the
 /// current epoch second. If Redis is unavailable we log and allow the request —
 /// the body cap remains an absolute safety floor even without Redis.
-async fn enforce_rps(
+///
+/// A preflight at a hosted mock goes through it too (#1972).
+pub(super) async fn enforce_rps(
     redis: Option<&RedisPool>,
     deployment_id: Uuid,
     rps: i64,
@@ -1101,11 +1343,189 @@ mod tests {
         assert_eq!(limits.max_body_bytes, usize::MAX);
     }
 
+    /// A machine that accepts a connection and answers it with `answer`, or
+    /// holds it open without answering when `answer` is `None`.
+    async fn machine(answer: Option<&'static [u8]>) -> (String, tokio::task::JoinHandle<()>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let task = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = [0_u8; 4096];
+            let _ = socket.read(&mut request).await;
+            match answer {
+                Some(answer) => {
+                    socket.write_all(answer).await.unwrap();
+                    // Closed with the body short of its length.
+                }
+                None => tokio::time::sleep(std::time::Duration::from_secs(60)).await,
+            }
+        });
+        (url, task)
+    }
+
+    async fn ask(url: &str, timeout: std::time::Duration) -> Result<Response, MachineFailure> {
+        proxy_request(
+            Method::GET,
+            HeaderMap::new(),
+            axum::body::Body::empty(),
+            &format!("{url}/users/1"),
+            1024,
+            timeout,
+        )
+        .await
+    }
+
+    /// A machine that was sent the request may have served and recorded it,
+    /// though its answer never came back: a timeout, or a body cut short, is
+    /// not a refusal the registry records (#1972). A machine that could not
+    /// be reached has no record, so that one is.
+    #[tokio::test]
+    async fn a_machine_failure_says_whether_the_machine_was_sent_the_request() {
+        let (silent, task) = machine(None).await;
+        match ask(&silent, std::time::Duration::from_millis(200)).await {
+            Err(MachineFailure::After(refused)) => {
+                assert_eq!(refused.status, StatusCode::GATEWAY_TIMEOUT)
+            }
+            other => panic!("a timeout after sending: {:?}", other.map(|r| r.status())),
+        }
+        task.abort();
+
+        let (cut_short, task) =
+            machine(Some(b"HTTP/1.1 200 OK\r\ncontent-length: 100\r\n\r\nshort")).await;
+        match ask(&cut_short, std::time::Duration::from_secs(5)).await {
+            Err(MachineFailure::After(refused)) => {
+                assert_eq!(refused.status, StatusCode::BAD_GATEWAY)
+            }
+            other => panic!("a body cut short: {:?}", other.map(|r| r.status())),
+        }
+        task.await.unwrap();
+
+        let closed = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let unreachable = format!("http://{}", closed.local_addr().unwrap());
+        drop(closed);
+        match ask(&unreachable, std::time::Duration::from_secs(5)).await {
+            Err(MachineFailure::Before(refused)) => {
+                assert_eq!(refused.status, StatusCode::BAD_GATEWAY)
+            }
+            other => panic!("a machine not reached: {:?}", other.map(|r| r.status())),
+        }
+    }
+
     #[tokio::test]
     async fn enforce_rps_without_redis_is_allow_through() {
         // The proxy must keep serving when Redis isn't configured. The body
         // cap remains an absolute safety floor in that scenario.
         let result = enforce_rps(None, Uuid::new_v4(), 100).await;
         assert!(result.is_ok());
+    }
+
+    // ───────────────── counted requests are in the log ─────────────────
+
+    #[test]
+    fn a_custom_domain_names_the_mock_in_its_one_label() {
+        let domain = "mocks.mockforge.dev";
+        for (host, slug) in [
+            ("meridian.mocks.mockforge.dev", Some("meridian")),
+            ("meridian.mocks.mockforge.dev:8443", Some("meridian")),
+        ] {
+            assert_eq!(custom_domain_slug(host, domain), slug, "{host}");
+        }
+        for other in [
+            "meridian.mocks.mockforge.dev.evil.example",
+            "a.b.mocks.mockforge.dev",
+            ".mocks.mockforge.dev",
+            "mocks.mockforge.dev",
+            "api.mockforge.dev",
+            "",
+        ] {
+            assert_eq!(custom_domain_slug(other, domain), None, "{other}");
+        }
+    }
+
+    /// A call passes for the owner's only with the mock's management token
+    /// (#1972). The token it passes with is the owner's to read; that a call
+    /// with it is told the skipped rules is said by the integration tests.
+    #[test]
+    fn a_call_is_the_owners_only_with_the_mocks_management_token() {
+        let deployment =
+            crate::deployment::cloudflare::tests::deployment(&["http"], serde_json::json!({}));
+        assert!(!carries_management_token(&deployment, &HeaderMap::new()));
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            crate::handlers::management_token::MANAGEMENT_TOKEN_HEADER,
+            "not-the-mocks-token".parse().unwrap(),
+        );
+        assert!(!carries_management_token(&deployment, &headers));
+    }
+
+    /// The request log keeps what a caller of a mock is not told: the
+    /// override rules its response's router could not apply, by name
+    /// (#1972). The caller has the marker, and a response that skipped
+    /// nothing logs the headers it has.
+    #[test]
+    fn the_request_log_keeps_the_rule_names_a_caller_is_not_told() {
+        use mockforge_openapi::openapi_routes::OVERRIDE_ERROR_HEADER;
+
+        let mut response = StatusCode::OK.into_response();
+        response
+            .headers_mut()
+            .insert(OVERRIDE_ERROR_HEADER.clone(), "override-rule-skipped".parse().unwrap());
+        response.extensions_mut().insert(super::super::local_runtime::OverrideErrors(
+            "override rule 0 (\"gold tier\"): replace \"/tier\" does not apply to this response"
+                .to_string(),
+        ));
+        let logged: serde_json::Value =
+            serde_json::from_str(&logged_response_headers(&response)).unwrap();
+        assert_eq!(
+            logged["x-mockforge-override-error"],
+            "override rule 0 (\"gold tier\"): replace \"/tier\" does not apply to this response"
+        );
+        assert_eq!(
+            response.headers()[&OVERRIDE_ERROR_HEADER],
+            "override-rule-skipped",
+            "what the caller was given is not changed"
+        );
+
+        let plain = StatusCode::OK.into_response();
+        assert_eq!(logged_response_headers(&plain), "{}");
+    }
+
+    async fn refusal_body(refused: Refused) -> (StatusCode, serde_json::Value) {
+        let response = refused.into_response();
+        let status = response.status();
+        let bytes = axum::body::to_bytes(response.into_body(), 1024).await.unwrap();
+        (status, serde_json::from_slice(&bytes).unwrap())
+    }
+
+    /// The client and the request log read the same reason from a refusal,
+    /// and it keeps the status the serving step failed with.
+    #[tokio::test]
+    async fn every_refusal_keeps_its_status_and_names_its_reason() {
+        let (status, body) = refusal_body(Refused::RATE_LIMITED).await;
+        assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(body["reason"], "rate_limited");
+        assert_eq!(body["status"], 429);
+        assert!(body["error"].as_str().unwrap().ends_with('.'));
+
+        for (code, reason) in [
+            // A full shared runtime is not the plan's rate limit.
+            (429, "runtime_busy"),
+            (400, "bad_request"),
+            (405, "method_not_allowed"),
+            (413, "payload_too_large"),
+            (500, "internal_error"),
+            (502, "bad_gateway"),
+            (503, "service_unavailable"),
+            (504, "timeout"),
+            (418, "refused"),
+        ] {
+            let (status, body) =
+                refusal_body(Refused::with_status(StatusCode::from_u16(code).unwrap())).await;
+            assert_eq!(status.as_u16(), code);
+            assert_eq!(body["reason"], reason, "{code}");
+            assert_eq!(body["status"], code);
+            assert!(body["error"].as_str().unwrap().ends_with('.'), "{code}");
+        }
     }
 }

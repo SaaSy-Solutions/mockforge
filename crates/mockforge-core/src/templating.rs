@@ -266,6 +266,44 @@ pub fn expand_str(input: &str) -> String {
 /// # Returns
 /// String with all template tokens replaced
 pub fn expand_str_with_context(input: &str, context: &TemplatingContext) -> String {
+    expand_str_within(input, context, true)
+}
+
+/// Expand templating tokens in a string that has nothing to draw on but its
+/// own text (#1972).
+///
+/// Every token that generates a value works as [`expand_str`] has it:
+/// `{{uuid}}`, `{{now}}`, the random and faker tokens. The tokens that reach
+/// outside the template stay as written: `{{fs.readFile}}` reads no file,
+/// and `{{encrypt}}`, `{{secure}}` and `{{decrypt}}` use no key. This is
+/// for a template that a shared process expands on behalf of somebody who
+/// does not control it, so that nothing they write can depend on what the
+/// process has configured.
+pub fn expand_str_sandboxed(input: &str) -> String {
+    expand_str_within(input, &TemplatingContext::empty(), false)
+}
+
+/// Expand templating tokens in a JSON value in place, as
+/// [`expand_str_sandboxed`] does each of its strings.
+///
+/// A string without a token is left where it is, so a value that holds none
+/// is not written at all.
+pub fn expand_tokens_sandboxed(value: &mut Value) {
+    match value {
+        Value::String(text) => {
+            if text.contains("{{") {
+                *text = expand_str_sandboxed(text);
+            }
+        }
+        Value::Array(items) => items.iter_mut().for_each(expand_tokens_sandboxed),
+        Value::Object(fields) => fields.values_mut().for_each(expand_tokens_sandboxed),
+        _ => {}
+    }
+}
+
+/// [`expand_str_with_context`] when `reach_outside` is set, and
+/// [`expand_str_sandboxed`] otherwise
+fn expand_str_within(input: &str, context: &TemplatingContext, reach_outside: bool) -> String {
     // Early return if no template tokens present (common case optimization)
     if !input.contains("{{") {
         return input.to_string();
@@ -348,12 +386,14 @@ pub fn expand_str_with_context(input: &str, context: &TemplatingContext) -> Stri
     }
 
     // File system tokens
-    if out.contains("{{fs.readFile") {
+    if reach_outside && out.contains("{{fs.readFile") {
         out = replace_fs_tokens(&out);
     }
 
     // Encryption tokens
-    if out.contains("{{encrypt") || out.contains("{{decrypt") || out.contains("{{secure") {
+    if reach_outside
+        && (out.contains("{{encrypt") || out.contains("{{decrypt") || out.contains("{{secure"))
+    {
         out = replace_encryption_tokens(&out);
     }
 
@@ -430,21 +470,18 @@ pub fn register_faker_provider(provider: Arc<dyn FakerProvider + Send + Sync>) {
 }
 
 fn replace_randint_ranges(input: &str) -> String {
-    // Supports {{randInt a b}} and {{rand.int a b}}
-    let mut s = input.to_string();
-    loop {
-        let mat = RANDINT_RE.captures(&s);
-        if let Some(caps) = mat {
+    // Supports {{randInt a b}} and {{rand.int a b}}. Every token is replaced
+    // in one pass: replacing them one at a time rewrote the whole string for
+    // each, so a body of tokens cost by their number times its size
+    // (#1972).
+    RANDINT_RE
+        .replace_all(input, |caps: &regex::Captures| {
             let a: i64 = caps.get(1).map(|m| m.as_str().parse().unwrap_or(0)).unwrap_or(0);
             let b: i64 = caps.get(2).map(|m| m.as_str().parse().unwrap_or(100)).unwrap_or(100);
             let (lo, hi) = if a <= b { (a, b) } else { (b, a) };
-            let n: i64 = rng().random_range(lo..=hi);
-            s = RANDINT_RE.replace(&s, n.to_string()).to_string();
-        } else {
-            break;
-        }
-    }
-    s
+            rng().random_range(lo..=hi).to_string()
+        })
+        .to_string()
 }
 
 fn replace_now_offset_with_time(input: &str, current_time: chrono::DateTime<Utc>) -> String {
@@ -917,6 +954,11 @@ mod tests {
         assert_eq!(expand_str(r#"{{fs.readFile "body.txt"}}"#), "Hello, fixture!");
         assert_eq!(expand_str(r#"{{fs.readFile('body.txt')}}"#), "Hello, fixture!");
 
+        // A sandboxed template reads nothing, with a root registered: the
+        // token stays as written (#1972).
+        let tokens = r#"{{fs.readFile "body.txt"}} {{fs.readFile('body.txt')}}"#;
+        assert_eq!(expand_str_sandboxed(tokens), tokens);
+
         // Escapes are refused and never leak content.
         for t in [
             r#"{{fs.readFile "../secret.txt"}}"#,
@@ -935,5 +977,51 @@ mod tests {
 
         // Empty path
         assert_eq!(expand_str(r#"{{fs.readFile ""}}"#), "<fs.readFile: empty path>");
+    }
+
+    // #1972: a template that a shared process expands for somebody who does
+    // not control it generates values and reaches nothing else, whatever the
+    // process has configured.
+    #[test]
+    fn a_sandboxed_template_generates_values_and_reaches_nothing_else() {
+        // The key store is not used: the tokens stay as written where an
+        // ordinary template turns each into ciphertext or an error. The
+        // file system token is said to stay as written in test_fs_readfile,
+        // which owns the process-wide fixtures root.
+        let tokens = r#"{{encrypt "hello"}}|{{secure "hello"}}|{{decrypt "hello"}}"#;
+        assert_eq!(expand_str_sandboxed(tokens), tokens);
+        let ordinary = expand_str(tokens);
+        assert!(ordinary.split('|').all(|part| !part.starts_with("{{")), "{ordinary}");
+
+        // The tokens that generate a value still do.
+        let sandboxed = expand_str_sandboxed("{{uuid}}|{{now}}|{{rand.int}}|{{randInt 5 5}}");
+        let parts: Vec<&str> = sandboxed.split('|').collect();
+        assert!(uuid::Uuid::parse_str(parts[0]).is_ok(), "{sandboxed}");
+        assert!(parts[1].contains('T'), "{sandboxed}");
+        assert!(parts[2].parse::<f64>().is_ok(), "{sandboxed}");
+        assert_eq!(parts[3], "5", "{sandboxed}");
+
+        // In a JSON value, the strings with a token are expanded and nothing
+        // else is touched.
+        let mut value = json!({"a": ["{{uuid}}", "plain"], "b": {"c": 1}});
+        let before = value.clone();
+        expand_tokens_sandboxed(&mut value);
+        assert!(uuid::Uuid::parse_str(value["a"][0].as_str().unwrap()).is_ok());
+        value["a"][0] = before["a"][0].clone();
+        assert_eq!(value, before);
+    }
+
+    /// A body of random-integer tokens is expanded in time that grows with
+    /// its size, not with its size squared (#1972): each token used to
+    /// rewrite the whole string.
+    #[test]
+    fn many_random_integer_tokens_expand_in_linear_time() {
+        let tokens = "{{randInt 1 2}}".repeat(16_384);
+        let started = std::time::Instant::now();
+        let out = expand_str(&tokens);
+        let taken = started.elapsed();
+        assert_eq!(out.len(), 16_384, "every token became one digit");
+        assert!(out.bytes().all(|byte| byte == b'1' || byte == b'2'), "{out}");
+        assert!(taken < std::time::Duration::from_secs(1), "{taken:?}");
     }
 }

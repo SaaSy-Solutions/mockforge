@@ -55,7 +55,7 @@ pub mod validation;
 pub use answers::{Answer, Then, When};
 pub use custom_fixture::CustomFixtureLoader;
 pub use request_fingerprint::RequestFingerprint;
-pub use response_rewriter::{OverrideHook, OverrideRequest, ResponseRewriter};
+pub use response_rewriter::{OverrideHook, OverrideRequest, ResponseRewriter, RuleError};
 
 /// `ResponseSelectionMode` / `ResponseSelector` live in
 /// [`mockforge_foundation::response_selection`] — it's a generic selection

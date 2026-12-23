@@ -1,14 +1,18 @@
 //! Per-deployment HTTP response routers, with no public backend origin.
 
+use crate::handlers::hosted_mock_overrides::{stored_rules, within_limits};
 use crate::models::HostedMock;
 use axum::{
     body::{to_bytes, Body},
-    http::{HeaderMap, Method, Request, StatusCode},
+    http::{HeaderMap, HeaderValue, Method, Request, StatusCode},
     response::{IntoResponse, Response},
     routing::get,
     Json, Router,
 };
 use chrono::{DateTime, Utc};
+use mockforge_core::{Overrides, SharedOverrides};
+use mockforge_openapi::openapi_routes::OVERRIDE_ERROR_HEADER;
+use mockforge_openapi::response_rewriter::OverrideHook;
 use sqlx::PgPool;
 use std::{
     collections::HashMap,
@@ -93,6 +97,7 @@ pub(crate) fn validate(deployment: &HostedMock) -> Result<(), String> {
         deployment.enforce_auth,
         &HashMap::new(),
         &overlay_entries,
+        response_overrides(deployment),
         usize::MAX,
     )?;
     Ok(())
@@ -129,6 +134,7 @@ pub(crate) async fn prepare(
         deployment.enforce_auth,
         &webhook_secrets,
         &overlay_entries,
+        response_overrides(deployment),
         max_body_bytes,
     )?;
     let mut cache =
@@ -141,6 +147,55 @@ pub(crate) async fn prepare(
 pub(crate) fn invalidate(org_id: Uuid, deployment_id: Uuid) {
     let mut cache = ROUTERS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     cache.remove(&(org_id, deployment_id));
+}
+
+/// Whether a compiled router for the deployment is held, for tests.
+#[cfg(test)]
+pub(crate) fn is_cached(org_id: Uuid, deployment_id: Uuid) -> bool {
+    ROUTERS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .contains_key(&(org_id, deployment_id))
+}
+
+/// The response override rules the owner stored on the deployment, as the
+/// rule set its router applies to every generated response.
+///
+/// A mock on a machine is given its rules through its environment when it
+/// starts, and has them pushed when they change. This registry serves the
+/// multitenant backend itself, so it reads the stored rules whenever it
+/// builds the deployment's router instead. A stored set that does not
+/// compile, which the API refuses to save, is logged and served without, as
+/// a machine serves with none when it cannot load a rule file. A stored rule
+/// past the limits the save API enforces, which the API also refuses, is
+/// left out the same way, so a rule stored before the limits existed cannot
+/// make this shared process build or evaluate anything unbounded. The set
+/// that is served is a sandboxed one, since it is the tenant's and runs in
+/// this process: what that bounds is said at
+/// [`Overrides::new_sandboxed`].
+fn response_overrides(deployment: &HostedMock) -> SharedOverrides {
+    let stored = stored_rules(deployment);
+    let (rules, skipped) = within_limits(&stored);
+    if let Some(first) = skipped.first() {
+        tracing::warn!(
+            deployment_id = %deployment.id,
+            skipped = skipped.len(),
+            stored = stored.len(),
+            first = %first,
+            "Hosted override rules past the limits are not served"
+        );
+    }
+    match Overrides::new_sandboxed(rules) {
+        Ok(rules) => SharedOverrides::new(rules),
+        Err(error) => {
+            tracing::error!(
+                deployment_id = %deployment.id,
+                %error,
+                "Hosted override rules are invalid, so the mock is served without them"
+            );
+            SharedOverrides::default()
+        }
+    }
 }
 
 /// Whether the specification declares any inbound webhook receiver.
@@ -270,16 +325,32 @@ fn snapshot_spec(
     Ok(spec)
 }
 
-/// Whether turning auth on protects anything (#1981): auth is on and the spec
-/// snapshot this deployment serves declares a credential, by the same rule
-/// the runtime applies to configured routes. False with no spec, no scheme,
-/// top-level `security: []`, or no current snapshot (not yet deployed, or
-/// the source changed since).
-pub(crate) fn auth_effective(deployment: &HostedMock) -> bool {
-    deployment.enforce_auth
-        && parsed_snapshot(deployment).ok().flatten().is_some_and(|spec| {
-            mockforge_openapi::openapi_routes::declared_credentials(&spec).is_some()
-        })
+/// What turning auth on protects for a deployment (#1981), read from the spec
+/// snapshot it serves, by the same rules the runtime applies.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct AuthReport {
+    /// Auth is on and the spec declares a credential, so configured routes
+    /// require one. False with no spec, no scheme, or no current snapshot
+    /// (not deployed yet, or the source changed since).
+    pub effective: bool,
+    /// With auth on, the spec operations still served without credentials
+    /// because the spec marks them public. 0 with auth off.
+    pub public_operations: usize,
+}
+
+pub(crate) fn auth_report(deployment: &HostedMock) -> AuthReport {
+    if !deployment.enforce_auth {
+        return AuthReport::default();
+    }
+    let Some(spec) = parsed_snapshot(deployment).ok().flatten() else {
+        return AuthReport::default();
+    };
+    AuthReport {
+        effective: mockforge_openapi::openapi_routes::declared_credentials(&spec).is_some(),
+        public_operations: mockforge_openapi::openapi_routes::public_operation_count(
+            std::sync::Arc::new(spec),
+        ),
+    }
 }
 
 /// The parsed snapshot for the configured source, without compiling routes.
@@ -347,8 +418,16 @@ fn build_router(
         enforce_auth,
         webhook_secrets,
         &[],
+        SharedOverrides::default(),
         webhook_body_limit,
     )
+}
+
+/// The rule set as the hook the spec router calls, or `None` when the
+/// deployment has no rules, so a rule-less response takes no lock at all.
+fn override_hook(overrides: SharedOverrides) -> Option<std::sync::Arc<dyn OverrideHook>> {
+    (!overrides.is_empty())
+        .then(|| std::sync::Arc::new(overrides) as std::sync::Arc<dyn OverrideHook>)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -358,6 +437,7 @@ fn build_router_with_validation_overlay(
     enforce_auth: bool,
     webhook_secrets: &HashMap<String, String>,
     validation_overlay: &[super::validation_overlay::ValidationOverlayEntry],
+    overrides: SharedOverrides,
     webhook_body_limit: usize,
 ) -> Result<Router, String> {
     let routes_empty = config.routes.is_empty() && spec.is_none();
@@ -387,7 +467,8 @@ fn build_router_with_validation_overlay(
             served_spec,
             mockforge_openapi::openapi_routes::ValidationOptions::default(),
         );
-        let spec_router = registry.build_hosted_router_with_auth(enforce_auth);
+        let spec_router = registry
+            .build_hosted_router_with_auth_and_overrides(enforce_auth, override_hook(overrides));
         let spec_router = match receivers {
             Some(receivers) => {
                 spec_router.layer(receivers.layer_with_body_limit(webhook_body_limit))
@@ -463,7 +544,7 @@ pub(crate) async fn serve(
                     let mut response =
                         stateful_or_unauthorized(pool, deployment, target, &headers, query, &body)
                             .await?;
-                    harden_response_headers(response.headers_mut());
+                    harden_response(&mut response);
                     return Ok(response);
                 }
             }
@@ -480,7 +561,7 @@ pub(crate) async fn serve(
         *request.headers_mut() = headers;
         let mut response =
             router.oneshot(request).await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-        harden_response_headers(response.headers_mut());
+        harden_response(&mut response);
         Ok(response)
     };
     tokio::time::timeout(std::time::Duration::from_secs(30), dispatch)
@@ -864,6 +945,7 @@ mod validation_overlay_tests {
             false,
             &HashMap::new(),
             &overlay,
+            SharedOverrides::default(),
             1024,
         )
         .unwrap();
@@ -891,6 +973,7 @@ mod validation_overlay_tests {
             false,
             &HashMap::new(),
             &overlay,
+            SharedOverrides::default(),
             1024,
         )
         .unwrap();
@@ -1324,38 +1407,118 @@ mod configured_route_auth_tests {
         serde_json::json!({ "Key": { "type": "apiKey", "in": "header", "name": "X-API-Key" } })
     }
 
+    fn effective(deployment: &HostedMock) -> bool {
+        auth_report(deployment).effective
+    }
+
+    /// Three operations: one secured, one public by `security: []`, and one
+    /// that falls back to the top-level `global`.
+    fn mixed_document(global: Option<serde_json::Value>) -> serde_json::Value {
+        let mut document = serde_json::json!({
+            "openapi": "3.0.3",
+            "info": { "title": "Mixed", "version": "1" },
+            "paths": {
+                "/secure": { "get": {
+                    "security": [{ "Key": [] }],
+                    "responses": { "200": { "description": "ok" } }
+                } },
+                "/open": { "get": {
+                    "security": [],
+                    "responses": { "200": { "description": "ok" } }
+                } },
+                "/default": { "post": { "responses": { "200": { "description": "ok" } } } }
+            },
+            "components": { "securitySchemes": key_scheme() }
+        });
+        if let Some(global) = global {
+            document["security"] = global;
+        }
+        document
+    }
+
+    #[test]
+    fn public_operations_are_counted_by_the_routers_own_rule() {
+        let count = |document, enforce_auth| auth_report(&deployed(Some(document), enforce_auth));
+        // Every operation secured, directly or by the top-level requirement.
+        let all_secured = document(key_scheme(), Some(serde_json::json!([{ "Key": [] }])));
+        assert_eq!(count(all_secured, true).public_operations, 0);
+        // `/open` opts out; `/default` takes the top-level requirement.
+        let report = count(mixed_document(Some(serde_json::json!([{ "Key": [] }]))), true);
+        assert_eq!(report.public_operations, 1);
+        // With no top-level requirement `/default` is public too, though
+        // configured routes still need the declared key.
+        let report = count(mixed_document(None), true);
+        assert_eq!(
+            report,
+            AuthReport {
+                effective: true,
+                public_operations: 2
+            }
+        );
+        assert_eq!(count(mixed_document(Some(serde_json::json!([]))), true).public_operations, 2);
+        // An optional requirement leaves the operation public.
+        let optional = Some(serde_json::json!([{ "Key": [] }, {}]));
+        assert_eq!(count(mixed_document(optional), true).public_operations, 2);
+        // Meaningful only with auth on: 0 when off.
+        assert_eq!(count(mixed_document(None), false), AuthReport::default());
+    }
+
+    #[tokio::test]
+    async fn spec_operations_marked_public_stay_open_while_configured_routes_need_credentials() {
+        for global in [None, Some(serde_json::json!([]))] {
+            let spec =
+                mockforge_openapi::OpenApiSpec::from_json(mixed_document(global.clone())).unwrap();
+            let router = router(Some(spec), true);
+            let label = format!("{global:?}");
+            assert_eq!(get(&router, "/open", None).await.status(), StatusCode::OK, "{label}");
+            let default = HttpRequest::builder().method("POST").uri("/default");
+            let default = router.clone().oneshot(default.body(Body::empty()).unwrap()).await;
+            assert_eq!(default.unwrap().status(), StatusCode::OK, "{label}");
+            assert_eq!(
+                get(&router, "/secure", None).await.status(),
+                StatusCode::UNAUTHORIZED,
+                "{label}"
+            );
+            assert_eq!(
+                get(&router, "/configured", None).await.status(),
+                StatusCode::UNAUTHORIZED,
+                "{label}"
+            );
+        }
+    }
+
     #[test]
     fn auth_is_effective_only_when_on_and_a_credential_is_declared() {
         // Auth on, but nothing declared: publicly reachable.
-        assert!(!auth_effective(&deployed(None, true)));
-        assert!(!auth_effective(&deployed(Some(document(serde_json::json!({}), None)), true)));
-        assert!(!auth_effective(&deployed(
+        assert!(!effective(&deployed(None, true)));
+        assert!(!effective(&deployed(Some(document(serde_json::json!({}), None)), true)));
+        assert!(!effective(&deployed(
             Some(document(serde_json::json!({}), Some(serde_json::json!([{}])))),
             true
         )));
         // A declared scheme with top-level `security: []` or `[{}]` still
         // protects configured routes, so auth is effective.
         for empty in [serde_json::json!([]), serde_json::json!([{}])] {
-            assert!(auth_effective(&deployed(Some(document(key_scheme(), Some(empty))), true)));
+            assert!(effective(&deployed(Some(document(key_scheme(), Some(empty))), true)));
         }
         // A declared scheme, with or without top-level security.
-        assert!(auth_effective(&deployed(Some(document(key_scheme(), None)), true)));
-        assert!(auth_effective(&deployed(
+        assert!(effective(&deployed(Some(document(key_scheme(), None)), true)));
+        assert!(effective(&deployed(
             Some(document(key_scheme(), Some(serde_json::json!([{ "Key": [] }])))),
             true
         )));
         // Auth off never protects.
-        assert!(!auth_effective(&deployed(Some(document(key_scheme(), None)), false)));
+        assert!(!effective(&deployed(Some(document(key_scheme(), None)), false)));
     }
 
     #[test]
     fn auth_is_not_effective_until_the_served_snapshot_matches_the_source() {
         let mut stale = deployed(Some(document(key_scheme(), None)), true);
         stale.openapi_spec_url = Some("https://specs.example/changed.json".into());
-        assert!(!auth_effective(&stale));
+        assert!(!effective(&stale));
         let mut unfetched = deployed(None, true);
         unfetched.openapi_spec_url = Some("https://specs.example/api.json".into());
-        assert!(!auth_effective(&unfetched));
+        assert!(!effective(&unfetched));
     }
 
     #[test]
@@ -1368,9 +1531,11 @@ mod configured_route_auth_tests {
             DeploymentResponse::from(deployed(Some(document(key_scheme(), None)), true));
         assert!(protected.enforce_auth);
         assert!(protected.auth_effective);
+        assert_eq!(protected.public_operation_count, 1);
         let json = serde_json::to_value(&protected).unwrap();
         assert_eq!(json["auth_effective"], serde_json::json!(true));
         assert_eq!(json["enforce_auth"], serde_json::json!(true));
+        assert_eq!(json["public_operation_count"], serde_json::json!(1));
     }
 
     #[tokio::test]
@@ -1382,13 +1547,430 @@ mod configured_route_auth_tests {
     }
 }
 
+#[cfg(test)]
+mod override_tests {
+    use super::*;
+    use crate::handlers::hosted_mock_overrides::{
+        deliver_to_runtime, stored_rules, RuntimeSync, MAX_PATH_SEGMENTS,
+    };
+    use mockforge_openapi::openapi_routes::OVERRIDE_ERROR_HEADER;
+    use serde_json::json;
+
+    const SOURCE: &str = "owned-specs/users.json";
+    const OVERRIDES: &str = "override_rules";
+
+    /// The pool is lazy and points nowhere: the spec declares no webhook
+    /// receiver, so a router is built without reading it.
+    fn unreachable_pool() -> PgPool {
+        PgPool::connect_lazy("postgres://nobody@127.0.0.1:1/none").unwrap()
+    }
+
+    /// A mock this registry serves, with an OpenAPI snapshot and whatever
+    /// else the caller stores in its metadata.
+    fn hosted(metadata: serde_json::Value) -> HostedMock {
+        let mut metadata = metadata;
+        let stored = metadata.as_object_mut().expect("a JSON object");
+        stored.insert("hosting_backend".into(), json!("multitenant"));
+        stored.insert(
+            "runtime_openapi".into(),
+            json!({
+                "openapi": "3.0.0",
+                "info": {"title": "Tiers", "version": "1"},
+                "paths": {"/users/{id}": {"get": {
+                    "operationId": "getUser",
+                    "responses": {"200": {"description": "ok", "content": {
+                        "application/json": {"example": {"id": "1", "tier": "standard"}}}}}
+                }}}
+            }),
+        );
+        stored.insert(
+            "runtime_openapi_source_sha256".into(),
+            json!(super::super::spec_source::fingerprint(SOURCE)),
+        );
+        let mut deployment = crate::deployment::cloudflare::tests::deployment(&["http"], metadata);
+        deployment.openapi_spec_url = Some(SOURCE.to_string());
+        deployment.enforce_auth = false;
+        deployment
+    }
+
+    fn rule(enabled: bool) -> serde_json::Value {
+        json!({
+            "name": "gold tier",
+            "enabled": enabled,
+            "targets": ["operation:getUser"],
+            "patch": [{"op": "replace", "path": "/tier", "value": "gold"}]
+        })
+    }
+
+    /// The mock's answer: its status, its body, and the header that names the
+    /// rules that could not be applied to it (empty when every rule could).
+    async fn answer(deployment: &HostedMock) -> (StatusCode, serde_json::Value, String) {
+        let response = serve(
+            &unreachable_pool(),
+            deployment,
+            Method::GET,
+            "/users/1",
+            None,
+            HeaderMap::new(),
+            Body::empty(),
+            1024,
+        )
+        .await
+        .expect("the mock answers");
+        let status = response.status();
+        let named = response
+            .headers()
+            .get(&OVERRIDE_ERROR_HEADER)
+            .and_then(|value| value.to_str().ok())
+            .unwrap_or_default()
+            .to_string();
+        let bytes = to_bytes(response.into_body(), 1024).await.unwrap();
+        (status, serde_json::from_slice(&bytes).unwrap(), named)
+    }
+
+    async fn tier(deployment: &HostedMock) -> serde_json::Value {
+        let (status, body, named) = answer(deployment).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(named, "", "every rule applied");
+        body["tier"].clone()
+    }
+
+    #[tokio::test]
+    async fn an_enabled_stored_rule_is_served_and_a_disabled_one_is_not() {
+        assert_eq!(tier(&hosted(json!({}))).await, "standard");
+        assert_eq!(tier(&hosted(json!({ OVERRIDES: [rule(true)] }))).await, "gold");
+        assert_eq!(tier(&hosted(json!({ OVERRIDES: [rule(false)] }))).await, "standard");
+        // A rule for another operation leaves this response alone.
+        let other =
+            json!({"targets": ["operation:listUsers"], "patch": rule(true)["patch"].clone()});
+        assert_eq!(tier(&hosted(json!({ OVERRIDES: [other] }))).await, "standard");
+    }
+
+    /// A save stores the rule set, bumps the row's `updated_at`, and hands
+    /// the deployment to `deliver_to_runtime`. Nothing is redeployed: the
+    /// next request is served with the rules just saved.
+    #[tokio::test]
+    async fn a_saved_rule_set_is_served_by_the_next_request_without_a_redeploy() {
+        let mut deployment = hosted(json!({ OVERRIDES: [rule(true)] }));
+        assert_eq!(tier(&deployment).await, "gold");
+        assert!(is_cached(deployment.org_id, deployment.id));
+
+        deployment.metadata_json[OVERRIDES] = json!([rule(false)]);
+        deployment.updated_at += chrono::Duration::seconds(1);
+        assert_eq!(
+            deliver_to_runtime(&deployment, &stored_rules(&deployment)).await,
+            RuntimeSync::Applied
+        );
+        assert!(!is_cached(deployment.org_id, deployment.id));
+        assert_eq!(tier(&deployment).await, "standard");
+        assert!(is_cached(deployment.org_id, deployment.id));
+
+        // Turning the rule back on is another save, served the same way.
+        deployment.metadata_json[OVERRIDES] = json!([rule(true)]);
+        deployment.updated_at += chrono::Duration::seconds(1);
+        assert_eq!(
+            deliver_to_runtime(&deployment, &stored_rules(&deployment)).await,
+            RuntimeSync::Applied
+        );
+        assert_eq!(tier(&deployment).await, "gold");
+
+        // Removing every rule is a save too.
+        deployment.metadata_json[OVERRIDES] = json!([]);
+        deployment.updated_at += chrono::Duration::seconds(1);
+        assert_eq!(
+            deliver_to_runtime(&deployment, &stored_rules(&deployment)).await,
+            RuntimeSync::Applied
+        );
+        assert_eq!(tier(&deployment).await, "standard");
+    }
+
+    /// Another replica of this registry never sees the save. It serves the
+    /// new rules all the same: it keys the cached router on the row's
+    /// `updated_at`, which the save bumped.
+    #[tokio::test]
+    async fn a_replica_that_never_saw_the_save_serves_the_new_rules_too() {
+        let mut deployment = hosted(json!({ OVERRIDES: [rule(true)] }));
+        assert_eq!(tier(&deployment).await, "gold");
+
+        deployment.metadata_json[OVERRIDES] = json!([]);
+        deployment.updated_at += chrono::Duration::seconds(1);
+        assert!(is_cached(deployment.org_id, deployment.id), "this replica was not told");
+        assert_eq!(tier(&deployment).await, "standard");
+    }
+
+    /// A rule written for a field the response does not have is not passed
+    /// over in silence, and does not fail the request: the response is the
+    /// spec's own. A caller of the mock is told only that a rule was
+    /// skipped: the rule's name and the path its patch aimed at are the
+    /// owner's, so those go to the request log, where only the owner reads
+    /// (#1972).
+    #[tokio::test]
+    async fn a_caller_is_told_a_rule_was_skipped_and_the_request_log_names_it() {
+        let broken = json!({
+            "name": "acme partner secret",
+            "targets": ["operation:getUser"],
+            "patch": [{"op": "replace", "path": "/internal/v2/admin/flags", "value": 1}]
+        });
+        let response = serve(
+            &unreachable_pool(),
+            &hosted(json!({ OVERRIDES: [broken] })),
+            Method::GET,
+            "/users/1",
+            None,
+            HeaderMap::new(),
+            Body::empty(),
+            1024,
+        )
+        .await
+        .expect("the mock answers");
+        let status = response.status();
+        let told_to_caller = response
+            .headers()
+            .get(&OVERRIDE_ERROR_HEADER)
+            .and_then(|value| value.to_str().ok())
+            .unwrap_or_default()
+            .to_string();
+        let kept_for_owner =
+            response.extensions().get::<OverrideErrors>().map(|errors| errors.0.clone());
+        let bytes = to_bytes(response.into_body(), 1024).await.unwrap();
+        assert_eq!(status, StatusCode::OK);
+        let served: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(served, json!({"id": "1", "tier": "standard"}));
+        assert_eq!(told_to_caller, OVERRIDE_SKIPPED);
+        assert_eq!(
+            kept_for_owner.as_deref(),
+            Some(
+                "override rule 0 (\"acme partner secret\"): replace \
+                 \"/internal/v2/admin/flags\" does not apply to this response"
+            )
+        );
+        // Every rule that applied leaves nothing to tell either of them.
+        let response = serve(
+            &unreachable_pool(),
+            &hosted(json!({ OVERRIDES: [rule(true)] })),
+            Method::GET,
+            "/users/1",
+            None,
+            HeaderMap::new(),
+            Body::empty(),
+            1024,
+        )
+        .await
+        .unwrap();
+        assert!(!response.headers().contains_key(&OVERRIDE_ERROR_HEADER));
+        assert!(response.extensions().get::<OverrideErrors>().is_none());
+    }
+
+    /// The templating a served rule asks for after its patch cannot reach a
+    /// file of this process (#1972). The registry is one process that may
+    /// have a fixtures root of its own, and a tenant's rule must not read
+    /// through it, whatever the root holds. The tokens that generate a
+    /// value work as they do for a rule on a machine.
+    #[tokio::test]
+    async fn a_served_rules_post_templating_reads_no_file_and_still_generates_values() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("secret.txt"), "top-secret").unwrap();
+        mockforge_core::template_fs::set_default_root(Some(dir.path().to_path_buf()));
+        let mut templating = rule(true);
+        templating["post_templating"] = json!(true);
+        templating["patch"] = json!([{"op": "add", "path": "/made", "value": {
+            "id": "{{uuid}}",
+            "from_file": "{{fs.readFile \"secret.txt\"}}"
+        }}]);
+        let (status, body, named) = answer(&hosted(json!({ OVERRIDES: [templating] }))).await;
+        mockforge_core::template_fs::set_default_root(None);
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(named, "", "every rule applied");
+        assert_eq!(body["made"]["from_file"], "{{fs.readFile \"secret.txt\"}}", "{body}");
+        assert!(Uuid::parse_str(body["made"]["id"].as_str().unwrap()).is_ok(), "{body}");
+        assert!(!body.to_string().contains("top-secret"));
+    }
+
+    /// Only a rule set written past the API fails to compile. The mock is
+    /// still served, as a machine that cannot load a rule file starts with
+    /// no rules.
+    #[tokio::test]
+    async fn a_stored_rule_set_that_does_not_compile_is_served_without() {
+        let unsaved = json!({"targets": ["nonsense"], "patch": []});
+        assert_eq!(tier(&hosted(json!({ OVERRIDES: [unsaved] }))).await, "standard");
+        assert_eq!(tier(&hosted(json!({ OVERRIDES: "not a rule list" }))).await, "standard");
+    }
+
+    /// The mock's whole answer to `GET /users/1`, whatever the rules made of
+    /// its size.
+    async fn whole_body(deployment: &HostedMock) -> serde_json::Value {
+        let response = serve(
+            &unreachable_pool(),
+            deployment,
+            Method::GET,
+            "/users/1",
+            None,
+            HeaderMap::new(),
+            Body::empty(),
+            1024,
+        )
+        .await
+        .expect("the mock answers");
+        assert_eq!(response.status(), StatusCode::OK);
+        let bytes = to_bytes(response.into_body(), 8 * 1024 * 1024).await.unwrap();
+        serde_json::from_slice(&bytes).unwrap()
+    }
+
+    /// A rule that adds `/n{index}`.
+    fn harmless(index: usize) -> serde_json::Value {
+        json!({"targets": ["operation:getUser"], "patch": [
+            {"op": "add", "path": format!("/n{index}"), "value": index}
+        ]})
+    }
+
+    /// A rule that adds a value nested `deep` objects deep at `/deep`.
+    fn nested(depth: usize) -> serde_json::Value {
+        let mut value = json!(1);
+        for _ in 0..depth {
+            value = json!({ "n": value });
+        }
+        json!({"targets": ["operation:getUser"], "patch": [
+            {"op": "add", "path": "/deep", "value": value}
+        ]})
+    }
+
+    /// A merge rule that adds 1 at a path of `segments` segments.
+    fn merge_at(segments: usize) -> serde_json::Value {
+        json!({
+            "mode": "merge",
+            "targets": ["operation:getUser"],
+            "patch": [{"op": "add", "path": "/a".repeat(segments), "value": 1}]
+        })
+    }
+
+    /// A rule with a condition of `clauses` clauses, all true.
+    fn conditional(clauses: usize) -> serde_json::Value {
+        let mut conditional = rule(true);
+        conditional["when"] =
+            json!(format!("AND({})", vec!["operation=getUser"; clauses].join(",")));
+        conditional
+    }
+
+    /// The rules a router is built from need not have passed the save API:
+    /// they may have been stored before the limits existed. Each limit the
+    /// API enforces is enforced again here, so no stored rule can make this
+    /// shared process build or evaluate anything unbounded. The rules past
+    /// a limit are left out wherever they are in the set, the others still
+    /// run, and the mock answers all the same.
+    #[tokio::test]
+    async fn a_stored_rule_set_past_the_limits_is_served_without_the_rules_past_them() {
+        // Count: the first 50 rules run, and the 51st does not.
+        let mut rules: Vec<serde_json::Value> = (0..50).map(harmless).collect();
+        rules.push(rule(true));
+        let body = whole_body(&hosted(json!({ OVERRIDES: rules }))).await;
+        assert_eq!(body["n49"], 49);
+        assert_eq!(body["tier"], "standard", "the 51st rule is past the limit");
+
+        // Size of one rule: a value under the limit is served.
+        let mut fitting = rule(true);
+        fitting["patch"] =
+            json!([{"op": "replace", "path": "/tier", "value": "x".repeat(63 * 1024)}]);
+        let body = whole_body(&hosted(json!({ OVERRIDES: [fitting] }))).await;
+        assert_eq!(body["tier"], "x".repeat(63 * 1024));
+        let mut large = rule(true);
+        large["patch"] =
+            json!([{"op": "replace", "path": "/tier", "value": "x".repeat(64 * 1024)}]);
+        assert_eq!(tier(&hosted(json!({ OVERRIDES: [large] }))).await, "standard");
+
+        // Size of the set: eight rules a little under 64 KiB are within
+        // 512 KiB, and the ninth is not. A tenth, a small one, fits again.
+        let pad = |index: usize| {
+            json!({"targets": ["operation:getUser"], "patch": [
+                {"op": "add", "path": format!("/pad{index}"), "value": "x".repeat(65_300)}
+            ]})
+        };
+        let mut rules: Vec<serde_json::Value> = (0..9).map(pad).collect();
+        rules.push(rule(true));
+        let body = whole_body(&hosted(json!({ OVERRIDES: rules }))).await;
+        assert_eq!(body["pad7"], "x".repeat(65_300));
+        assert!(body.get("pad8").is_none(), "the ninth is past the limit");
+        assert_eq!(body["tier"], "gold");
+
+        // Nesting: 32 deep is served and 33 is not.
+        let innermost = format!("/deep{}", "/n".repeat(31));
+        let body = whole_body(&hosted(json!({ OVERRIDES: [nested(32)] }))).await;
+        assert_eq!(body.pointer(&innermost), Some(&json!({"n": 1})));
+        assert!(whole_body(&hosted(json!({ OVERRIDES: [nested(33)] })))
+            .await
+            .get("deep")
+            .is_none());
+
+        // Path: 32 segments are served and 33 are not.
+        let body = whole_body(&hosted(json!({ OVERRIDES: [merge_at(32)] }))).await;
+        // The rule put 1 at the end of the path, 32 objects deep.
+        assert_eq!(body.pointer(&"/a".repeat(MAX_PATH_SEGMENTS)), Some(&json!(1)));
+        let body = whole_body(&hosted(json!({ OVERRIDES: [merge_at(33)] }))).await;
+        assert!(body.get("a").is_none());
+
+        // Condition: 508 bytes are evaluated and 526 are not.
+        assert_eq!(tier(&hosted(json!({ OVERRIDES: [conditional(28)] }))).await, "gold");
+        assert_eq!(tier(&hosted(json!({ OVERRIDES: [conditional(29)] }))).await, "standard");
+    }
+
+    /// A merge rule with a path of more segments than any object could hold
+    /// builds an object of that depth, which nothing can serialize or drop
+    /// without overflowing the stack (#1972). It is left out, and the rules
+    /// before it still run.
+    #[tokio::test]
+    async fn a_stored_rule_with_a_path_no_object_could_hold_is_left_out() {
+        let mut rules = vec![rule(true)];
+        rules.push(merge_at(500_000));
+        assert_eq!(
+            tier(&hosted(json!({ OVERRIDES: rules }))).await,
+            "gold",
+            "the mock answers, with its first rule"
+        );
+    }
+
+    /// A condition nested deeper than any stack could evaluate is left out
+    /// the same way.
+    #[tokio::test]
+    async fn a_stored_rule_with_a_condition_no_stack_could_evaluate_is_left_out() {
+        let mut deep = rule(true);
+        deep["when"] =
+            json!(format!("{}operation=getUser{}", "NOT(".repeat(100_000), ")".repeat(100_000)));
+        assert_eq!(tier(&hosted(json!({ OVERRIDES: [deep] }))).await, "standard");
+    }
+}
+
+/// What the response's router reported about the override rules it could not
+/// apply, kept for the owner (#1972).
+///
+/// A rule's name and the paths its patches aim at are the mock owner's. A
+/// caller of the mock is told only that a rule was skipped
+/// ([`OVERRIDE_SKIPPED`]). Which one is put on the response's entry in the
+/// request log, where only the owner reads, and back on the response for a
+/// call that carries the mock's management token, which only the owner
+/// holds (`router::serve_in_process`).
+#[derive(Debug, Clone)]
+pub(crate) struct OverrideErrors(pub(crate) String);
+
+/// What a served mock's response says of the override rules it could not
+/// apply: that one was skipped, and nothing about it
+pub(crate) const OVERRIDE_SKIPPED: &str = "override-rule-skipped";
+
 /// The path gateway shares the registry origin. Customer-controlled content
 /// must not execute with its browser credentials or override this document
 /// sandbox, even when it supplies an HTML content type. JSON bodies have a
 /// known actual length, so customer-supplied framing must not truncate
 /// responses or inflate metered egress.
-fn harden_response_headers(headers: &mut HeaderMap) {
-    use axum::http::HeaderValue;
+fn harden_response(response: &mut Response) {
+    // The engine names each rule it could not apply on the response. That
+    // is for the owner's request log, not for whoever called the mock.
+    if let Some(named) = response.headers_mut().remove(&OVERRIDE_ERROR_HEADER) {
+        if let Ok(text) = named.to_str() {
+            response.extensions_mut().insert(OverrideErrors(text.to_string()));
+        }
+        response
+            .headers_mut()
+            .insert(OVERRIDE_ERROR_HEADER, HeaderValue::from_static(OVERRIDE_SKIPPED));
+    }
+    let headers = response.headers_mut();
     headers.insert(
         "content-security-policy",
         HeaderValue::from_static("sandbox; default-src 'none'; frame-ancestors 'none'"),

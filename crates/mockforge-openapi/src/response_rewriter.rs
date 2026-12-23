@@ -39,8 +39,34 @@ pub struct OverrideRequest<'a> {
     pub body: &'a [u8],
 }
 
+/// An override rule that could not be applied to a response
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RuleError {
+    /// Index of the rule in its set, starting at 0
+    pub rule: usize,
+    /// The rule's name, when it has one
+    pub name: Option<String>,
+    /// The patch operation that failed and why
+    pub message: String,
+}
+
+impl std::fmt::Display for RuleError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "override rule {}", self.rule)?;
+        if let Some(name) = &self.name {
+            write!(f, " ({name:?})")?;
+        }
+        write!(f, ": {}", self.message)
+    }
+}
+
 /// Hook that applies override rules to a generated response body
 pub trait OverrideHook: Send + Sync {
-    /// Patch `body` in place with every rule that matches `request`
-    fn apply(&self, request: &OverrideRequest<'_>, body: &mut Value);
+    /// Patch `body` in place with every rule that matches `request`.
+    ///
+    /// A patch that cannot be applied leaves `body` as it was for that
+    /// operation and the remaining rules still run. Each failure is
+    /// returned, so the caller decides whether to answer without it or to
+    /// report it.
+    fn apply(&self, request: &OverrideRequest<'_>, body: &mut Value) -> Vec<RuleError>;
 }

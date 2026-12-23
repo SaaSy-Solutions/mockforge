@@ -25,6 +25,7 @@ import {
   type TraceSpan,
 } from '@/hooks/useDeploymentTraces';
 import { useDeploymentStateMachines } from '@/hooks/useDeploymentStateMachines';
+import { AuthNotEnforcedNotice } from '@/components/hosted/AuthNotEnforcedNotice';
 import { ManagementTokenField } from '@/components/hosted/ManagementTokenField';
 import { CopyButton } from '@/components/ui/CopyButton';
 import { DeploymentWorkspaceEditor, DeploymentWorkspaceSelect } from '@/components/hosted/DeploymentWorkspaceField';
@@ -156,20 +157,18 @@ interface Deployment {
   enabled_protocols?: DeploymentProtocol[];
   upstream_url?: string;
   stateful?: boolean;
-  /** Whether requests must carry the spec's declared credentials. */
+  /** Whether calls must carry the credentials the spec declares. */
   enforce_auth?: boolean;
+  spec_declares_security?: boolean | null;
   /**
    * Whether enforce_auth protects anything: false when the served spec
    * declares no security scheme, so the mock is publicly reachable (#1981).
    */
   auth_effective?: boolean;
+  /** With auth on, spec operations still served without credentials. */
+  public_operation_count?: number;
   created_at: string;
   updated_at: string;
-}
-
-/** Auth is turned on but there is no declared credential to require. */
-function authIsOnButPublic(deployment: Pick<Deployment, 'enforce_auth' | 'auth_effective'>): boolean {
-  return deployment.enforce_auth === true && deployment.auth_effective === false;
 }
 
 interface DeploymentLog {
@@ -1661,6 +1660,7 @@ export const HostedMocksPage: React.FC = () => {
                             {deployment.description}
                           </Typography>
                         )}
+                        <AuthNotEnforcedNotice deployment={deployment} onEnforced={loadDeployments} />
                         {deployment.service_id && deployment.service_name && (
                           <Box sx={{ mt: 0.75, display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: 0.75 }}>
                             <RouterLink
@@ -1920,15 +1920,21 @@ export const HostedMocksPage: React.FC = () => {
               onChange={setPickedWorkspaceId} />
 
             <FormControlLabel
-              control={<Checkbox checked={enforceAuth} onChange={(event) => setEnforceAuth(event.target.checked)} />}
+              control={<Checkbox checked={enforceAuth} onChange={(event) => setEnforceAuth(event.target.checked)}
+                aria-describedby="hosted-mock-auth-help" />}
               label="Require the API credentials declared in the spec"
             />
+            <Typography id="hosted-mock-auth-help" variant="caption" color="text.secondary" component="p" sx={{ mt: -1 }}>
+              {t('hostedMocks.auth.toggleHelp')}
+            </Typography>
             {/* Without a spec nothing is declared, so auth would protect nothing. */}
-            {enforceAuth && !formData.openapi_spec_url.trim() && (
-              <Alert severity="warning">
-                {t('hostedMocks.auth.publiclyReachable')}
-              </Alert>
-            )}
+            <AuthNotEnforcedNotice includeCoverage deployment={{
+              id: '',
+              name: formData.name,
+              status: 'pending',
+              enforce_auth: enforceAuth,
+              auth_effective: formData.openapi_spec_url.trim() ? undefined : false,
+            }} />
 
             <FormControl fullWidth>
               <InputLabel id="hosted-mock-region-label">Region</InputLabel>
@@ -2142,6 +2148,14 @@ export const HostedMocksPage: React.FC = () => {
                     </Typography>
                   )}
 
+                  <AuthNotEnforcedNotice deployment={selectedDeployment} includeUnknown includeCoverage
+                    onEnforced={(status) => {
+                      const id = selectedDeployment.id;
+                      setSelectedDeployment(previous => previous?.id === id
+                        ? { ...previous, enforce_auth: true, status } : previous);
+                      void loadDeployments();
+                    }} />
+
                   {/* A running mock that is failing its health check, or whose
                       organization is out of request allowance, says so here as
                       it does in the list. A failed one has its reason below. */}
@@ -2157,12 +2171,6 @@ export const HostedMocksPage: React.FC = () => {
                   {selectedDeployment.error_message && (
                     <Alert severity="error" sx={{ mb: 2 }}>
                       {selectedDeployment.error_message}
-                    </Alert>
-                  )}
-
-                  {authIsOnButPublic(selectedDeployment) && (
-                    <Alert severity="warning" sx={{ mb: 2 }}>
-                      {t('hostedMocks.auth.publiclyReachable')}
                     </Alert>
                   )}
 

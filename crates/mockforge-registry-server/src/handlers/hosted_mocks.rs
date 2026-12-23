@@ -3,6 +3,7 @@
 //! Provides endpoints for deploying, managing, and monitoring cloud-hosted mock services
 
 pub mod service_deployment;
+mod spec_security;
 pub mod workspace;
 
 use axum::{
@@ -612,6 +613,9 @@ pub struct RedeployRequest {
     pub config_json: Option<serde_json::Value>,
     /// Updated spec URL
     pub openapi_spec_url: Option<String>,
+    /// Turn enforcement of the spec's declared credentials on or off. Omitted
+    /// keeps the stored choice, which is off for mocks older than the setting.
+    pub enforce_auth: Option<bool>,
     /// Service route hash written when the redeploy was rebuilt from a
     /// service. Internal only: clients cannot supply it in the request body.
     #[serde(skip)]
@@ -713,60 +717,37 @@ pub async fn redeploy_deployment(
         )));
     }
 
-    // Update spec if provided
-    if request.config_json.is_some()
-        || request.openapi_spec_url.is_some()
-        || request.service_revision.is_some()
-    {
-        let mut query = String::from("UPDATE hosted_mocks SET updated_at = NOW()");
-        let mut param_count = 0;
+    // A change that only flips enforce_auth leaves the spec alone, so it must
+    // not load the spec again: an unreachable URL would fail the mock and an
+    // edited document would change its responses without the owner asking.
+    let auth_only = is_auth_only(&request);
+    let in_place = auth_only && applies_auth_in_place(&deployment);
+    if let (true, Some(enforce)) = (in_place, request.enforce_auth) {
+        let mut candidate = deployment.clone();
+        candidate.enforce_auth = enforce;
+        crate::deployment::local_runtime::validate(&candidate).map_err(ApiError::InvalidRequest)?;
+    }
 
-        if request.config_json.is_some() {
-            param_count += 1;
-            // The validation overlay (#1924) is edited on its own endpoint and
-            // lives in config_json. A redeploy with a new config keeps it
-            // unless the new config sets `validation_overlay` itself.
-            query.push_str(&format!(
-                ", config_json = jsonb_strip_nulls(jsonb_build_object('validation_overlay', \
-                 config_json->'validation_overlay')) || ${}::jsonb",
-                param_count
-            ));
-        }
-        if request.openapi_spec_url.is_some() {
-            param_count += 1;
-            query.push_str(&format!(", openapi_spec_url = ${}", param_count));
-        }
-        if request.service_revision.is_some() {
-            param_count += 1;
-            query.push_str(&format!(", service_revision = ${}", param_count));
-        }
-        param_count += 1;
-        query.push_str(&format!(" WHERE id = ${}", param_count));
+    // Update spec if provided. The row change and, when enforce_auth changes,
+    // its audit entries commit together or not at all.
+    apply_redeploy_update(
+        state.db.runtime_pool(),
+        &deployment,
+        &request,
+        AuditActor::from_headers(user_id, &headers),
+    )
+    .await?;
 
-        // #832: run under the org GUC so the hosted_mocks RLS policy scopes
-        // this UPDATE-by-id to the caller's org even though the WHERE omits
-        // org_id. Clone the bound values so the closure owns them.
-        let config_json = request.config_json.clone();
-        let openapi_spec_url = request.openapi_spec_url.clone();
-        let service_revision = request.service_revision.clone();
-        crate::store::with_org_context(state.db.runtime_pool(), org_ctx.org_id, move |tx| {
-            Box::pin(async move {
-                let mut q = sqlx::query(&query);
-                if let Some(ref config) = config_json {
-                    q = q.bind(config);
-                }
-                if let Some(ref spec_url) = openapi_spec_url {
-                    q = q.bind(spec_url);
-                }
-                if let Some(ref revision) = service_revision {
-                    q = q.bind(revision);
-                }
-                q = q.bind(deployment_id);
-                q.execute(&mut **tx).await.map(|_| ()).map_err(Into::into)
-            })
-        })
-        .await
-        .map_err(|e| ApiError::Internal(anyhow::anyhow!("Failed to update deployment: {}", e)))?;
+    // The shared runtime reads enforce_auth from the row on each request and
+    // rebuilds its router when `updated_at` moves, so the mock stays active
+    // and serves its deployed spec with the new setting at once.
+    if in_place {
+        return Ok(Json(serde_json::json!({
+            "id": deployment_id,
+            "status": "active",
+            "enforce_auth": request.enforce_auth,
+            "message": "Auth enforcement updated"
+        })));
     }
 
     // Update status to deploying
@@ -785,6 +766,11 @@ pub async fn redeploy_deployment(
     )
     .await
     .ok();
+    let spec_refresh = if auth_only {
+        crate::deployment::orchestrator::SpecRefresh::KeepCurrentSnapshot
+    } else {
+        crate::deployment::orchestrator::SpecRefresh::Fetch
+    };
 
     // Trigger redeployment in background
     let deployment_id_clone = deployment_id;
@@ -846,7 +832,9 @@ pub async fn redeploy_deployment(
         let orchestrator =
             crate::deployment::orchestrator::DeploymentOrchestrator::from_env(owner_pool)
                 .with_storage(storage);
-        if let Err(e) = orchestrator.redeploy_on_backend(&updated_deployment).await {
+        if let Err(e) =
+            orchestrator.redeploy_on_backend_with(&updated_deployment, spec_refresh).await
+        {
             tracing::error!("Redeployment failed for {}: {:#}", deployment_id_clone, e);
             let _ =
                 set_status(DeploymentStatus::Failed, Some(format!("Redeployment failed: {:#}", e)))
@@ -881,6 +869,175 @@ pub async fn redeploy_deployment(
         "status": "deploying",
         "message": "Redeployment initiated"
     })))
+}
+
+/// Whether a redeploy request changes only `enforce_auth`.
+fn is_auth_only(request: &RedeployRequest) -> bool {
+    request.enforce_auth.is_some()
+        && request.config_json.is_none()
+        && request.openapi_spec_url.is_none()
+        && request.service_revision.is_none()
+}
+
+/// An active shared-runtime mock with a current spec snapshot takes an
+/// `enforce_auth` change without redeploying. Other mocks redeploy; isolated
+/// backends load their spec on start.
+fn applies_auth_in_place(deployment: &HostedMock) -> bool {
+    crate::deployment::local_runtime::is_local(deployment)
+        && deployment.status() == DeploymentStatus::Active
+        && crate::deployment::spec_source::snapshot_is_current(deployment)
+}
+
+/// Who made a change, for the audit log.
+struct AuditActor {
+    user_id: Uuid,
+    ip_address: Option<String>,
+    user_agent: Option<String>,
+}
+
+impl AuditActor {
+    fn from_headers(user_id: Uuid, headers: &HeaderMap) -> Self {
+        let ip_address = headers
+            .get("X-Forwarded-For")
+            .or_else(|| headers.get("X-Real-IP"))
+            .and_then(|h| h.to_str().ok())
+            .map(|s| s.split(',').next().unwrap_or(s).trim().to_string());
+        let user_agent =
+            headers.get("User-Agent").and_then(|h| h.to_str().ok()).map(str::to_string);
+        Self {
+            user_id,
+            ip_address,
+            user_agent,
+        }
+    }
+}
+
+/// Write a redeploy request's changes to the deployment row. Exactly one row
+/// must change, or nothing is written. A change to `enforce_auth` is recorded
+/// in the org audit log and the mock's event log in the same transaction, so
+/// the setting never changes without its audit entry.
+async fn apply_redeploy_update(
+    pool: &sqlx::PgPool,
+    deployment: &HostedMock,
+    request: &RedeployRequest,
+    actor: AuditActor,
+) -> ApiResult<()> {
+    if request.config_json.is_none()
+        && request.openapi_spec_url.is_none()
+        && request.service_revision.is_none()
+        && request.enforce_auth.is_none()
+    {
+        return Ok(());
+    }
+    let mut query = String::from("UPDATE hosted_mocks SET updated_at = NOW()");
+    let mut param_count = 0;
+
+    if request.config_json.is_some() {
+        param_count += 1;
+        // The validation overlay (#1924) is edited on its own endpoint and
+        // lives in config_json. A redeploy with a new config keeps it
+        // unless the new config sets `validation_overlay` itself.
+        query.push_str(&format!(
+            ", config_json = jsonb_strip_nulls(jsonb_build_object('validation_overlay', \
+             config_json->'validation_overlay')) || ${}::jsonb",
+            param_count
+        ));
+    }
+    if request.openapi_spec_url.is_some() {
+        param_count += 1;
+        query.push_str(&format!(", openapi_spec_url = ${}", param_count));
+    }
+    if request.service_revision.is_some() {
+        param_count += 1;
+        query.push_str(&format!(", service_revision = ${}", param_count));
+    }
+    if request.enforce_auth.is_some() {
+        param_count += 1;
+        query.push_str(&format!(", enforce_auth = ${}", param_count));
+    }
+    param_count += 1;
+    query.push_str(&format!(" WHERE id = ${} AND deleted_at IS NULL", param_count));
+
+    let change = request
+        .enforce_auth
+        .filter(|new| *new != deployment.enforce_auth)
+        .map(|new| enforce_auth_change(deployment, actor.user_id, new));
+    let deployment_id = deployment.id;
+    let org_id = deployment.org_id;
+    let name = deployment.name.clone();
+    let config_json = request.config_json.clone();
+    let openapi_spec_url = request.openapi_spec_url.clone();
+    let service_revision = request.service_revision.clone();
+    let enforce_auth = request.enforce_auth;
+
+    // #832: run under the org GUC so the hosted_mocks RLS policy scopes this
+    // UPDATE-by-id to the caller's org even though the WHERE omits org_id.
+    crate::store::with_org_transaction::<_, ApiError, _>(pool, org_id, move |tx| {
+        Box::pin(async move {
+            let mut q = sqlx::query(&query);
+            if let Some(ref config) = config_json {
+                q = q.bind(config);
+            }
+            if let Some(ref spec_url) = openapi_spec_url {
+                q = q.bind(spec_url);
+            }
+            if let Some(ref revision) = service_revision {
+                q = q.bind(revision);
+            }
+            if let Some(enforce) = enforce_auth {
+                q = q.bind(enforce);
+            }
+            let updated = q.bind(deployment_id).execute(&mut **tx).await?.rows_affected();
+            if updated != 1 {
+                return Err(ApiError::InvalidRequest("Deployment not found".to_string()));
+            }
+            if let Some(change) = change {
+                crate::models::AuditLog::create(
+                    tx,
+                    org_id,
+                    Some(actor.user_id),
+                    AuditEventType::DeploymentUpdated,
+                    format!("Hosted mock '{}': {}", name, change.message),
+                    Some(change.metadata.clone()),
+                    actor.ip_address.as_deref(),
+                    actor.user_agent.as_deref(),
+                )
+                .await?;
+                DeploymentLog::create(
+                    &mut **tx,
+                    deployment_id,
+                    "info",
+                    change.message,
+                    Some(change.metadata),
+                )
+                .await?;
+            }
+            Ok(())
+        })
+    })
+    .await
+}
+
+struct EnforceAuthChange {
+    message: &'static str,
+    metadata: serde_json::Value,
+}
+
+fn enforce_auth_change(deployment: &HostedMock, actor: Uuid, new: bool) -> EnforceAuthChange {
+    EnforceAuthChange {
+        message: if new {
+            "Auth enforcement turned on"
+        } else {
+            "Auth enforcement turned off"
+        },
+        metadata: serde_json::json!({
+            "deployment_id": deployment.id,
+            "field": "enforce_auth",
+            "old": deployment.enforce_auth,
+            "new": new,
+            "actor_user_id": actor,
+        }),
+    }
 }
 
 /// Rebuild a service-linked deployment from the service's current routes and
@@ -936,6 +1093,7 @@ pub async fn redeploy_deployment_from_service(
         Some(Json(RedeployRequest {
             config_json: Some(config_json),
             openapi_spec_url: None,
+            enforce_auth: None,
             service_revision: Some(service_revision),
         })),
     )
@@ -978,6 +1136,189 @@ pub async fn get_capabilities(
         plugins: capabilities.plugins,
         protocols_beyond_http: capabilities.protocols_beyond_http,
     })
+}
+
+#[cfg(test)]
+mod enforce_auth_change_tests {
+    use super::*;
+    use axum::{body::Body, http::Request, http::StatusCode};
+    use tower::ServiceExt;
+
+    // The source cannot be fetched: nothing listens on port 1, and the strict
+    // SSRF policy refuses loopback anyway. Only the snapshot can serve it.
+    const UNREACHABLE: &str = "http://127.0.0.1:1/spec.json";
+
+    fn shared_mock_with_snapshot() -> HostedMock {
+        let mut mock = crate::deployment::cloudflare::tests::deployment(
+            &["http"],
+            serde_json::json!({
+                "hosting_backend": "multitenant",
+                "runtime_openapi": {
+                    "openapi": "3.0.0", "info": {"title": "t", "version": "1"},
+                    "components": {"securitySchemes": {"key": {"type": "apiKey", "in": "header", "name": "X-Key"}}},
+                    "security": [{"key": []}],
+                    "paths": {"/claims": {"get": {"responses": {"200": {"description": "ok"}}}}}
+                },
+                "runtime_openapi_source_sha256": crate::deployment::spec_source::fingerprint(UNREACHABLE),
+            }),
+        );
+        mock.config_json = serde_json::json!({});
+        mock.openapi_spec_url = Some(UNREACHABLE.into());
+        mock.enforce_auth = false;
+        mock
+    }
+
+    fn auth_request(enforce: bool) -> RedeployRequest {
+        RedeployRequest {
+            enforce_auth: Some(enforce),
+            ..RedeployRequest::default()
+        }
+    }
+
+    async fn status(mock: &HostedMock) -> StatusCode {
+        let pool = sqlx::PgPool::connect_lazy("postgres://nobody@127.0.0.1:1/none").unwrap();
+        let router = crate::deployment::local_runtime::prepare(&pool, mock, 1024).await.unwrap();
+        let request = Request::builder().uri("/claims").body(Body::empty()).unwrap();
+        router.oneshot(request).await.unwrap().status()
+    }
+
+    #[test]
+    fn only_a_lone_enforce_auth_counts_as_auth_only() {
+        assert!(is_auth_only(&auth_request(true)));
+        assert!(!is_auth_only(&RedeployRequest::default()));
+        let with_url = RedeployRequest {
+            openapi_spec_url: Some("https://specs.example/a.json".into()),
+            ..auth_request(true)
+        };
+        assert!(!is_auth_only(&with_url));
+        let with_config = RedeployRequest {
+            config_json: Some(serde_json::json!({})),
+            ..auth_request(true)
+        };
+        assert!(!is_auth_only(&with_config));
+    }
+
+    #[tokio::test]
+    async fn auth_change_applies_to_the_deployed_snapshot_without_fetching() {
+        let mock = shared_mock_with_snapshot();
+        assert!(applies_auth_in_place(&mock));
+        assert_eq!(status(&mock).await, StatusCode::OK);
+
+        // What the handler checks and then writes: same spec, new flag.
+        let mut enforced = mock.clone();
+        enforced.enforce_auth = true;
+        crate::deployment::local_runtime::validate(&enforced).unwrap();
+        enforced.updated_at += chrono::Duration::seconds(1);
+        assert_eq!(status(&enforced).await, StatusCode::UNAUTHORIZED);
+    }
+
+    #[test]
+    fn mocks_without_a_current_snapshot_or_not_active_redeploy() {
+        let mut stale = shared_mock_with_snapshot();
+        stale.openapi_spec_url = Some("https://specs.example/other.json".into());
+        assert!(!applies_auth_in_place(&stale));
+
+        let mut failed = shared_mock_with_snapshot();
+        failed.status = "failed".into();
+        assert!(!applies_auth_in_place(&failed));
+
+        let mut isolated = shared_mock_with_snapshot();
+        isolated.metadata_json["hosting_backend"] = serde_json::json!("flyio");
+        assert!(!applies_auth_in_place(&isolated));
+    }
+
+    #[tokio::test]
+    #[ignore = "requires isolated PostgreSQL in TEST_DATABASE_URL"]
+    async fn auth_change_and_its_audit_commit_together_on_exactly_one_row() {
+        let db = crate::database::Database::connect(
+            &std::env::var("TEST_DATABASE_URL").expect("owned DB required"),
+        )
+        .await
+        .unwrap();
+        db.migrate().await.unwrap();
+        let pool = db.runtime_pool();
+        let tag = Uuid::new_v4().simple().to_string();
+        let owner = Uuid::new_v4();
+        let org = Uuid::new_v4();
+        sqlx::query("INSERT INTO users(id,username,email,password_hash) VALUES($1,$2,$3,'disabled-test-login')")
+            .bind(owner).bind(&tag).bind(format!("{tag}@example.invalid")).execute(db.pool()).await.unwrap();
+        sqlx::query("INSERT INTO organizations(id,name,slug,owner_id,plan) VALUES($1,'Auth fixture',$2,$3,'free')")
+            .bind(org).bind(&tag).bind(owner).execute(db.pool()).await.unwrap();
+        let mut mock = shared_mock_with_snapshot();
+        mock.org_id = org;
+        sqlx::query("INSERT INTO hosted_mocks(id,org_id,name,slug,config_json,status,enforce_auth) VALUES($1,$2,'Auth fixture',$3,'{}','active',false)")
+            .bind(mock.id).bind(org).bind(&tag).execute(db.pool()).await.unwrap();
+        let audit_rows = || async {
+            sqlx::query_scalar::<_, i64>(
+                "SELECT COUNT(*) FROM audit_logs WHERE org_id=$1 AND metadata->>'field'='enforce_auth'",
+            )
+            .bind(org)
+            .fetch_one(db.pool())
+            .await
+            .unwrap()
+        };
+        let actor = || AuditActor {
+            user_id: owner,
+            ip_address: Some("203.0.113.7".into()),
+            user_agent: Some("fixture".into()),
+        };
+
+        // No such row (deleted, or another org's under RLS): nothing written.
+        let mut missing = mock.clone();
+        missing.id = Uuid::new_v4();
+        assert!(apply_redeploy_update(pool, &missing, &auth_request(true), actor())
+            .await
+            .is_err());
+        assert_eq!(audit_rows().await, 0);
+
+        apply_redeploy_update(pool, &mock, &auth_request(true), actor()).await.unwrap();
+        let stored: bool = sqlx::query_scalar("SELECT enforce_auth FROM hosted_mocks WHERE id=$1")
+            .bind(mock.id)
+            .fetch_one(db.pool())
+            .await
+            .unwrap();
+        assert!(stored);
+        let (actor_id, metadata): (Option<Uuid>, serde_json::Value) = sqlx::query_as(
+            "SELECT user_id, metadata FROM audit_logs WHERE org_id=$1 AND metadata->>'field'='enforce_auth'",
+        )
+        .bind(org)
+        .fetch_one(db.pool())
+        .await
+        .unwrap();
+        assert_eq!(actor_id, Some(owner));
+        assert_eq!((metadata["old"].clone(), metadata["new"].clone()), (false.into(), true.into()));
+        let events: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM deployment_logs WHERE hosted_mock_id=$1 AND message='Auth enforcement turned on'",
+        )
+        .bind(mock.id)
+        .fetch_one(db.pool())
+        .await
+        .unwrap();
+        assert_eq!(events, 1);
+
+        // A soft-deleted row is not updated and leaves no audit entry.
+        sqlx::query("UPDATE hosted_mocks SET deleted_at=NOW() WHERE id=$1")
+            .bind(mock.id)
+            .execute(db.pool())
+            .await
+            .unwrap();
+        mock.enforce_auth = true;
+        assert!(apply_redeploy_update(pool, &mock, &auth_request(false), actor()).await.is_err());
+        assert_eq!(audit_rows().await, 1);
+    }
+
+    #[test]
+    fn auth_change_records_old_new_and_actor() {
+        let mock = shared_mock_with_snapshot();
+        let actor = Uuid::new_v4();
+        let change = enforce_auth_change(&mock, actor, true);
+        assert_eq!(change.message, "Auth enforcement turned on");
+        assert_eq!(change.metadata["old"], false);
+        assert_eq!(change.metadata["new"], true);
+        assert_eq!(change.metadata["actor_user_id"], serde_json::json!(actor));
+        assert_eq!(change.metadata["deployment_id"], serde_json::json!(mock.id));
+        assert_eq!(enforce_auth_change(&mock, actor, false).message, "Auth enforcement turned off");
+    }
 }
 
 #[cfg(test)]
@@ -1780,6 +2121,14 @@ pub async fn ingest_runtime_captures(
     for (capture_id, exchange) in &exchanges {
         let req = &exchange.request;
         let resp = exchange.response.as_ref();
+        // A form's body is a query string: its credentials are redacted as a
+        // query's are (#1972).
+        let request_body = match req.body.as_deref() {
+            Some(body) if req.body_encoding == "utf8" => {
+                Some(crate::hosted_capture::redact_stored_form_body(&req.headers, body))
+            }
+            other => other.map(str::to_string),
+        };
         sqlx::query(
             r#"
             INSERT INTO runtime_captures (
@@ -1802,9 +2151,9 @@ pub async fn ingest_runtime_captures(
         .bind(req.timestamp)
         .bind(&req.method)
         .bind(&req.path)
-        .bind(req.query_params.as_ref())
-        .bind(&req.headers)
-        .bind(req.body.as_ref())
+        .bind(req.query_params.as_deref().map(crate::hosted_capture::redact_query))
+        .bind(crate::hosted_capture::redact_stored_headers(&req.headers))
+        .bind(request_body)
         .bind(&req.body_encoding)
         .bind(req.client_ip.as_ref())
         .bind(req.trace_id.as_ref())
@@ -1813,7 +2162,7 @@ pub async fn ingest_runtime_captures(
         .bind(req.status_code)
         .bind(req.tags.as_ref())
         .bind(resp.map(|r| r.status_code))
-        .bind(resp.map(|r| r.headers.as_str()))
+        .bind(resp.map(|r| crate::hosted_capture::redact_stored_headers(&r.headers)))
         .bind(resp.and_then(|r| r.body.as_deref()))
         .bind(resp.map(|r| r.body_encoding.as_str()))
         .bind(resp.map(|r| r.size_bytes))
@@ -2889,12 +3238,19 @@ pub struct DeploymentResponse {
     /// UI can display and (eventually) edit it without reparsing config_json.
     pub upstream_url: Option<String>,
     pub stateful: bool,
-    /// Whether requests must carry the spec's declared credentials.
+    /// Whether calls must carry the credentials the spec declares.
     pub enforce_auth: bool,
+    /// Whether the deployed spec requires credentials on any operation.
+    /// `null` when the registry holds no copy of the spec to read.
+    pub spec_declares_security: Option<bool>,
     /// Whether `enforce_auth` protects anything: true only when the served
     /// spec snapshot declares a credential to require (#1981). False with
     /// auth on means the mock is publicly reachable.
     pub auth_effective: bool,
+    /// With auth on, how many of the served spec's operations still answer
+    /// without credentials because the spec marks them public (#1981).
+    /// Always 0 with auth off, or without a current spec snapshot.
+    pub public_operation_count: usize,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
@@ -2907,7 +3263,8 @@ impl From<HostedMock> for DeploymentResponse {
         let upstream_url = mock.upstream_url();
         let stateful = mock.stateful;
         let enforce_auth = mock.enforce_auth;
-        let auth_effective = crate::deployment::local_runtime::auth_effective(&mock);
+        let spec_declares_security = spec_security::declared(&mock);
+        let auth = crate::deployment::local_runtime::auth_report(&mock);
         Self {
             workspace_id: None,
             service_id: mock.service_id,
@@ -2931,7 +3288,9 @@ impl From<HostedMock> for DeploymentResponse {
             upstream_url,
             stateful,
             enforce_auth,
-            auth_effective,
+            spec_declares_security,
+            auth_effective: auth.effective,
+            public_operation_count: auth.public_operations,
             created_at: mock.created_at,
             updated_at: mock.updated_at,
         }

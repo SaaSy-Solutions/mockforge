@@ -492,7 +492,11 @@ def enclosing_helper(body: str, offset: int) -> tuple[str, str] | None:
     receive the helper's bound `tx`.
     """
     best: tuple[int, str, str] | None = None
-    for m in re.finditer(r"\b(" + "|".join(BINDING_HELPERS) + r")\s*\(", body):
+    # The optional `::<..>` admits an explicit turbofish, e.g.
+    # `with_org_transaction::<_, ApiError, _>(pool, org_id, ..)`.
+    for m in re.finditer(
+        r"\b(" + "|".join(BINDING_HELPERS) + r")(?:\s*::\s*<[^()]*>)?\s*\(", body
+    ):
         open_at = m.end() - 1
         depth = 0
         close_at = len(body)

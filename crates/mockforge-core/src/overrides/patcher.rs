@@ -27,8 +27,18 @@ pub fn apply_patch(doc: &mut Value, op: &PatchOp) -> anyhow::Result<()> {
     };
 
     // Apply the patch using the correct function
-    json_patch::patch(doc, &ops)?;
+    json_patch::patch(doc, &ops).map_err(|_| does_not_apply(op))?;
     Ok(())
+}
+
+/// The error for an operation the document has no place for, such as a
+/// `replace` or `remove` at a path the response does not have.
+///
+/// `json_patch` reports the operation by its place in the patch it was
+/// given, which says nothing about an operation applied on its own, so the
+/// error names the operation instead.
+fn does_not_apply(op: &PatchOp) -> anyhow::Error {
+    anyhow::anyhow!("{} {:?} does not apply to this response", op.kind(), op.path())
 }
 
 /// Apply a merge-style patch operation
