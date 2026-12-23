@@ -12,7 +12,9 @@ use uuid::Uuid;
 
 use crate::deployment::cloudflare::{self, CloudflareMocks};
 use crate::deployment::fly_services::fly_services;
-use crate::deployment::flyio::{FlyioCheck, FlyioClient, FlyioMachineConfig, FlyioRegistryAuth};
+use crate::deployment::flyio::{
+    FlyioCheck, FlyioClient, FlyioMachine, FlyioMachineConfig, FlyioRegistryAuth,
+};
 use crate::deployment::machine_config::hosted_mock_runtime_env;
 use crate::models::{DeploymentLog, DeploymentStatus, HostedMock, HostedMockPlugin};
 
@@ -518,7 +520,10 @@ impl DeploymentOrchestrator {
         if let Some(cf) = cf {
             self.deploy_to_cloudflare(cf, deployment).await?;
         } else if let Some(fly) = fly {
-            self.deploy_to_flyio(fly, deployment).await?;
+            if let Err(error) = self.deploy_to_flyio(fly, deployment).await {
+                self.release_fly_slot_unless_machine(fly, deployment).await;
+                return Err(error);
+            }
         } else {
             // Fallback: use multitenant router (single process routing)
             self.deploy_to_multitenant_router(deployment).await?;
@@ -584,12 +589,63 @@ impl DeploymentOrchestrator {
         // Moving to Fly creates a new machine: admit it before the Cloudflare
         // container is destroyed, so a refusal leaves the mock serving.
         super::fly_capacity::admit_provision(self.db.as_ref(), deployment).await?;
-        cf.destroy(deployment).await?;
-        // Persist the new provider before provisioning: a timeout must leave
-        // cleanup targeting Fly, without an orphaned Cloudflare container.
-        sqlx::query("UPDATE hosted_mocks SET metadata_json = COALESCE(metadata_json, '{}'::jsonb) || '{\"backend\":\"flyio\",\"hosting_backend\":\"flyio\"}'::jsonb WHERE id=$1 AND org_id=$2")
-            .bind(deployment.id).bind(deployment.org_id).execute(self.db.as_ref()).await?;
-        self.deploy_to_flyio(flyio_client, deployment).await
+        let moved = async {
+            cf.destroy(deployment).await?;
+            // Persist the new provider before provisioning: a timeout must leave
+            // cleanup targeting Fly, without an orphaned Cloudflare container.
+            sqlx::query("UPDATE hosted_mocks SET metadata_json = COALESCE(metadata_json, '{}'::jsonb) || '{\"backend\":\"flyio\",\"hosting_backend\":\"flyio\"}'::jsonb WHERE id=$1 AND org_id=$2")
+                .bind(deployment.id).bind(deployment.org_id).execute(self.db.as_ref()).await?;
+            anyhow::Ok(())
+        }
+        .await;
+        if let Err(error) = moved {
+            // No Fly call was made: the admitted slot holds no machine.
+            if let Err(release) =
+                super::fly_capacity::release_slot(self.db.as_ref(), deployment).await
+            {
+                warn!(deployment_id = %deployment.id, error = %release, "could not release the Fly slot of a failed move");
+            }
+            return Err(error);
+        }
+        if let Err(error) = self.deploy_to_flyio(flyio_client, deployment).await {
+            self.release_fly_slot_unless_machine(flyio_client, deployment).await;
+            return Err(error);
+        }
+        Ok(())
+    }
+
+    /// After a failed Fly deploy, release the row's platform Fly slot when
+    /// Fly confirms it holds no machine: no machine ID was recorded, and the
+    /// app does not exist or lists no live machine. Anything less certain
+    /// keeps the slot, so the ceiling overcounts rather than undercounts.
+    async fn release_fly_slot_unless_machine(&self, client: &FlyioClient, deployment: &HostedMock) {
+        let pool = self.db.as_ref();
+        let recorded: Result<Option<bool>, sqlx::Error> = sqlx::query_scalar(
+            "SELECT COALESCE(metadata_json ? 'flyio_machine_id', FALSE) FROM hosted_mocks WHERE id = $1 AND org_id = $2",
+        )
+        .bind(deployment.id)
+        .bind(deployment.org_id)
+        .fetch_optional(pool)
+        .await;
+        if !matches!(recorded, Ok(Some(false))) {
+            return;
+        }
+        let app_name = deployment.fly_app_name();
+        let absent = match client.find_app(&app_name).await {
+            Ok(None) => true,
+            Ok(Some(_)) => client
+                .list_machines(&app_name)
+                .await
+                .is_ok_and(|machines| !machines.iter().any(FlyioMachine::is_live)),
+            Err(_) => false,
+        };
+        if !absent {
+            warn!(deployment_id = %deployment.id, "failed Fly deploy keeps its Fly slot: Fly did not confirm the app holds no machine");
+            return;
+        }
+        if let Err(error) = super::fly_capacity::release_slot(pool, deployment).await {
+            warn!(deployment_id = %deployment.id, %error, "could not release the Fly slot of a failed deploy");
+        }
     }
 
     /// Serve a deployment from Cloudflare Containers. Nothing is provisioned up
@@ -770,11 +826,39 @@ impl DeploymentOrchestrator {
             None
         };
 
-        // Create machine
-        let machine = client
-            .create_machine(&app_name, machine_config, &deployment.region, registry_auth)
-            .await
-            .context("Failed to create Fly.io machine")?;
+        // A previous attempt may have created the machine and then failed
+        // before recording it (the deployer retries rows without a URL).
+        // Adopt it instead of creating a second billed machine.
+        let existing = if is_new_app {
+            None
+        } else {
+            client
+                .list_machines(&app_name)
+                .await
+                .context("Failed to list Fly.io machines before creating one")?
+                .into_iter()
+                .find(FlyioMachine::is_live)
+        };
+        let machine = match existing {
+            Some(existing) => {
+                DeploymentLog::create(
+                    pool,
+                    deployment.id,
+                    "info",
+                    &format!("Adopting existing Fly.io machine {}", existing.id),
+                    None,
+                )
+                .await?;
+                client
+                    .update_machine(&app_name, &existing.id, machine_config, registry_auth)
+                    .await
+                    .context("Failed to update adopted Fly.io machine")?
+            }
+            None => client
+                .create_machine(&app_name, machine_config, &deployment.region, registry_auth)
+                .await
+                .context("Failed to create Fly.io machine")?,
+        };
 
         // If MOCKFORGE_MOCKS_DOMAIN is set, use <slug>.<domain> as the public URL.
         // A wildcard TLS cert on the registry app covers all subdomains, so no
@@ -1231,3 +1315,7 @@ mod free_provider_boundary_tests;
 #[cfg(test)]
 #[path = "downgrade_tests.rs"]
 mod downgrade_tests;
+
+#[cfg(test)]
+#[path = "orchestrator_fly_tests.rs"]
+mod fly_limit_tests;

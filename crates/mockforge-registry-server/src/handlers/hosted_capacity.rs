@@ -103,8 +103,13 @@ fn limit_error() -> ApiError {
     )
 }
 
-fn fly_full_error(refusal: FlyRefusal, org_id: Uuid, operation: &'static str) -> ApiError {
-    fly_capacity::alert(refusal, org_id, operation);
+fn fly_full_error(
+    refusal: FlyRefusal,
+    org_id: Uuid,
+    operation: &'static str,
+    owner: &PgPool,
+) -> ApiError {
+    fly_capacity::alert(refusal, org_id, operation, Some(owner.clone()));
     fly_capacity::refusal_error()
 }
 
@@ -141,7 +146,9 @@ pub(super) async fn create(
     };
     match admit_and_insert(state.db.runtime_pool(), org_id, fly_ceiling, creation).await? {
         Ok(deployment) => Ok(deployment),
-        Err(Admission::Fly(refusal)) => Err(fly_full_error(refusal, org_id, "create")),
+        Err(Admission::Fly(refusal)) => {
+            Err(fly_full_error(refusal, org_id, "create", state.db.pool()))
+        }
         Err(_) => Err(limit_error()),
     }
 }
@@ -277,16 +284,18 @@ impl LifecycleGuard {
     /// Persist the reservation before any provider call. Cancellation cannot
     /// roll it back and falsely free a slot after an uncertain remote start.
     ///
-    /// `on_fly` restarts an existing Fly machine. It already counts toward the
+    /// `fly_owner` (the owner pool, used for the alert's per-org counts) marks
+    /// the restart of an existing Fly machine. It already counts toward the
     /// platform ceiling, so only the spend stop (or a lowered ceiling) refuses it.
-    pub(crate) async fn reserve_restart(&mut self, on_fly: bool) -> ApiResult<()> {
+    pub(crate) async fn reserve_restart(&mut self, fly_owner: Option<&PgPool>) -> ApiResult<()> {
         let mut tx = self.connection.begin().await?;
-        let fly_ceiling = on_fly.then(fly_capacity::max_live_machines);
+        let fly_ceiling = fly_owner.map(|_| fly_capacity::max_live_machines());
         match has_capacity(&mut tx, self.org_id, Some(self.deployment_id), fly_ceiling).await? {
             Admission::Admitted => {}
             Admission::OrgLimit => return Err(limit_error()),
             Admission::Fly(refusal) => {
-                return Err(fly_full_error(refusal, self.org_id, "restart"));
+                fly_capacity::alert(refusal, self.org_id, "restart", fly_owner.cloned());
+                return Err(fly_capacity::refusal_error());
             }
         }
         let changed = sqlx::query(
@@ -397,7 +406,7 @@ mod lifecycle_lock_tests {
         let (ready, observed) = tokio::sync::oneshot::channel();
         let task = tokio::spawn(async move {
             let mut guard = LifecycleGuard::acquire(&pool, org, id).await.unwrap();
-            guard.reserve_restart(false).await.unwrap();
+            guard.reserve_restart(None).await.unwrap();
             ready.send(()).unwrap();
             std::future::pending::<()>().await;
             drop(guard);
@@ -432,7 +441,7 @@ mod lifecycle_lock_tests {
             .unwrap();
         assert!(guard.deletion_requested().await.unwrap());
         assert!(matches!(guard.ensure_not_deleting().await, Err(ApiError::Conflict(_))));
-        assert!(matches!(guard.reserve_restart(false).await, Err(ApiError::Conflict(_))));
+        assert!(matches!(guard.reserve_restart(None).await, Err(ApiError::Conflict(_))));
         let status: String = sqlx::query_scalar("SELECT status FROM hosted_mocks WHERE id = $1")
             .bind(id)
             .fetch_one(db.pool())

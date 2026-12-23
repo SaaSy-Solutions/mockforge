@@ -148,17 +148,43 @@ pub async fn admit_provision(pool: &PgPool, deployment: &HostedMock) -> anyhow::
         }
         Err(refusal) => {
             // A refused row must not keep holding a platform slot.
-            sqlx::query("UPDATE hosted_mocks SET metadata_json = metadata_json - $3::text WHERE id = $1 AND org_id = $2")
-                .bind(deployment.id)
-                .bind(deployment.org_id)
-                .bind(ADMITTED_KEY)
-                .execute(&mut *tx)
-                .await?;
+            release_query(deployment).execute(&mut *tx).await?;
             tx.commit().await?;
-            alert(refusal, deployment.org_id, "provision");
+            alert(refusal, deployment.org_id, "provision", Some(pool.clone()));
             anyhow::bail!("{}", REFUSAL_MESSAGE)
         }
     }
+}
+
+fn release_query(
+    deployment: &HostedMock,
+) -> sqlx::query::Query<'static, sqlx::Postgres, sqlx::postgres::PgArguments> {
+    // `fly_admitted` false (rather than absent) also releases a row already
+    // marked as a Fly deployment; see `fly_machine_counted`. A row with a
+    // machine id keeps counting whatever this says.
+    sqlx::query("UPDATE hosted_mocks SET metadata_json = COALESCE(metadata_json, '{}'::jsonb) || jsonb_build_object($3::text, FALSE) WHERE id = $1 AND org_id = $2")
+        .bind(deployment.id)
+        .bind(deployment.org_id)
+        .bind(ADMITTED_KEY)
+}
+
+/// Release the platform Fly slot of a row that holds no Fly machine. Callers
+/// must have confirmed that: no machine id was recorded and Fly lists none
+/// for the app, or no Fly call was made since admission.
+pub async fn release_slot(pool: &PgPool, deployment: &HostedMock) -> sqlx::Result<()> {
+    release_query(deployment).execute(pool).await?;
+    Ok(())
+}
+
+/// Live Fly machines per organization, largest first, for the ops alert.
+/// Owner pool: this spans tenants.
+pub async fn live_by_org(pool: &PgPool, limit: i64) -> sqlx::Result<Vec<(Uuid, i64)>> {
+    sqlx::query_as(
+        "SELECT org_id, COUNT(*) FROM hosted_mocks WHERE capacity_reserved AND fly_machine_counted(metadata_json) GROUP BY org_id ORDER BY 2 DESC, 1 LIMIT $1",
+    )
+    .bind(limit)
+    .fetch_all(pool)
+    .await
 }
 
 const REFUSAL_MESSAGE: &str = "Hosted capacity is full: new hosted mocks cannot be started right now. Existing mocks keep running. Try again later.";
@@ -175,25 +201,26 @@ static LAST_ALERT: LazyLock<Mutex<HashMap<&'static str, Instant>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
 /// Raise the ops alert for a refusal: always a `tracing::error!` with a stable
-/// message, plus a throttled email to the ops inbox.
-pub fn alert(refusal: FlyRefusal, org_id: Uuid, operation: &'static str) {
+/// message, plus a throttled email to the ops inbox. With the owner pool, a
+/// capacity-full alert also lists the organizations holding the most live
+/// Fly machines (queried in the background, off the request path).
+pub fn alert(refusal: FlyRefusal, org_id: Uuid, operation: &'static str, owner: Option<PgPool>) {
     match refusal {
         FlyRefusal::Ceiling { live, ceiling } => {
-            tracing::error!(
-                alert = "fly_capacity_full",
-                %org_id,
-                operation,
-                live,
-                ceiling,
-                "OPS ALERT: hosted capacity full: live Fly machine ceiling reached"
-            );
-            notify_ops(
-                "fly_capacity_full",
-                "Hosted capacity full: Fly machine ceiling reached",
-                format!(
-                    "A new Fly machine was refused ({operation}) because the platform runs {live} live Fly machines and {MAX_LIVE_MACHINES_ENV} is {ceiling}. Customers get HTTP 503 until machines are removed or the ceiling is raised."
-                ),
-            );
+            let Some((pool, handle)) = owner.zip(tokio::runtime::Handle::try_current().ok()) else {
+                capacity_full_alert(org_id, operation, live, ceiling, None);
+                return;
+            };
+            handle.spawn(async move {
+                let by_org = match live_by_org(&pool, ALERT_TOP_ORGS).await {
+                    Ok(rows) => Some(rows),
+                    Err(error) => {
+                        tracing::warn!(%error, "per-org Fly counts for the ops alert failed");
+                        None
+                    }
+                };
+                capacity_full_alert(org_id, operation, live, ceiling, by_org);
+            });
         }
         FlyRefusal::SpendStop => {
             tracing::error!(
@@ -211,6 +238,43 @@ pub fn alert(refusal: FlyRefusal, org_id: Uuid, operation: &'static str) {
             );
         }
     }
+}
+
+/// Organizations listed in a capacity-full alert.
+const ALERT_TOP_ORGS: i64 = 10;
+
+fn format_by_org(by_org: &[(Uuid, i64)]) -> String {
+    by_org
+        .iter()
+        .map(|(org, count)| format!("{org}={count}"))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+fn capacity_full_alert(
+    org_id: Uuid,
+    operation: &'static str,
+    live: i64,
+    ceiling: i32,
+    by_org: Option<Vec<(Uuid, i64)>>,
+) {
+    let by_org = by_org.map_or_else(|| "unavailable".to_string(), |rows| format_by_org(&rows));
+    tracing::error!(
+        alert = "fly_capacity_full",
+        %org_id,
+        operation,
+        live,
+        ceiling,
+        live_by_org = %by_org,
+        "OPS ALERT: hosted capacity full: live Fly machine ceiling reached"
+    );
+    notify_ops(
+        "fly_capacity_full",
+        "Hosted capacity full: Fly machine ceiling reached",
+        format!(
+            "A new Fly machine was refused ({operation}, org {org_id}) because the platform runs {live} live Fly machines and {MAX_LIVE_MACHINES_ENV} is {ceiling}. Customers get HTTP 503 until machines are removed or the ceiling is raised. Live Fly machines by organization (top {ALERT_TOP_ORGS}): {by_org}."
+        ),
+    );
 }
 
 /// Email the ops inbox (`SUPPORT_EMAIL`, the address support requests go to)
@@ -281,8 +345,10 @@ pub async fn trip_spend_stop(
     estimate_cents: i64,
     ceiling_cents: i64,
 ) -> sqlx::Result<bool> {
+    // The history row is written only by the statement that sets the stop.
     let changed = sqlx::query(
-        "UPDATE fly_spend_stop SET active = TRUE, tripped_at = NOW(), estimate_cents = $1, ceiling_cents = $2 WHERE singleton AND NOT active",
+        "WITH tripped AS (UPDATE fly_spend_stop SET active = TRUE, tripped_at = NOW(), estimate_cents = $1, ceiling_cents = $2 WHERE singleton AND NOT active RETURNING estimate_cents, ceiling_cents) \
+         INSERT INTO fly_spend_stop_events (event, estimate_cents, ceiling_cents) SELECT 'tripped', estimate_cents, ceiling_cents FROM tripped",
     )
     .bind(estimate_cents)
     .bind(ceiling_cents)
@@ -294,7 +360,8 @@ pub async fn trip_spend_stop(
 /// Clear the spend stop. Returns true when it was set.
 pub async fn clear_spend_stop(pool: &PgPool, cleared_by: Uuid) -> sqlx::Result<bool> {
     let changed = sqlx::query(
-        "UPDATE fly_spend_stop SET active = FALSE, cleared_at = NOW(), cleared_by = $1 WHERE singleton AND active",
+        "WITH cleared AS (UPDATE fly_spend_stop SET active = FALSE, cleared_at = NOW(), cleared_by = $1 WHERE singleton AND active RETURNING estimate_cents, ceiling_cents, cleared_by) \
+         INSERT INTO fly_spend_stop_events (event, estimate_cents, ceiling_cents, actor_user_id) SELECT 'cleared', estimate_cents, ceiling_cents, cleared_by FROM cleared",
     )
     .bind(cleared_by)
     .execute(pool)
@@ -302,9 +369,29 @@ pub async fn clear_spend_stop(pool: &PgPool, cleared_by: Uuid) -> sqlx::Result<b
     Ok(changed.rows_affected() == 1)
 }
 
+/// One entry of the spend stop's history.
+#[derive(Debug, Clone, sqlx::FromRow, serde::Serialize)]
+pub struct SpendStopEvent {
+    pub event: String,
+    pub occurred_at: chrono::DateTime<chrono::Utc>,
+    pub estimate_cents: Option<i64>,
+    pub ceiling_cents: Option<i64>,
+    pub actor_user_id: Option<Uuid>,
+}
+
+/// The most recent trips and clears, newest first.
+pub async fn spend_stop_history(pool: &PgPool, limit: i64) -> sqlx::Result<Vec<SpendStopEvent>> {
+    sqlx::query_as(
+        "SELECT event, occurred_at, estimate_cents, ceiling_cents, actor_user_id FROM fly_spend_stop_events ORDER BY id DESC LIMIT $1",
+    )
+    .bind(limit)
+    .fetch_all(pool)
+    .await
+}
+
 #[cfg(test)]
 #[path = "fly_capacity_tests.rs"]
-mod fly_limit_tests;
+pub(crate) mod fly_limit_tests;
 
 #[cfg(test)]
 mod tests {

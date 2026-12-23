@@ -1561,7 +1561,7 @@ pub async fn start_deployment(
     }
 
     if crate::deployment::local_runtime::is_local(&deployment) {
-        lifecycle.reserve_restart(false).await?;
+        lifecycle.reserve_restart(None).await?;
         let refreshed = crate::deployment::spec_source::refresh(
             state.db.runtime_pool(),
             &state.storage,
@@ -1573,7 +1573,7 @@ pub async fn start_deployment(
     } else if crate::deployment::cloudflare::is_cloudflare(&deployment) {
         crate::deployment::cloudflare::require_paid_plan(state.db.pool(), deployment.org_id)
             .await?;
-        lifecycle.reserve_restart(false).await?;
+        lifecycle.reserve_restart(None).await?;
     } else {
         crate::deployment::cloudflare::require_paid_plan(state.db.pool(), deployment.org_id)
             .await?;
@@ -1589,7 +1589,7 @@ pub async fn start_deployment(
                     "No Fly.io machine ID found in deployment metadata; cannot start".into(),
                 )
             })?;
-        lifecycle.reserve_restart(true).await?;
+        lifecycle.reserve_restart(Some(state.db.pool())).await?;
         let flyio_client = FlyioClient::new(flyio_token);
         let app_name = deployment_app_name(&deployment);
         // An error may follow an accepted remote start. Leave the pending intent

@@ -25,9 +25,11 @@ use chrono::Datelike;
 use mockforge_registry_core::models::hosted_mock::HostedMockCreation;
 use uuid::Uuid;
 
-static SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+/// Held by every test that moves the platform count or the spend stop,
+/// including the deployer tests in `orchestrator`.
+pub(crate) static SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
-async fn database() -> Database {
+pub(crate) async fn database() -> Database {
     let url = std::env::var("TEST_DATABASE_URL").expect("isolated Postgres required");
     let db = Database::connect(&url).await.unwrap();
     db.migrate().await.unwrap();
@@ -38,7 +40,7 @@ async fn database() -> Database {
     db
 }
 
-async fn organization(db: &Database, plan: Plan) -> Uuid {
+pub(crate) async fn organization(db: &Database, plan: Plan) -> Uuid {
     let store = PgRegistryStore::new(db.pool().clone());
     let tag = Uuid::new_v4().simple().to_string();
     let user = store
@@ -58,7 +60,7 @@ async fn organization(db: &Database, plan: Plan) -> Uuid {
 }
 
 /// Insert `count` reserved rows for `org` directly, as the owner.
-async fn seed(db: &Database, org: Uuid, count: usize, metadata: serde_json::Value) {
+pub(crate) async fn seed(db: &Database, org: Uuid, count: usize, metadata: serde_json::Value) {
     for _ in 0..count {
         let id = Uuid::new_v4();
         sqlx::query("INSERT INTO hosted_mocks (id, org_id, name, slug, config_json, status, deployment_url, metadata_json, capacity_reserved) VALUES ($1, $2, 'Fly limit fixture', $3, '{}'::jsonb, 'active', 'https://fixture.example.invalid', $4, TRUE)")
@@ -72,14 +74,14 @@ async fn seed(db: &Database, org: Uuid, count: usize, metadata: serde_json::Valu
     }
 }
 
-fn on_fly() -> serde_json::Value {
+pub(crate) fn on_fly() -> serde_json::Value {
     serde_json::json!({"hosting_backend": "flyio", "flyio_machine_id": "fixture"})
 }
 
 /// Live Fly machines across the platform, counted as the owner.
-async fn live(db: &Database) -> i64 {
+pub(crate) async fn live(db: &Database) -> i64 {
     sqlx::query_scalar(
-        "SELECT COUNT(*) FROM hosted_mocks WHERE capacity_reserved AND (metadata_json->>'hosting_backend' = 'flyio' OR metadata_json->>'backend' = 'flyio' OR metadata_json ? 'flyio_machine_id' OR metadata_json->>'fly_admitted' = 'true')",
+        "SELECT COUNT(*) FROM hosted_mocks WHERE capacity_reserved AND fly_machine_counted(metadata_json)",
     )
     .fetch_one(db.pool())
     .await
@@ -96,7 +98,7 @@ async fn rows(db: &Database, org: Uuid) -> i64 {
 
 /// Create through the same transaction the create handler uses, on the
 /// request (runtime) pool.
-async fn create(
+pub(crate) async fn create(
     db: &Database,
     org: Uuid,
     fly_ceiling: Option<i32>,
@@ -126,7 +128,7 @@ async fn create(
     .unwrap()
 }
 
-fn ceiling_at(count: i64) -> i32 {
+pub(crate) fn ceiling_at(count: i64) -> i32 {
     i32::try_from(count).unwrap()
 }
 
@@ -159,6 +161,62 @@ async fn fly_ceiling_admits_at_n_minus_one_and_refuses_at_n() {
     // The ceiling bounds Fly only: a mock for another backend is still admitted.
     let local = create(&db, second, None).await.expect("non-Fly creation is not bounded");
     assert!(local.metadata_json.get(fly_capacity::ADMITTED_KEY).is_none());
+
+    // The capacity-full alert names the organizations holding the machines.
+    let by_org = fly_capacity::live_by_org(db.pool(), i64::MAX).await.unwrap();
+    assert!(by_org.contains(&(seeded, 1)), "{by_org:?}");
+    assert!(by_org.contains(&(first, 1)), "{by_org:?}");
+    assert!(!by_org.iter().any(|(org, _)| *org == second));
+}
+
+#[tokio::test]
+#[ignore = "requires isolated Postgres via TEST_DATABASE_URL"]
+async fn fly_admission_refuses_to_run_outside_read_committed() {
+    let _serial = SERIAL.lock().await;
+    let db = database().await;
+    let roomy = ceiling_at(live(&db).await + 100);
+    for isolation in ["REPEATABLE READ", "SERIALIZABLE"] {
+        let mut tx = db.runtime_pool().begin().await.unwrap();
+        sqlx::query(&format!("SET TRANSACTION ISOLATION LEVEL {isolation}"))
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        let verdict = fly_capacity::admit(&mut tx, None, roomy).await;
+        assert!(verdict.is_err(), "{isolation} must not admit: {verdict:?}");
+    }
+    let mut tx = db.runtime_pool().begin().await.unwrap();
+    assert_eq!(fly_capacity::admit(&mut tx, None, roomy).await.unwrap(), Ok(()));
+}
+
+#[tokio::test]
+#[ignore = "requires isolated Postgres via TEST_DATABASE_URL"]
+async fn released_rows_stop_counting_but_recorded_machines_never_do() {
+    let _serial = SERIAL.lock().await;
+    let db = database().await;
+    let org = organization(&db, Plan::Team).await;
+    let before = live(&db).await;
+    let admitted = create(&db, org, Some(ceiling_at(before + 100))).await.unwrap();
+    seed(&db, org, 1, serde_json::json!({"hosting_backend": "flyio"})).await;
+    let legacy: HostedMock = sqlx::query_as(
+        "SELECT * FROM hosted_mocks WHERE org_id = $1 AND NOT metadata_json ? 'fly_admitted'",
+    )
+    .bind(org)
+    .fetch_one(db.pool())
+    .await
+    .unwrap();
+    assert_eq!(live(&db).await, before + 2);
+
+    fly_capacity::release_slot(db.pool(), &admitted).await.unwrap();
+    fly_capacity::release_slot(db.pool(), &legacy).await.unwrap();
+    assert_eq!(live(&db).await, before, "a confirmed machineless row frees its slot");
+
+    // A machine ID always counts, whatever the admission marker says.
+    sqlx::query("UPDATE hosted_mocks SET metadata_json = metadata_json || '{\"flyio_machine_id\": \"m\"}'::jsonb WHERE id = $1")
+        .bind(legacy.id)
+        .execute(db.pool())
+        .await
+        .unwrap();
+    assert_eq!(live(&db).await, before + 1);
 }
 
 #[tokio::test]
@@ -236,6 +294,24 @@ async fn spend_stop_refuses_fly_creation_until_cleared() {
     let stop = fly_capacity::spend_stop(db.pool()).await.unwrap().unwrap();
     assert!(!stop.active);
     assert_eq!(stop.cleared_by, Some(admin));
+
+    // One history row per trip and per clear, never rewritten.
+    let history = fly_capacity::spend_stop_history(db.pool(), 2).await.unwrap();
+    let summary: Vec<_> = history
+        .iter()
+        .map(|event| (event.event.as_str(), event.estimate_cents, event.actor_user_id))
+        .collect();
+    assert_eq!(
+        summary,
+        [
+            ("cleared", Some(30_000), Some(admin)),
+            ("tripped", Some(30_000), None)
+        ]
+    );
+    let rewrite = sqlx::query("UPDATE fly_spend_stop_events SET actor_user_id = NULL")
+        .execute(db.pool())
+        .await;
+    assert!(rewrite.is_err(), "the history is append-only");
     create(&db, org, Some(roomy))
         .await
         .expect("clearing the stop restores Fly creation");
@@ -314,11 +390,11 @@ async fn spend_stop_refuses_fly_provisioning_and_restarts() {
     .fetch_one(db.pool())
     .await
     .unwrap();
-    assert_eq!(marker, None, "a refused row releases its platform slot");
+    assert_eq!(marker, Some(false), "a refused row releases its platform slot");
     // A stopped Fly machine cannot be started under the stop; another backend can.
     let mut guard = LifecycleGuard::acquire(db.runtime_pool(), org, stopped).await.unwrap();
     assert!(matches!(
-        guard.reserve_restart(true).await,
+        guard.reserve_restart(Some(db.pool())).await,
         Err(ApiError::ServiceUnavailable(_))
     ));
     drop(guard);
@@ -326,7 +402,7 @@ async fn spend_stop_refuses_fly_provisioning_and_restarts() {
     assert!(fly_capacity::clear_spend_stop(db.pool(), Uuid::new_v4()).await.unwrap());
     fly_capacity::admit_provision(db.pool(), &pending).await.unwrap();
     let mut guard = LifecycleGuard::acquire(db.runtime_pool(), org, stopped).await.unwrap();
-    guard.reserve_restart(true).await.unwrap();
+    guard.reserve_restart(Some(db.pool())).await.unwrap();
 }
 
 #[tokio::test]
