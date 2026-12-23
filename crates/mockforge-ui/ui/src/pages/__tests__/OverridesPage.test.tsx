@@ -49,7 +49,7 @@ describe('OverridesPage', () => {
     const save = screen.getByRole('button', { name: 'Save changes' });
     expect(save).toBeDisabled();
 
-    fireEvent.click(screen.getByRole('switch', { name: 'Disable VIP tier' }));
+    fireEvent.click(screen.getByRole('switch', { name: 'Rule enabled: VIP tier' }));
     expect(save).toBeEnabled();
     fireEvent.click(save);
 
@@ -57,6 +57,19 @@ describe('OverridesPage', () => {
       expect(overridesApi.save).toHaveBeenCalledWith(null, [{ ...vip, enabled: false }]),
     );
     await waitFor(() => expect(save).toBeDisabled());
+  });
+
+  it('says whether a rule is on beside its switch, whose name does not change', async () => {
+    renderPage();
+    const toggle = await screen.findByRole('switch', { name: 'Rule enabled: VIP tier' });
+    expect(toggle).toBeChecked();
+    expect(screen.getByText('Enabled')).toBeVisible();
+
+    fireEvent.click(toggle);
+
+    expect(screen.getByRole('switch', { name: 'Rule enabled: VIP tier' })).not.toBeChecked();
+    expect(screen.getByText('Disabled')).toBeVisible();
+    expect(screen.queryByText('Enabled')).not.toBeInTheDocument();
   });
 
   it('adds a rule through the editor and blocks invalid input', async () => {

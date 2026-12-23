@@ -351,13 +351,19 @@ export function OverridesPage() {
           <ul className="divide-y divide-border rounded-xl border border-border bg-bg-primary">
             {rules.map((rule, index) => (
               <li key={index} className="flex items-center gap-4 px-4 py-3">
-                <Switch
-                  aria-label={`${rule.enabled ? 'Disable' : 'Enable'} ${rule.name || 'rule'}`}
-                  checked={rule.enabled}
-                  onCheckedChange={(enabled) =>
-                    update(rules.map((r, i) => (i === index ? { ...r, enabled } : r)))
-                  }
-                />
+                <div className="flex shrink-0 items-center gap-2">
+                  {/* The name stays the same in both states; the switch itself says on or off. */}
+                  <Switch
+                    aria-label={`Rule enabled: ${rule.name || `rule ${index + 1}`}`}
+                    checked={rule.enabled}
+                    onCheckedChange={(enabled) =>
+                      update(rules.map((r, i) => (i === index ? { ...r, enabled } : r)))
+                    }
+                  />
+                  <span className="w-16 text-xs text-muted-foreground" aria-hidden>
+                    {rule.enabled ? 'Enabled' : 'Disabled'}
+                  </span>
+                </div>
                 <RuleSummary rule={rule} />
                 <div className="flex shrink-0 items-center gap-1">
                   <Button variant="ghost" size="sm" aria-label="Move up" disabled={index === 0} onClick={() => move(index, -1)}>

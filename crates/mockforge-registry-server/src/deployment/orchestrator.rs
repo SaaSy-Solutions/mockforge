@@ -191,6 +191,25 @@ fn has_external_backend_intent(deployment: &HostedMock) -> bool {
             .is_some())
 }
 
+/// Whether a shared-runtime deploy loads the spec from its source again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SpecRefresh {
+    /// Load the spec from its URL or upload and replace the snapshot.
+    Fetch,
+    /// Serve the snapshot already deployed when it matches the configured
+    /// source. A change that leaves the spec alone (such as `enforce_auth`)
+    /// must not fail on an unreachable URL or pick up an edited document.
+    KeepCurrentSnapshot,
+}
+
+impl SpecRefresh {
+    pub(crate) fn fetches(self, deployment: &HostedMock) -> bool {
+        deployment.openapi_spec_url.is_some()
+            && !(self == Self::KeepCurrentSnapshot
+                && super::spec_source::snapshot_is_current(deployment))
+    }
+}
+
 impl DeploymentOrchestrator {
     pub fn new(
         db: Arc<PgPool>,
@@ -523,8 +542,18 @@ impl DeploymentOrchestrator {
     /// stay on Fly; a Cloudflare deployment that gained a raw-TCP protocol
     /// moves to Fly and its container is stopped.
     pub(crate) async fn redeploy_on_backend(&self, deployment: &HostedMock) -> Result<()> {
+        self.redeploy_on_backend_with(deployment, SpecRefresh::Fetch).await
+    }
+
+    /// [`Self::redeploy_on_backend`], choosing whether the shared runtime
+    /// fetches the spec again. Isolated backends load the spec themselves.
+    pub(crate) async fn redeploy_on_backend_with(
+        &self,
+        deployment: &HostedMock,
+        spec: SpecRefresh,
+    ) -> Result<()> {
         if super::local_runtime::is_local(deployment) {
-            return self.deploy_to_multitenant_router(deployment).await;
+            return self.deploy_to_multitenant_router_with(deployment, spec).await;
         }
         if !super::local_runtime::is_local(deployment) {
             cloudflare::require_paid_plan(self.db.as_ref(), deployment.org_id).await?;
@@ -532,7 +561,7 @@ impl DeploymentOrchestrator {
         if !cloudflare::is_cloudflare(deployment) {
             return match self.flyio_client {
                 Some(ref flyio_client) => self.redeploy_to_flyio(flyio_client, deployment).await,
-                None => self.deploy_to_multitenant_router(deployment).await,
+                None => self.deploy_to_multitenant_router_with(deployment, spec).await,
             };
         }
         if let Some(cf) = self.cloudflare_for(deployment).await {
@@ -949,9 +978,17 @@ impl DeploymentOrchestrator {
 
     /// Deploy to multitenant router (single process routing)
     async fn deploy_to_multitenant_router(&self, deployment: &HostedMock) -> Result<()> {
+        self.deploy_to_multitenant_router_with(deployment, SpecRefresh::Fetch).await
+    }
+
+    async fn deploy_to_multitenant_router_with(
+        &self,
+        deployment: &HostedMock,
+        spec: SpecRefresh,
+    ) -> Result<()> {
         let pool = self.db.as_ref();
 
-        let refreshed = if deployment.openapi_spec_url.is_some() {
+        let refreshed = if spec.fetches(deployment) {
             let storage = self
                 .storage
                 .as_ref()
@@ -1113,6 +1150,40 @@ mod tests {
         }
         let without_host = hosted_mock_runtime_env(&d, None).unwrap();
         assert!(!without_host.contains_key("MOCKFORGE_KAFKA_ADVERTISED_HOST"));
+    }
+
+    fn snapshotted(source: &str, snapshot_source: &str) -> HostedMock {
+        let mut d = deployment(
+            &["http"],
+            serde_json::json!({
+                "hosting_backend": "multitenant",
+                "runtime_openapi": {"openapi": "3.0.0", "info": {"title": "t", "version": "1"}, "paths": {}},
+                "runtime_openapi_source_sha256": super::super::spec_source::fingerprint(snapshot_source),
+            }),
+        );
+        d.openapi_spec_url = Some(source.into());
+        d
+    }
+
+    #[test]
+    fn auth_only_redeploy_keeps_the_current_snapshot_without_fetching() {
+        let d = snapshotted("https://specs.example/a.json", "https://specs.example/a.json");
+        assert!(!SpecRefresh::KeepCurrentSnapshot.fetches(&d));
+        // An ordinary redeploy still picks up the document at the URL.
+        assert!(SpecRefresh::Fetch.fetches(&d));
+    }
+
+    #[test]
+    fn keeping_the_snapshot_still_fetches_when_it_is_stale_or_missing() {
+        let stale = snapshotted("https://specs.example/b.json", "https://specs.example/a.json");
+        assert!(SpecRefresh::KeepCurrentSnapshot.fetches(&stale));
+        let mut missing = stale.clone();
+        missing.metadata_json = serde_json::json!({"hosting_backend": "multitenant"});
+        assert!(SpecRefresh::KeepCurrentSnapshot.fetches(&missing));
+        let mut no_spec = stale;
+        no_spec.openapi_spec_url = None;
+        assert!(!SpecRefresh::KeepCurrentSnapshot.fetches(&no_spec));
+        assert!(!SpecRefresh::Fetch.fetches(&no_spec));
     }
 
     #[test]

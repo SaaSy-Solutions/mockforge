@@ -12,6 +12,20 @@ pub(crate) fn fingerprint(source: &str) -> String {
     hex::encode(sha2::Sha256::digest(source.as_bytes()))
 }
 
+/// Whether the registry holds a snapshot of the spec at the deployment's
+/// current source, so a redeploy that leaves the spec alone can reuse it.
+pub(crate) fn snapshot_is_current(deployment: &HostedMock) -> bool {
+    let Some(source) = deployment.openapi_spec_url.as_deref() else {
+        return false;
+    };
+    deployment.metadata_json.get("runtime_openapi").is_some()
+        && deployment
+            .metadata_json
+            .get("runtime_openapi_source_sha256")
+            .and_then(|v| v.as_str())
+            == Some(fingerprint(source).as_str())
+}
+
 /// Refresh a durable document snapshot during an authorized deployment.
 /// Requests use the snapshot and never fetch owner-controlled URLs themselves.
 pub(crate) async fn refresh(

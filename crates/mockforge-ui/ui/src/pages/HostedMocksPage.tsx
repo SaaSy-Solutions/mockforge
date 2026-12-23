@@ -25,6 +25,7 @@ import {
   type TraceSpan,
 } from '@/hooks/useDeploymentTraces';
 import { useDeploymentStateMachines } from '@/hooks/useDeploymentStateMachines';
+import { AuthNotEnforcedNotice } from '@/components/hosted/AuthNotEnforcedNotice';
 import { ManagementTokenField } from '@/components/hosted/ManagementTokenField';
 import { CopyButton } from '@/components/ui/CopyButton';
 import { DeploymentWorkspaceEditor, DeploymentWorkspaceSelect } from '@/components/hosted/DeploymentWorkspaceField';
@@ -156,6 +157,8 @@ interface Deployment {
   enabled_protocols?: DeploymentProtocol[];
   upstream_url?: string;
   stateful?: boolean;
+  enforce_auth?: boolean;
+  spec_declares_security?: boolean | null;
   created_at: string;
   updated_at: string;
 }
@@ -1649,6 +1652,7 @@ export const HostedMocksPage: React.FC = () => {
                             {deployment.description}
                           </Typography>
                         )}
+                        <AuthNotEnforcedNotice deployment={deployment} onEnforced={loadDeployments} />
                         {deployment.service_id && deployment.service_name && (
                           <Box sx={{ mt: 0.75, display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: 0.75 }}>
                             <RouterLink
@@ -2123,6 +2127,14 @@ export const HostedMocksPage: React.FC = () => {
                       {selectedDeployment.description}
                     </Typography>
                   )}
+
+                  <AuthNotEnforcedNotice deployment={selectedDeployment} includeUnknown
+                    onEnforced={(status) => {
+                      const id = selectedDeployment.id;
+                      setSelectedDeployment(previous => previous?.id === id
+                        ? { ...previous, enforce_auth: true, status } : previous);
+                      void loadDeployments();
+                    }} />
 
                   {/* A running mock that is failing its health check, or whose
                       organization is out of request allowance, says so here as

@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import { Check, ChevronsUpDown, FolderOpen, Settings2 } from 'lucide-react';
 import { cn } from '../../utils/cn';
 import { useI18n } from '../../i18n/I18nProvider';
+import { useAuthStore } from '../../stores/useAuthStore';
 import { useWorkspaceStore } from '../../stores/useWorkspaceStore';
 
 export const menuContentClass =
@@ -29,8 +30,12 @@ function WorkspaceMark({ name, className }: { name?: string; className?: string 
 export function WorkspaceSwitcher({ collapsed = false }: { collapsed?: boolean }) {
   const { t } = useI18n();
   const navigate = useNavigate();
-  const workspaces = useWorkspaceStore((s) => s.workspaces);
-  const activeWorkspace = useWorkspaceStore((s) => s.activeWorkspace);
+  // The browser remembers the last workspace; without a user it is nobody's.
+  const signedIn = useAuthStore((s) => s.user !== null);
+  const knownWorkspaces = useWorkspaceStore((s) => s.workspaces);
+  const rememberedWorkspace = useWorkspaceStore((s) => s.activeWorkspace);
+  const workspaces = signedIn ? knownWorkspaces : [];
+  const activeWorkspace = signedIn ? rememberedWorkspace : null;
   const setActiveWorkspaceById = useWorkspaceStore((s) => s.setActiveWorkspaceById);
 
   const name = activeWorkspace?.name;
