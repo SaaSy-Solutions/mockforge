@@ -514,10 +514,14 @@ mockforge bench --conformance --conformance-custom checks.yaml --use-k6 \
 | `--vus N` | N workers, each looping over the whole list | `vus: N` with `duration` |
 | `-d 30s` | run length (default `1m` if only `--vus`/`--rps` is given) | same |
 | `--rps R` | cap on request starts per second across all workers | `constant-arrival-rate`; `--vus` is the VU pool. One iteration sends one pass of requests, so the rate is `R` requests per second, not iterations |
+| `--iterations-per-sec N` (`--ips`) | N passes per second: the request cap is N × requests per pass | `constant-arrival-rate` with `rate: N`, `timeUnit: '1s'` (#1986) |
 | `--max-concurrency` | not used: it is the number of targets run in parallel with `--targets-file`. The per-target concurrency is `--vus` | same |
 
-Limits: `--vus` 1 to 1000 and `-d` 1s to 24h; anything else is an error. With
-`--rps` and no `--vus`, the pool is sized from the rate (one worker per request
+Limits: `--vus` 1 to 1000 and `-d` 1s to 24h; anything else is an error.
+`--rps` and `--iterations-per-sec` are mutually exclusive, and either one
+switches the run to load mode like `--vus` and `-d` do. With
+`--rps` (or `--iterations-per-sec`, through its request rate) and no `--vus`,
+the pool is sized from the rate (one worker per request
 per second, between 10 and 200) so the clap default of 10 does not cap the rate;
 the run prints this, and warns when the achieved rate is under 90% of the cap.
 Checks that need exact wire bytes (header lists, `raw_path`) go out on the raw

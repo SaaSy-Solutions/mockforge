@@ -48,6 +48,31 @@ and runs it. The script:
 | `stress` | Aggressive ramp past vus | Find breaking point |
 | `soak` | Long duration at moderate load | Memory leaks / degradation |
 
+### Fixed rate: `--rps` or `--iterations-per-sec`
+
+By default k6 runs `ramping-vus`, so the rate is whatever the VUs reach.
+Pass one of these to switch to an open-model `constant-arrival-rate`
+scenario at a fixed rate; `--vus` becomes the VU pool k6 may use.
+
+| Flag | Meaning | Rendered k6 scenario (19-operation spec) |
+|---|---|---|
+| `--rps N` (alias `--requests-per-sec N`) | N HTTP requests per second | `rate: N`, `timeUnit: '19s'` |
+| `--iterations-per-sec N` (alias `--ips N`) | N iterations per second; one iteration sends every operation once | `rate: N`, `timeUnit: '1s'` |
+
+The two flags are mutually exclusive. Before the run, the pre-flight summary
+prints both rates, whichever flag you passed:
+
+```text
+Requested rate: --rps 12000 requests/s over 19 ops/iteration = 631.58 iterations/s
+Requested rate: --iterations-per-sec 50 iterations/s × 19 ops/iteration = 950 requests/s
+```
+
+It then probes the target's latency and warns when `--vus` is too low for
+that request rate (see [Bench Capacity Sizing](../reference/bench-capacity-sizing.md)).
+Both flags apply to `--crud-flow` too, where one iteration runs every flow
+once and each step is one request, to `--targets-file` (per target), and to
+`--spec-mode sequential`.
+
 ### Auth and custom headers
 
 ```bash
