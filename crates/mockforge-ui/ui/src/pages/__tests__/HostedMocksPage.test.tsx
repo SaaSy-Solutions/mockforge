@@ -3,6 +3,7 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/rea
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
 import { HostedMocksPage } from '../HostedMocksPage';
+import { ConfirmationDialog } from '../../components/ui/ConfirmationDialog';
 import { I18nProvider } from '../../i18n/I18nProvider';
 import { verifiedOwnerGateCopy } from '@/services/verifiedOwnerGate';
 import { WorkspaceListResponseSchema } from '@/schemas/api';
@@ -1167,5 +1168,88 @@ describe('Hosted mock status and health', () => {
     const notice = await within(dialog).findByText(/refused with HTTP 429/);
     expect(notice.closest('[role="alert"]')).not.toBeNull();
     expect(within(dialog).queryByText('unhealthy')).not.toBeInTheDocument();
+  });
+});
+
+// Mocks made before auth enforcement existed have it off, so the API key their
+// spec declares is never asked for and auth looks broken.
+describe('Hosted mock auth enforcement', () => {
+  const NOTICE = 'Auth from your spec is not enforced on this mock';
+  const REDEPLOY = '/api/v1/hosted-mocks/dep-1/redeploy';
+
+  function mock(overrides: Record<string, unknown> = {}) {
+    return {
+      id: 'dep-1',
+      org_id: 'org-1',
+      name: 'Claims',
+      slug: 'claims',
+      status: 'active',
+      health_status: 'healthy',
+      deployment_url: 'https://claims.mocks.example.test',
+      enforce_auth: false,
+      spec_declares_security: true,
+      created_at: '2026-12-17T12:00:00Z',
+      updated_at: '2026-12-17T12:00:00Z',
+      ...overrides,
+    };
+  }
+
+  async function listWith(deployment: ReturnType<typeof mock>, redeploy: { body: unknown; status?: number } = { body: {} }) {
+    let current = deployment;
+    respondWith((url, init) => {
+      if (url === REDEPLOY && init?.method === 'POST') {
+        if ((redeploy.status ?? 200) < 400) current = { ...current, enforce_auth: true, status: 'deploying' };
+        return redeploy;
+      }
+      return { body: url === '/api/v1/hosted-mocks' ? [current] : [] };
+    });
+    render(
+      <MemoryRouter><I18nProvider><ConfirmationDialog /><HostedMocksPage /></I18nProvider></MemoryRouter>,
+    );
+    return within((await screen.findByText('Claims')).closest('tr')!);
+  }
+
+  const redeployCalls = () => vi.mocked(fetch).mock.calls.filter(([url]) => url === REDEPLOY);
+
+  beforeEach(() => {
+    vi.stubGlobal('fetch', vi.fn());
+  });
+
+  it('warns about a spec whose auth is not enforced, and turns it on', async () => {
+    const row = await listWith(mock());
+    expect(row.getByText(NOTICE)).toBeVisible();
+
+    await userEvent.click(row.getByRole('button', { name: 'Turn on auth for Claims' }));
+    expect(redeployCalls()).toHaveLength(0);
+    await userEvent.click(await screen.findByRole('button', { name: 'Confirm' }));
+
+    await waitFor(() => expect(screen.queryByText(NOTICE)).not.toBeInTheDocument());
+    expect(redeployCalls()).toHaveLength(1);
+    expect(JSON.parse(String(redeployCalls()[0][1]?.body))).toEqual({ enforce_auth: true });
+  });
+
+  it('keeps the warning and says why when the registry refuses', async () => {
+    const row = await listWith(mock(), { body: { error: 'Permission denied' }, status: 403 });
+    await userEvent.click(row.getByRole('button', { name: 'Turn on auth for Claims' }));
+    await userEvent.click(await screen.findByRole('button', { name: 'Confirm' }));
+
+    expect(await row.findByText('Permission denied')).toBeVisible();
+    expect(row.getByText(NOTICE)).toBeVisible();
+  });
+
+  it('does not offer the change while the mock cannot be redeployed', async () => {
+    const row = await listWith(mock({ status: 'stopped' }));
+    expect(row.getByText(NOTICE)).toBeVisible();
+    expect(row.getByRole('button', { name: 'Turn on auth for Claims' })).toBeDisabled();
+  });
+
+  it.each([
+    ['auth is enforced', { enforce_auth: true }],
+    ['the spec declares no security', { spec_declares_security: false }],
+    ['the spec could not be read', { spec_declares_security: null }],
+    ['the registry does not report it', { enforce_auth: undefined }],
+  ])('shows no warning in the list when %s', async (_case, overrides) => {
+    const row = await listWith(mock(overrides));
+    expect(row.queryByText(/not enforced/)).not.toBeInTheDocument();
   });
 });
