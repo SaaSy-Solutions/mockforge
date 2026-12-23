@@ -94,14 +94,10 @@ impl RateLimiterState {
         Self::new_with_config_internal(requests_per_minute, per_user_limit, redis)
     }
 
-    /// Constructor with explicit configuration (useful for testing)
-    #[cfg(test)]
-    fn new_with_config(
-        requests_per_minute: u32,
-        per_user_limit: u32,
-        redis: Option<RedisPool>,
-    ) -> Self {
-        Self::new_with_config_internal(requests_per_minute, per_user_limit, redis)
+    /// Create a rate limiter in memory with both limits given, instead of
+    /// reading the per-client one from `RATE_LIMIT_PER_USER`
+    pub fn with_limits(requests_per_minute: u32, per_user_limit: u32) -> Self {
+        Self::new_with_config_internal(requests_per_minute, per_user_limit, None)
     }
 
     /// Internal constructor with explicit configuration
@@ -402,7 +398,7 @@ fn is_authenticated_internal_call(
         .is_some_and(|provided| constant_time_eq(provided.as_bytes(), configured.as_bytes()))
 }
 
-fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+pub(crate) fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     if a.len() != b.len() {
         return false;
     }
@@ -410,7 +406,7 @@ fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
 }
 
 /// Create a rate-limited response
-fn rate_limited_response() -> impl IntoResponse {
+pub(crate) fn rate_limited_response() -> Response {
     (
         StatusCode::TOO_MANY_REQUESTS,
         [("Retry-After", "60")],
@@ -422,6 +418,7 @@ fn rate_limited_response() -> impl IntoResponse {
             }
         })),
     )
+        .into_response()
 }
 
 #[cfg(test)]
@@ -492,7 +489,7 @@ mod tests {
     #[tokio::test]
     async fn test_per_user_rate_limiter() {
         // Use explicit config instead of env vars to avoid race conditions in parallel tests
-        let limiter = RateLimiterState::new_with_config(1000, 2, None); // High global, 2 per user
+        let limiter = RateLimiterState::with_limits(1000, 2); // High global, 2 per user
 
         // First two requests for user1 should succeed
         assert!(limiter.check_user("user:user1").await);
@@ -508,7 +505,7 @@ mod tests {
     #[tokio::test]
     async fn test_ip_rate_limiter() {
         // Use explicit config instead of env vars to avoid race conditions in parallel tests
-        let limiter = RateLimiterState::new_with_config(1000, 2, None); // High global, 2 per user
+        let limiter = RateLimiterState::with_limits(1000, 2); // High global, 2 per user
 
         // First two requests from IP should succeed
         assert!(limiter.check_user("ip:192.168.1.1").await);
@@ -570,7 +567,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_active_entries_count() {
-        let limiter = RateLimiterState::new_with_config(1000, 100, None);
+        let limiter = RateLimiterState::with_limits(1000, 100);
 
         assert_eq!(limiter.active_entries_count().await, 0);
 
@@ -588,7 +585,7 @@ mod tests {
     #[tokio::test]
     async fn test_global_limit_takes_precedence() {
         // Very low global limit (1), high per-user limit (100)
-        let limiter = RateLimiterState::new_with_config(1, 100, None);
+        let limiter = RateLimiterState::with_limits(1, 100);
 
         // First request succeeds
         assert!(limiter.check_user("user:user1").await);

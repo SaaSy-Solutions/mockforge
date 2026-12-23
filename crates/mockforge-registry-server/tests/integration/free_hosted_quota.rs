@@ -136,6 +136,15 @@ mod platform_ai;
 #[path = "free_hosted_quota/hosted_openapi.rs"]
 mod hosted_openapi;
 
+#[path = "free_hosted_quota/hosted_overrides.rs"]
+mod hosted_overrides;
+
+#[path = "free_hosted_quota/request_log.rs"]
+mod request_log;
+
+#[path = "free_hosted_quota/capture_redaction.rs"]
+mod capture_redaction;
+
 #[path = "free_hosted_quota/request_cap.rs"]
 mod request_cap;
 

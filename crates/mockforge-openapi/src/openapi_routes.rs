@@ -19,7 +19,7 @@ mod validation_policy;
 
 use crate::answers::RequestOwned;
 use crate::response::AiGenerator;
-use crate::response_rewriter::{OverrideHook, OverrideRequest, ResponseRewriter};
+use crate::response_rewriter::{OverrideHook, OverrideRequest, ResponseRewriter, RuleError};
 use crate::{OpenApiOperation, OpenApiRoute, OpenApiSpec};
 use axum::extract::{DefaultBodyLimit, Path as AxumPath, RawQuery};
 use axum::http::HeaderMap;
@@ -494,7 +494,22 @@ impl OpenApiRouteRegistry {
     }
 
     /// Build the hosted router with optional presence-only OpenAPI auth enforcement.
-    pub fn build_hosted_router_with_auth(mut self, enforce_auth: bool) -> Router {
+    pub fn build_hosted_router_with_auth(self, enforce_auth: bool) -> Router {
+        self.build_hosted_router_with_auth_and_overrides(enforce_auth, None)
+    }
+
+    /// Build the hosted router with optional presence-only OpenAPI auth
+    /// enforcement and the tenant's own response override rules.
+    ///
+    /// `overrides` is the one hook a hosted router is given, and only when
+    /// the caller passes it: the rules the tenant stored for this
+    /// deployment. Nothing is picked up from the registry the builder was
+    /// called on or from the process environment.
+    pub fn build_hosted_router_with_auth_and_overrides(
+        mut self,
+        enforce_auth: bool,
+        overrides: Option<Arc<dyn OverrideHook>>,
+    ) -> Router {
         self.isolated = true;
         self.enforce_auth = enforce_auth;
         self.options = ValidationOptions::default();
@@ -502,6 +517,7 @@ impl OpenApiRouteRegistry {
         self.custom_fixture_loader = None;
         self.overrides = None;
         let ctx = RouterContext {
+            overrides,
             enable_full_validation: true,
             add_spec_endpoint: false,
             ..Default::default()
@@ -742,6 +758,7 @@ impl OpenApiRouteRegistry {
                             &headers,
                             &body,
                         );
+                        let mut unapplied = Vec::new();
                         if let Some(ref overrides) = ctx.overrides {
                             let asked = OverrideRequest {
                                 method: &method,
@@ -752,9 +769,11 @@ impl OpenApiRouteRegistry {
                                 query: raw_query.as_deref(),
                                 body: &body,
                             };
-                            overrides.apply(&asked, &mut answered);
+                            unapplied = overrides.apply(&asked, &mut answered);
                         }
-                        return route_clone.answer_response(answer, answered, own);
+                        let mut response = route_clone.answer_response(answer, answered, own);
+                        note_override_errors(validator.isolated, &unapplied, &mut response);
+                        return response;
                     }
                 }
 
@@ -1079,6 +1098,7 @@ impl OpenApiRouteRegistry {
                     crate::request_template::expand(std::mem::take(&mut final_response), &asked);
 
                 // (h) Apply override rules
+                let mut unapplied = Vec::new();
                 if let Some(ref overrides) = ctx.overrides {
                     let request = OverrideRequest {
                         method: &method,
@@ -1089,7 +1109,7 @@ impl OpenApiRouteRegistry {
                         query: raw_query.as_deref(),
                         body: &body,
                     };
-                    overrides.apply(&request, &mut final_response);
+                    unapplied = overrides.apply(&request, &mut final_response);
                 }
 
                 // (i) Response validation and trace (if full validation is enabled)
@@ -1188,6 +1208,7 @@ impl OpenApiRouteRegistry {
                     *response.status_mut() = axum::http::StatusCode::from_u16(selected_status)
                         .unwrap_or(axum::http::StatusCode::OK);
                     inject_spec_response_headers(&mut response, &route_clone, selected_status);
+                    note_override_errors(validator.isolated, &unapplied, &mut response);
                     return response;
                 }
 
@@ -1196,6 +1217,7 @@ impl OpenApiRouteRegistry {
                 *response.status_mut() = axum::http::StatusCode::from_u16(selected_status)
                     .unwrap_or(axum::http::StatusCode::OK);
                 inject_spec_response_headers(&mut response, &route_clone, selected_status);
+                note_override_errors(validator.isolated, &unapplied, &mut response);
                 response
             };
 
@@ -2894,6 +2916,58 @@ fn unauthorized_body(route: &OpenApiRoute, scheme: &str) -> Value {
     json!({"error":"unauthorized","message":format!("Missing credential: {}",scheme)})
 }
 
+/// Header that names, on a hosted mock's response, the override rules that
+/// could not be applied to it.
+pub const OVERRIDE_ERROR_HEADER: axum::http::HeaderName =
+    axum::http::HeaderName::from_static("x-mockforge-override-error");
+
+/// The longest value [`OVERRIDE_ERROR_HEADER`] is given.
+const MAX_OVERRIDE_ERROR_HEADER: usize = 512;
+
+/// Say on a hosted router's response which of its override rules could not
+/// be applied. The response is served all the same, without those patches.
+///
+/// A rule is written for one answer of an operation, and the mock gives the
+/// same operation other answers (another status or scenario) that the rule
+/// has nothing to apply to, so a patch that does not fit is not refused: it
+/// is skipped, as a self-hosted server skips it. The engine has logged it.
+/// A hosted tenant cannot read the registry's log, and the dashboard already
+/// reports the rule set as applied, so this puts the rule where the owner
+/// sees it: on the response, and in that response's entry of the request log.
+fn note_override_errors(
+    hosted: bool,
+    unapplied: &[RuleError],
+    response: &mut axum::response::Response,
+) {
+    if !hosted || unapplied.is_empty() {
+        return;
+    }
+    // A header value is printable ASCII. Anything else in a rule's name
+    // becomes `?`, and a long line is cut rather than refused.
+    let mut text: String = unapplied
+        .iter()
+        .map(|error| error.to_string())
+        .collect::<Vec<String>>()
+        .join("; ")
+        .chars()
+        .map(|character| {
+            if character.is_ascii_graphic() || character == ' ' {
+                character
+            } else {
+                '?'
+            }
+        })
+        .take(MAX_OVERRIDE_ERROR_HEADER)
+        .collect();
+    if text.len() == MAX_OVERRIDE_ERROR_HEADER {
+        text.truncate(MAX_OVERRIDE_ERROR_HEADER - 3);
+        text.push_str("...");
+    }
+    if let Ok(value) = axum::http::HeaderValue::from_str(&text) {
+        response.headers_mut().insert(OVERRIDE_ERROR_HEADER, value);
+    }
+}
+
 /// Inject response headers declared in `responses.<code>.headers` from
 /// the spec into an axum response, after the body and status have been
 /// set. No-op when the route's operation has no headers for that status.
@@ -2935,7 +3009,10 @@ fn apply_route_overrides(
         query: raw_query.as_deref(),
         body: request_body,
     };
-    overrides.apply(&request, body);
+    // A rule that cannot be applied is skipped, and the engine has logged
+    // it. The MockAI router only runs on a server its owner can read the log
+    // of, so there is nobody here to tell.
+    drop(overrides.apply(&request, body));
 }
 
 fn inject_spec_response_headers(
@@ -3904,6 +3981,8 @@ pub fn create_registry_from_json(json: Value) -> Result<OpenApiRouteRegistry> {
     Ok(OpenApiRouteRegistry::new(spec))
 }
 
+#[cfg(test)]
+mod hosted_override_tests;
 #[cfg(test)]
 mod parameter_lookup_tests;
 #[cfg(test)]

@@ -581,6 +581,7 @@ pub async fn simulate_webhooks(
                 response_size_bytes: execution.response_size_bytes,
                 occurred_at: execution.occurred_at,
                 source: WEBHOOK_SIMULATION_SOURCE.to_string(),
+                refused_requests: 0,
             },
         );
         results.push(execution.result);

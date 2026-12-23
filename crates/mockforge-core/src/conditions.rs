@@ -6,12 +6,15 @@
 use jsonpath::Selector;
 use roxmltree::{Document, Node};
 use serde_json::Value;
+use std::cell::Cell;
 use std::collections::HashMap;
+use std::sync::Once;
+use std::time::{Duration, Instant};
 use thiserror::Error;
 use tracing::debug;
 
 /// Errors that can occur during condition evaluation
-#[derive(Debug, Error)]
+#[derive(Debug, Error, PartialEq)]
 pub enum ConditionError {
     /// JSONPath expression is invalid, cannot be parsed, or is one the evaluator cannot run
     #[error("Invalid JSONPath expression: {0}")]
@@ -32,6 +35,77 @@ pub enum ConditionError {
     /// General condition evaluation failure with error message
     #[error("Condition evaluation failed: {0}")]
     EvaluationFailed(String),
+
+    /// The condition nests more parentheses and brackets than the evaluator
+    /// follows. Each of them is a frame of the stack it evaluates on
+    #[error("Condition is nested too deeply")]
+    NestedTooDeeply,
+
+    /// The evaluation used up the budget it was given
+    #[error("Condition evaluation ran out of its budget")]
+    OutOfBudget,
+}
+
+/// What one evaluation of a rule set's conditions may use (#1972).
+///
+/// A process that serves many parties cannot give one party's rule set all
+/// the time it likes to decide whether its rules apply to a response. One
+/// JSONPath over a body costs by the size of the body, and a rule may hold
+/// many of them. An evaluation is refused once it has evaluated
+/// `evaluations` conditions or `time` has passed, whichever comes first.
+#[derive(Debug, Clone, Copy)]
+pub struct ConditionBudget {
+    evaluations: u32,
+    deadline: Instant,
+}
+
+impl ConditionBudget {
+    /// A budget of `evaluations` conditions within `time`
+    pub fn new(evaluations: u32, time: Duration) -> Self {
+        Self {
+            evaluations,
+            deadline: Instant::now() + time,
+        }
+    }
+
+    /// Take one evaluation, or say the budget is spent
+    fn charge(&mut self) -> Result<(), ConditionError> {
+        if self.evaluations == 0 || Instant::now() >= self.deadline {
+            return Err(ConditionError::OutOfBudget);
+        }
+        self.evaluations -= 1;
+        Ok(())
+    }
+}
+
+/// The most parentheses and brackets a condition may nest.
+///
+/// The evaluator follows each one with a frame of the stack it runs on, and
+/// so does the JSONPath parser. A condition of a hundred thousand nested
+/// `NOT(` is half a megabyte, which fits anywhere, and overflowed the stack
+/// of the shared registry that evaluated it (#1972).
+const MAX_NESTING: usize = 64;
+
+/// How deeply a condition's parentheses and brackets nest, outside its
+/// quoted text
+fn nesting(condition: &str) -> usize {
+    let mut quote = None;
+    let mut depth = 0_usize;
+    let mut deepest = 0_usize;
+    for character in condition.chars() {
+        match (quote, character) {
+            (None, '\'' | '"') => quote = Some(character),
+            (Some(open), _) if open == character => quote = None,
+            (Some(_), _) => {}
+            (None, '(' | '[') => {
+                depth += 1;
+                deepest = deepest.max(depth);
+            }
+            (None, ')' | ']') => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+    }
+    deepest
 }
 
 /// Context for evaluating conditions
@@ -148,28 +222,45 @@ pub fn evaluate_condition(
     condition: &str,
     context: &ConditionContext,
 ) -> Result<bool, ConditionError> {
+    evaluate_condition_within(condition, context, None)
+}
+
+/// [`evaluate_condition`] that gives up, with [`ConditionError::OutOfBudget`],
+/// once `budget` is spent
+pub fn evaluate_condition_within(
+    condition: &str,
+    context: &ConditionContext,
+    mut budget: Option<&mut ConditionBudget>,
+) -> Result<bool, ConditionError> {
     let condition = condition.trim();
 
     if condition.is_empty() {
         return Ok(true); // Empty condition always evaluates to true
     }
 
+    if nesting(condition) > MAX_NESTING {
+        return Err(ConditionError::NestedTooDeeply);
+    }
+    if let Some(budget) = budget.as_deref_mut() {
+        budget.charge()?;
+    }
+
     // Handle logical operators
     if let Some(and_conditions) = condition.strip_prefix("AND(") {
         if let Some(inner) = and_conditions.strip_suffix(")") {
-            return evaluate_and_condition(inner, context);
+            return evaluate_and_condition(inner, context, budget);
         }
     }
 
     if let Some(or_conditions) = condition.strip_prefix("OR(") {
         if let Some(inner) = or_conditions.strip_suffix(")") {
-            return evaluate_or_condition(inner, context);
+            return evaluate_or_condition(inner, context, budget);
         }
     }
 
     if let Some(not_condition) = condition.strip_prefix("NOT(") {
         if let Some(inner) = not_condition.strip_suffix(")") {
-            return evaluate_not_condition(inner, context);
+            return evaluate_not_condition(inner, context, budget);
         }
     }
 
@@ -191,11 +282,10 @@ pub fn evaluate_condition(
 fn evaluate_and_condition(
     conditions: &str,
     context: &ConditionContext,
+    mut budget: Option<&mut ConditionBudget>,
 ) -> Result<bool, ConditionError> {
-    let parts: Vec<&str> = conditions.split(',').map(|s| s.trim()).collect();
-
-    for part in parts {
-        if !evaluate_condition(part, context)? {
+    for part in conditions.split(',').map(|s| s.trim()) {
+        if !evaluate_condition_within(part, context, budget.as_deref_mut())? {
             return Ok(false);
         }
     }
@@ -207,11 +297,10 @@ fn evaluate_and_condition(
 fn evaluate_or_condition(
     conditions: &str,
     context: &ConditionContext,
+    mut budget: Option<&mut ConditionBudget>,
 ) -> Result<bool, ConditionError> {
-    let parts: Vec<&str> = conditions.split(',').map(|s| s.trim()).collect();
-
-    for part in parts {
-        if evaluate_condition(part, context)? {
+    for part in conditions.split(',').map(|s| s.trim()) {
+        if evaluate_condition_within(part, context, budget.as_deref_mut())? {
             return Ok(true);
         }
     }
@@ -223,8 +312,9 @@ fn evaluate_or_condition(
 fn evaluate_not_condition(
     condition: &str,
     context: &ConditionContext,
+    budget: Option<&mut ConditionBudget>,
 ) -> Result<bool, ConditionError> {
-    Ok(!evaluate_condition(condition, context)?)
+    Ok(!evaluate_condition_within(condition, context, budget)?)
 }
 
 /// Run a JSONPath query over a value and return everything it finds, the way
@@ -236,17 +326,45 @@ fn evaluate_not_condition(
 /// would end the thread that runs it, so a panic is read as a query that
 /// cannot be run. Every query the workspace runs goes through here.
 pub fn find_jsonpath<'a>(query: &str, value: &'a Value) -> Result<Vec<&'a Value>, ConditionError> {
+    // The parser follows every bracket of a nested filter with a frame of the stack.
+    if nesting(query) > MAX_NESTING {
+        return Err(ConditionError::NestedTooDeeply);
+    }
     let find =
         || Selector::new(query).map(|selector| selector.find(value).collect::<Vec<&Value>>());
-    // The message a panic prints is said by the error instead.
-    let hook = std::panic::take_hook();
-    std::panic::set_hook(Box::new(|_| {}));
+    quiet_jsonpath_panics();
+    RUNNING_JSONPATH.with(|running| running.set(true));
     let answered = std::panic::catch_unwind(std::panic::AssertUnwindSafe(find));
-    std::panic::set_hook(hook);
+    RUNNING_JSONPATH.with(|running| running.set(false));
     match answered {
         Ok(Ok(found)) => Ok(found),
         _ => Err(ConditionError::InvalidJsonPath(query.to_string())),
     }
+}
+
+thread_local! {
+    /// Whether this thread is running a JSONPath query in `find_jsonpath`
+    static RUNNING_JSONPATH: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Keep the message of a panic `find_jsonpath` catches from being printed:
+/// the error says it instead.
+///
+/// The panic hook is process-wide, so it is wrapped once, never swapped per
+/// query. Swapping it per query raced: two threads evaluating at once could
+/// leave the silent hook installed, and every later panic in the process
+/// went unreported (#1972). The wrapper stays quiet only on a thread that is
+/// running a query, and passes every other panic to the hook it wrapped.
+fn quiet_jsonpath_panics() {
+    static WRAPPED: Once = Once::new();
+    WRAPPED.call_once(|| {
+        let previous = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            if !RUNNING_JSONPATH.with(Cell::get) {
+                previous(info);
+            }
+        }));
+    });
 }
 
 /// Evaluate JSONPath query
@@ -669,5 +787,113 @@ mod tests {
 
         // Test non-existent element
         assert!(!evaluate_condition("/nonexistent", &context).unwrap());
+    }
+
+    /// A condition nested past the limit is refused before anything follows
+    /// it down the stack (#1972): the evaluator with each parenthesis, the
+    /// JSONPath parser with each bracket.
+    #[test]
+    fn a_condition_nested_past_the_limit_is_refused_without_being_evaluated() {
+        let context = ConditionContext::new();
+        let nested = |depth: usize| format!("{}true{}", "NOT(".repeat(depth), ")".repeat(depth));
+        assert!(!matches!(
+            evaluate_condition(&nested(MAX_NESTING), &context),
+            Err(ConditionError::NestedTooDeeply)
+        ));
+        assert_eq!(
+            evaluate_condition(&nested(MAX_NESTING + 1), &context),
+            Err(ConditionError::NestedTooDeeply)
+        );
+
+        let filters = |depth: usize| format!("$.a{}", "[?(@.a".repeat(depth));
+        assert_eq!(
+            find_jsonpath(&filters(MAX_NESTING + 1), &json!({})),
+            Err(ConditionError::NestedTooDeeply)
+        );
+
+        // Quoted text is not nesting, and a closed bracket is not open.
+        assert_eq!(nesting(&format!("header[note]=\"{}\"", "(".repeat(100))), 1);
+        assert_eq!(nesting("AND(a, OR(b, [c]))"), 3);
+        assert_eq!(nesting("']'"), 0);
+    }
+
+    /// An evaluation is refused once its budget is spent, by count or by
+    /// time, and not before (#1972).
+    #[test]
+    fn an_evaluation_is_refused_once_its_budget_is_spent() {
+        let context = ConditionContext::new().with_operation_id("op".to_string());
+        let mut budget = ConditionBudget::new(2, Duration::from_secs(60));
+        assert_eq!(
+            evaluate_condition_within("operation=op", &context, Some(&mut budget)),
+            Ok(true)
+        );
+        // The combination takes one, and its first part the next.
+        assert_eq!(
+            evaluate_condition_within(
+                "AND(operation=other, operation=op)",
+                &context,
+                Some(&mut budget)
+            ),
+            Err(ConditionError::OutOfBudget)
+        );
+
+        let mut none = ConditionBudget::new(0, Duration::from_secs(60));
+        assert_eq!(
+            evaluate_condition_within("operation=op", &context, Some(&mut none)),
+            Err(ConditionError::OutOfBudget)
+        );
+        let mut spent = ConditionBudget::new(64, Duration::ZERO);
+        assert_eq!(
+            evaluate_condition_within("operation=op", &context, Some(&mut spent)),
+            Err(ConditionError::OutOfBudget)
+        );
+
+        // Without a budget nothing is limited, and an empty condition costs
+        // nothing.
+        assert_eq!(evaluate_condition_within("operation=op", &context, None), Ok(true));
+        let mut empty = ConditionBudget::new(0, Duration::ZERO);
+        assert_eq!(evaluate_condition_within("  ", &context, Some(&mut empty)), Ok(true));
+    }
+
+    /// The query that panics runs on many threads at once, as it does when
+    /// tenants' rules are evaluated for concurrent responses. However the
+    /// threads interleave, the process's panic hook is left as it was: a
+    /// panic anywhere else still reaches it, and is not swallowed (#1972).
+    #[test]
+    fn concurrent_evaluations_leave_the_panic_hook_installed() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::Arc;
+
+        const PROBE: &str = "conditions panic-hook probe";
+        static PROBED: AtomicBool = AtomicBool::new(false);
+
+        let previous: Arc<dyn Fn(&std::panic::PanicHookInfo<'_>) + Send + Sync> =
+            Arc::from(std::panic::take_hook());
+        let forward = Arc::clone(&previous);
+        std::panic::set_hook(Box::new(move |info| {
+            if info.payload().downcast_ref::<&str>() == Some(&PROBE) {
+                PROBED.store(true, Ordering::SeqCst);
+            } else {
+                forward(info);
+            }
+        }));
+
+        let body = json!({"items": [{"price": 5}, {"price": 15}]});
+        std::thread::scope(|scope| {
+            for _ in 0..16 {
+                scope.spawn(|| {
+                    for _ in 0..200 {
+                        assert!(find_jsonpath("$.items[?($.price < 10)]", &body).is_err());
+                    }
+                });
+            }
+        });
+
+        PROBED.store(false, Ordering::SeqCst);
+        let probed = std::panic::catch_unwind(|| std::panic::panic_any(PROBE));
+        assert!(probed.is_err());
+        let reached = PROBED.load(Ordering::SeqCst);
+        std::panic::set_hook(Box::new(move |info| previous(info)));
+        assert!(reached, "a panic after the evaluations did not reach the installed hook");
     }
 }

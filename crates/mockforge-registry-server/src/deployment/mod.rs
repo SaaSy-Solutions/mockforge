@@ -13,6 +13,7 @@ pub(crate) mod local_runtime;
 pub mod machine_config;
 pub mod metrics;
 pub mod orchestrator;
+pub mod preflight;
 pub mod router;
 pub(crate) mod spec_budget;
 pub(crate) mod spec_source;
