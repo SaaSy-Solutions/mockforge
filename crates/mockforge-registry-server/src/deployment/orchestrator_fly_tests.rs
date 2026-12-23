@@ -38,6 +38,7 @@ struct FakeFly {
     calls: AtomicUsize,
     creates: AtomicUsize,
     updates: AtomicUsize,
+    deletes: AtomicUsize,
 }
 
 fn machine(id: &str) -> serde_json::Value {
@@ -76,6 +77,11 @@ impl FakeFly {
                 }
                 machines.push(id.clone());
                 Json(machine(&id)).into_response()
+            }
+            ("DELETE", [_, "machines", id]) => {
+                self.deletes.fetch_add(1, Ordering::SeqCst);
+                machines.retain(|m| m != id);
+                StatusCode::OK.into_response()
             }
             ("POST", [_, "machines", id]) if machines.iter().any(|m| m == id) => {
                 self.updates.fetch_add(1, Ordering::SeqCst);
@@ -158,7 +164,10 @@ async fn deploy_admits_the_fly_machine_before_calling_fly() {
     let error = f.orchestrator.deploy(&deployment).await.unwrap_err();
     assert!(format!("{error:#}").contains("Hosted capacity is full"), "{error:#}");
     assert_eq!(f.fake.calls.load(Ordering::SeqCst), 0, "Fly is never called");
-    assert_eq!(metadata(db.pool(), deployment.id).await[fly_capacity::ADMITTED_KEY], false);
+    assert!(metadata(db.pool(), deployment.id)
+        .await
+        .get(fly_capacity::ADMITTED_KEY)
+        .is_none());
 }
 
 #[tokio::test]
@@ -191,24 +200,28 @@ async fn failed_fly_deploy_releases_its_slot_only_when_fly_holds_no_machine() {
     let before = live(&db).await;
     let ceiling = ceiling_at(before + 100);
 
-    // Fly refused the machine and lists none: the slot is released.
+    // The app could not be created, so no machine was ever requested, and
+    // Fly confirms the app does not exist: the slot is released.
+    let no_app = pending_fly_mock(&db, ceiling).await;
+    let f = fixture(db.pool(), FakeFly::default()).await;
+    assert_eq!(live(&db).await, before + 1);
+    f.orchestrator.deploy(&no_app).await.unwrap_err();
+    assert_eq!(metadata(db.pool(), no_app.id).await[fly_capacity::ADMITTED_KEY], false);
+    assert_eq!(live(&db).await, before, "a failure before any machine request frees the slot");
+
+    // Machine creation failed. Fly may have created it anyway (here it
+    // lists none, which may be stale): the slot stays.
     let refused = pending_fly_mock(&db, ceiling).await;
     let fake = FakeFly::default();
     fake.app_exists.store(true, Ordering::SeqCst);
     fake.fail_create.store(true, Ordering::SeqCst);
     let f = fixture(db.pool(), fake).await;
-    assert_eq!(live(&db).await, before + 1);
     f.orchestrator.deploy(&refused).await.unwrap_err();
-    assert_eq!(metadata(db.pool(), refused.id).await[fly_capacity::ADMITTED_KEY], false);
-    assert_eq!(live(&db).await, before, "a failure that left no machine frees the slot");
+    assert_eq!(f.fake.creates.load(Ordering::SeqCst), 1);
+    assert_eq!(metadata(db.pool(), refused.id).await[fly_capacity::ADMITTED_KEY], true);
+    assert_eq!(live(&db).await, before + 1, "a failed machine request keeps its slot");
 
-    // The app could not be created at all: nothing exists on Fly.
-    let no_app = pending_fly_mock(&db, ceiling).await;
-    let f = fixture(db.pool(), FakeFly::default()).await;
-    f.orchestrator.deploy(&no_app).await.unwrap_err();
-    assert_eq!(live(&db).await, before);
-
-    // The request failed but Fly made the machine anyway: the slot stays.
+    // The request failed and Fly did make the machine: the slot stays.
     let ambiguous = pending_fly_mock(&db, ceiling).await;
     let fake = FakeFly::default();
     fake.app_exists.store(true, Ordering::SeqCst);
@@ -217,7 +230,29 @@ async fn failed_fly_deploy_releases_its_slot_only_when_fly_holds_no_machine() {
     let f = fixture(db.pool(), fake).await;
     f.orchestrator.deploy(&ambiguous).await.unwrap_err();
     assert_eq!(metadata(db.pool(), ambiguous.id).await[fly_capacity::ADMITTED_KEY], true);
-    assert_eq!(live(&db).await, before + 1, "a machine Fly may bill keeps its slot");
+    assert_eq!(live(&db).await, before + 2, "a machine Fly may bill keeps its slot");
+}
+
+#[tokio::test]
+#[ignore = "requires isolated Postgres via TEST_DATABASE_URL"]
+async fn deploy_retry_keeps_one_machine_and_destroys_the_extras() {
+    let _serial = SERIAL.lock().await;
+    let db = database().await;
+    let deployment = pending_fly_mock(&db, ceiling_at(live(&db).await + 100)).await;
+    let fake = FakeFly::default();
+    fake.app_exists.store(true, Ordering::SeqCst);
+    fake.machines
+        .lock()
+        .unwrap()
+        .extend(["first".into(), "second".into(), "third".into()]);
+    let f = fixture(db.pool(), fake).await;
+
+    f.orchestrator.deploy(&deployment).await.unwrap();
+    assert_eq!(*f.fake.machines.lock().unwrap(), ["first"], "one machine per mock");
+    assert_eq!(f.fake.deletes.load(Ordering::SeqCst), 2);
+    assert_eq!(f.fake.creates.load(Ordering::SeqCst), 0);
+    let row = HostedMock::find_by_id(db.pool(), deployment.id).await.unwrap().unwrap();
+    assert_eq!(row.metadata_json["flyio_machine_id"], "first");
 }
 
 #[tokio::test]

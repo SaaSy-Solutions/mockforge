@@ -520,8 +520,12 @@ impl DeploymentOrchestrator {
         if let Some(cf) = cf {
             self.deploy_to_cloudflare(cf, deployment).await?;
         } else if let Some(fly) = fly {
-            if let Err(error) = self.deploy_to_flyio(fly, deployment).await {
-                self.release_fly_slot_unless_machine(fly, deployment).await;
+            let mut machine_requested = false;
+            if let Err(error) = self.deploy_to_flyio(fly, deployment, &mut machine_requested).await
+            {
+                if !machine_requested {
+                    self.release_fly_slot_unless_machine(fly, deployment).await;
+                }
                 return Err(error);
             }
         } else {
@@ -607,17 +611,25 @@ impl DeploymentOrchestrator {
             }
             return Err(error);
         }
-        if let Err(error) = self.deploy_to_flyio(flyio_client, deployment).await {
-            self.release_fly_slot_unless_machine(flyio_client, deployment).await;
+        let mut machine_requested = false;
+        if let Err(error) =
+            self.deploy_to_flyio(flyio_client, deployment, &mut machine_requested).await
+        {
+            if !machine_requested {
+                self.release_fly_slot_unless_machine(flyio_client, deployment).await;
+            }
             return Err(error);
         }
         Ok(())
     }
 
-    /// After a failed Fly deploy, release the row's platform Fly slot when
-    /// Fly confirms it holds no machine: no machine ID was recorded, and the
-    /// app does not exist or lists no live machine. Anything less certain
-    /// keeps the slot, so the ceiling overcounts rather than undercounts.
+    /// After a Fly deploy failed before it asked Fly for a machine, release
+    /// the row's platform Fly slot when Fly confirms it holds no machine: no
+    /// machine ID was recorded, and the app does not exist or lists no live
+    /// machine (an earlier attempt may have left one). A failure at or after
+    /// the machine request keeps the slot, since Fly may have created the
+    /// machine after all; anything less certain keeps it too, so the ceiling
+    /// overcounts rather than undercounts.
     async fn release_fly_slot_unless_machine(&self, client: &FlyioClient, deployment: &HostedMock) {
         let pool = self.db.as_ref();
         let recorded: Result<Option<bool>, sqlx::Error> = sqlx::query_scalar(
@@ -692,7 +704,15 @@ impl DeploymentOrchestrator {
     }
 
     /// Deploy to Fly.io
-    async fn deploy_to_flyio(&self, client: &FlyioClient, deployment: &HostedMock) -> Result<()> {
+    /// `machine_requested` becomes true just before Fly is asked to create or
+    /// update a machine, so a caller can tell a failure that cannot have left
+    /// a machine behind from one that may have.
+    async fn deploy_to_flyio(
+        &self,
+        client: &FlyioClient,
+        deployment: &HostedMock,
+        machine_requested: &mut bool,
+    ) -> Result<()> {
         let pool = self.db.as_ref();
         let org_slug = self
             .flyio_org_slug
@@ -832,13 +852,20 @@ impl DeploymentOrchestrator {
         let existing = if is_new_app {
             None
         } else {
-            client
+            let mut live: Vec<FlyioMachine> = client
                 .list_machines(&app_name)
                 .await
                 .context("Failed to list Fly.io machines before creating one")?
                 .into_iter()
-                .find(FlyioMachine::is_live)
+                .filter(FlyioMachine::is_live)
+                .collect();
+            let kept = (!live.is_empty()).then(|| live.remove(0));
+            if !live.is_empty() {
+                self.destroy_extra_machines(client, deployment, &app_name, &live).await;
+            }
+            kept
         };
+        *machine_requested = true;
         let machine = match existing {
             Some(existing) => {
                 DeploymentLog::create(
@@ -908,6 +935,44 @@ impl DeploymentOrchestrator {
         .await?;
 
         Ok(())
+    }
+
+    /// A hosted mock runs one machine. Destroy any others the app holds (left
+    /// by earlier attempts), and tell ops, since each was billed.
+    async fn destroy_extra_machines(
+        &self,
+        client: &FlyioClient,
+        deployment: &HostedMock,
+        app_name: &str,
+        extras: &[FlyioMachine],
+    ) {
+        let mut failed = Vec::new();
+        for machine in extras {
+            if let Err(error) = client.delete_machine(app_name, &machine.id).await {
+                warn!(deployment_id = %deployment.id, machine_id = %machine.id, %error, "could not destroy an extra Fly machine");
+                failed.push(machine.id.as_str());
+            }
+        }
+        let ids: Vec<&str> = extras.iter().map(|machine| machine.id.as_str()).collect();
+        error!(
+            alert = "fly_extra_machines",
+            deployment_id = %deployment.id,
+            app = app_name,
+            extra = ?ids,
+            not_destroyed = ?failed,
+            "OPS ALERT: Fly app held more than one machine for one hosted mock; extras destroyed"
+        );
+        super::fly_capacity::notify_ops(
+            "fly_extra_machines",
+            "Fly app held extra machines",
+            format!(
+                "Fly app {app_name} (hosted mock {}) held {} machines beyond the one it runs: {}. They were destroyed; these could not be and need manual removal: {}.",
+                deployment.id,
+                ids.len(),
+                ids.join(", "),
+                if failed.is_empty() { "none".to_string() } else { failed.join(", ") },
+            ),
+        );
     }
 
     /// Get a reference to the database pool

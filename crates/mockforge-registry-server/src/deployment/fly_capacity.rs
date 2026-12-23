@@ -147,8 +147,17 @@ pub async fn admit_provision(pool: &PgPool, deployment: &HostedMock) -> anyhow::
             Ok(())
         }
         Err(refusal) => {
-            // A refused row must not keep holding a platform slot.
-            release_query(deployment).execute(&mut *tx).await?;
+            // Drop the admission this row was given, so a refusal does not
+            // hold a slot for a machine that will not be created. A row
+            // already marked as a Fly deployment keeps counting: an earlier
+            // attempt may have created its machine without recording it, and
+            // only `release_slot`, after Fly confirms, may stop counting it.
+            sqlx::query("UPDATE hosted_mocks SET metadata_json = metadata_json - $3::text WHERE id = $1 AND org_id = $2")
+                .bind(deployment.id)
+                .bind(deployment.org_id)
+                .bind(ADMITTED_KEY)
+                .execute(&mut *tx)
+                .await?;
             tx.commit().await?;
             alert(refusal, deployment.org_id, "provision", Some(pool.clone()));
             anyhow::bail!("{}", REFUSAL_MESSAGE)
@@ -156,9 +165,10 @@ pub async fn admit_provision(pool: &PgPool, deployment: &HostedMock) -> anyhow::
     }
 }
 
-fn release_query(
-    deployment: &HostedMock,
-) -> sqlx::query::Query<'static, sqlx::Postgres, sqlx::postgres::PgArguments> {
+/// Release the platform Fly slot of a row that holds no Fly machine. Callers
+/// must have confirmed that: no machine id was recorded and Fly lists none
+/// for the app, or no Fly call was made since admission.
+pub async fn release_slot(pool: &PgPool, deployment: &HostedMock) -> sqlx::Result<()> {
     // `fly_admitted` false (rather than absent) also releases a row already
     // marked as a Fly deployment; see `fly_machine_counted`. A row with a
     // machine id keeps counting whatever this says.
@@ -166,13 +176,8 @@ fn release_query(
         .bind(deployment.id)
         .bind(deployment.org_id)
         .bind(ADMITTED_KEY)
-}
-
-/// Release the platform Fly slot of a row that holds no Fly machine. Callers
-/// must have confirmed that: no machine id was recorded and Fly lists none
-/// for the app, or no Fly call was made since admission.
-pub async fn release_slot(pool: &PgPool, deployment: &HostedMock) -> sqlx::Result<()> {
-    release_query(deployment).execute(pool).await?;
+        .execute(pool)
+        .await?;
     Ok(())
 }
 

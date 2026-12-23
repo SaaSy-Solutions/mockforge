@@ -312,6 +312,9 @@ async fn spend_stop_refuses_fly_creation_until_cleared() {
         .execute(db.pool())
         .await;
     assert!(rewrite.is_err(), "the history is append-only");
+    let truncate = sqlx::query("TRUNCATE fly_spend_stop_events").execute(db.pool()).await;
+    assert!(truncate.is_err(), "the history cannot be truncated");
+    assert_eq!(fly_capacity::spend_stop_history(db.pool(), 2).await.unwrap().len(), 2);
     create(&db, org, Some(roomy))
         .await
         .expect("clearing the stop restores Fly creation");
@@ -390,7 +393,7 @@ async fn spend_stop_refuses_fly_provisioning_and_restarts() {
     .fetch_one(db.pool())
     .await
     .unwrap();
-    assert_eq!(marker, Some(false), "a refused row releases its platform slot");
+    assert_eq!(marker, None, "a refused row drops its admission");
     // A stopped Fly machine cannot be started under the stop; another backend can.
     let mut guard = LifecycleGuard::acquire(db.runtime_pool(), org, stopped).await.unwrap();
     assert!(matches!(
@@ -464,4 +467,39 @@ async fn team_cap_migration_rewrites_only_stored_unlimited_values() {
 
     seed(&db, stale, 10, serde_json::json!({"hosting_backend": "multitenant"})).await;
     assert_eq!(create(&db, stale, None).await.unwrap_err(), Admission::OrgLimit);
+}
+
+#[tokio::test]
+#[ignore = "requires isolated Postgres via TEST_DATABASE_URL"]
+async fn refused_provisioning_keeps_counting_a_row_already_on_fly() {
+    let _serial = SERIAL.lock().await;
+    let db = database().await;
+    let org = organization(&db, Plan::Team).await;
+    let roomy = ceiling_at(live(&db).await + 100);
+    std::env::set_var(fly_capacity::MAX_LIVE_MACHINES_ENV, roomy.to_string());
+    // An attempt marked the row as Fly, may have created its machine, and
+    // died before recording the machine ID.
+    let row = create(&db, org, Some(roomy)).await.unwrap();
+    sqlx::query("UPDATE hosted_mocks SET status = 'deploying', deployment_url = NULL, metadata_json = metadata_json || '{\"hosting_backend\": \"flyio\", \"backend\": \"flyio\"}'::jsonb WHERE id = $1")
+        .bind(row.id)
+        .execute(db.pool())
+        .await
+        .unwrap();
+    let row = HostedMock::find_by_id(db.pool(), row.id).await.unwrap().unwrap();
+    let before = live(&db).await;
+
+    assert!(fly_capacity::trip_spend_stop(db.pool(), 2, 1).await.unwrap());
+    let refused = fly_capacity::admit_provision(db.pool(), &row).await;
+    assert!(fly_capacity::clear_spend_stop(db.pool(), Uuid::new_v4()).await.unwrap());
+    assert!(refused.is_err());
+    assert_eq!(live(&db).await, before, "a possible orphan machine stays counted");
+
+    // The spend estimate charges it too, and keeps charging it even after
+    // the deployer released its slot.
+    let period = chrono::Utc::now() - chrono::Duration::days(40);
+    fly_capacity::release_slot(db.pool(), &row).await.unwrap();
+    let charged = crate::workers::fly_spend_alert::platform_spend_rows(db.pool(), period)
+        .await
+        .unwrap();
+    assert!(charged.iter().any(|charged| charged.id == row.id));
 }

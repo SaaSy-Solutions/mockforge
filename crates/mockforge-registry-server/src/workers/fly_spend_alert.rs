@@ -120,7 +120,7 @@ fn record_check(failures: &mut u32, ok: bool) -> bool {
         return false;
     }
     *failures = failures.saturating_add(1);
-    *failures % SPEND_STOP_FAILURE_ALERT_AFTER == 0
+    failures.is_multiple_of(SPEND_STOP_FAILURE_ALERT_AFTER)
 }
 
 fn spend_stop_unchecked_alert(failures: u32) {
@@ -172,16 +172,7 @@ pub async fn check_spend_stop(
     let Some(period_start) = period_start_of(now) else {
         return Ok(false);
     };
-    // Owner pool: a platform total spans every org. Every row that holds (or
-    // held) a Fly machine counts, whatever its status, and deleted rows count
-    // for the part of this month they ran. Only rows the deployer confirmed
-    // never got a machine are left out (see `fly_machine_counted`).
-    let deployments = sqlx::query_as::<_, HostedMock>(
-        "SELECT * FROM hosted_mocks WHERE fly_machine_counted(metadata_json) AND (deleted_at IS NULL OR deleted_at >= $1)",
-    )
-    .bind(period_start)
-    .fetch_all(pool)
-    .await?;
+    let deployments = platform_spend_rows(pool, period_start).await?;
     let estimate_cents = estimate_platform_spend_cents(&deployments, period_start, now);
     if estimate_cents < ceiling_cents {
         return Ok(false);
@@ -205,6 +196,23 @@ pub async fn check_spend_stop(
         );
     }
     Ok(tripped)
+}
+
+/// Rows the platform spend estimate charges. Owner pool: a platform total
+/// spans every org. Every row that is or was marked as a Fly deployment, has
+/// a machine ID, or is admitted for Fly counts, whatever its status and
+/// whatever the deployer concluded about its machine, so the estimate errs
+/// high. Deleted rows count for the part of this month they ran.
+pub(crate) async fn platform_spend_rows(
+    pool: &sqlx::PgPool,
+    period_start: DateTime<Utc>,
+) -> Result<Vec<HostedMock>, sqlx::Error> {
+    sqlx::query_as::<_, HostedMock>(
+        "SELECT * FROM hosted_mocks WHERE (metadata_json->>'hosting_backend' = 'flyio' OR metadata_json->>'backend' = 'flyio' OR metadata_json ? 'flyio_machine_id' OR fly_machine_counted(metadata_json)) AND (deleted_at IS NULL OR deleted_at >= $1)",
+    )
+    .bind(period_start)
+    .fetch_all(pool)
+    .await
 }
 
 /// Month-to-date compute estimate across Fly deployments. Unlike
