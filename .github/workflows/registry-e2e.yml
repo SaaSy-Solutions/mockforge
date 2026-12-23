@@ -437,6 +437,16 @@ jobs:
             workers::contract_probe::postgres_tests::due_claims_serialize_and_failed_timestamp_rolls_back_run \
             -- --ignored --nocapture
 
+      # Hosted-mock limits (#1985): Fly machine ceiling, spend stop, Team cap.
+      # Platform-wide state, so the module runs serially after the server stops.
+      - name: Verify hosted mock Fly limits
+        env:
+          TEST_DATABASE_URL: ${{ env.DATABASE_URL }}
+        run: |
+          cargo test --locked -p mockforge-registry-server --lib \
+            deployment::fly_capacity::fly_limit_tests \
+            -- --ignored --nocapture --test-threads=1
+
       - name: Tear down Postgres + MinIO
         if: always()
         run: |

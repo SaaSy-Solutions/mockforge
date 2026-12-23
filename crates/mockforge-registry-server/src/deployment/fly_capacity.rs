@@ -303,6 +303,10 @@ pub async fn clear_spend_stop(pool: &PgPool, cleared_by: Uuid) -> sqlx::Result<b
 }
 
 #[cfg(test)]
+#[path = "fly_capacity_tests.rs"]
+mod fly_limit_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
