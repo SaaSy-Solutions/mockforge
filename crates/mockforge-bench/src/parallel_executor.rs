@@ -597,7 +597,11 @@ impl ParallelExecutor {
 
         let enhancement_code = if has_advanced_features {
             let dummy_script = "export const options = {};";
-            let enhanced = self.base_command.generate_enhanced_script(dummy_script)?;
+            // One iteration of each target's script sends one request per
+            // template; the WAF traffic breakdown projects from it (#1986).
+            let enhanced = self
+                .base_command
+                .generate_enhanced_script(dummy_script, templates.len().max(1) as u64)?;
             if let Some(pos) = enhanced.find("export const options") {
                 enhanced[..pos].to_string()
             } else {
