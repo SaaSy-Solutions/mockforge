@@ -25,6 +25,28 @@ import {
   ExternalLink,
   Book,
 } from 'lucide-react';
+import { isCloudMode } from '../../utils/cloudMode';
+import { docsUrl } from '../../utils/docsLinks';
+
+// Kept in step with the registry's FAQ (handlers/faq.rs), which /faq shows.
+const cloudFaqs = [
+  {
+    question: 'Which plans include hosted mocks?',
+    answer: 'Free, Pro and Team: 1 mock on Free, 3 on Pro, unlimited on Team, with 10,000 / 250,000 / 1,000,000 requests a month.',
+  },
+  {
+    question: 'Why is my hosted mock "quota exhausted" or answering HTTP 429?',
+    answer: 'The mock works, but the monthly request allowance is spent, so its calls are refused. On Free this happens at 10,000 requests. Calls are answered again on the first of the month (UTC) or when you upgrade. A 429 on any other mock means it passed its per-second limit.',
+  },
+  {
+    question: 'Why did my hosted mock fail, or stay on "deploying"?',
+    answer: 'A mock cannot be called until it is active. The Events tab in its details says what happened, and a failed mock shows its reason on its row in Hosted Mocks. Fix the cause, then press Redeploy.',
+  },
+  {
+    question: 'Why does my hosted mock accept calls without the API key my spec declares?',
+    answer: 'Mocks created before credential checks existed have them turned off. Open Hosted Mocks and press "Turn on auth" on the mock, which redeploys it.',
+  },
+];
 
 interface HelpSupportProps {
   open: boolean;
@@ -43,6 +65,7 @@ export function HelpSupport({ open, onOpenChange }: HelpSupportProps) {
   ];
 
   const faqs = [
+    ...(isCloudMode() ? cloudFaqs : []),
     {
       question: 'How do I create a new workspace?',
       answer: 'Navigate to the Workspaces page and click the "New Workspace" button. Fill in the required details and click "Create".',
@@ -264,13 +287,13 @@ export function HelpSupport({ open, onOpenChange }: HelpSupportProps) {
               GitHub
             </a>
             <a
-              href="https://docs.mockforge.dev/api/admin-ui-rest.html"
+              href={docsUrl()}
               target="_blank"
               rel="noopener noreferrer"
               className="flex items-center gap-1 text-muted-foreground hover:text-orange-600 dark:hover:text-orange-400 transition-colors"
             >
               <Book className="h-4 w-4" />
-              API Docs
+              {isCloudMode() ? 'Cloud Docs' : 'API Docs'}
             </a>
           </div>
           <Button

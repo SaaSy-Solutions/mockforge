@@ -15,6 +15,7 @@ import {
   UserCog,
 } from 'lucide-react';
 import { cn } from '../../utils/cn';
+import { docsUrl } from '../../utils/docsLinks';
 import { useAuthStore } from '../../stores/useAuthStore';
 import { useHelpStore } from '../../stores/useHelpStore';
 import { useI18n } from '../../i18n/I18nProvider';
@@ -137,7 +138,7 @@ export function UserProfile({ collapsed = false }: UserProfileProps) {
 
             <DropdownMenu.Separator className="my-1 h-px bg-border" />
             <DropdownMenu.Item asChild className={menuItemClass}>
-              <a href="https://docs.mockforge.dev/api/admin-ui-rest.html" target="_blank" rel="noopener noreferrer">
+              <a href={docsUrl()} target="_blank" rel="noopener noreferrer">
                 <BookOpen className="h-4 w-4 text-muted-foreground" aria-hidden />
                 {t('shell.docs')}
               </a>
