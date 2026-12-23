@@ -17,6 +17,9 @@ async fn served_app(spec_path: String) -> Router {
     health.set_ready().await;
     let routes: Vec<mockforge_core::config::RouteConfig> = serde_json::from_value(serde_json::json!([
         { "path": "/configured", "method": "GET", "response": { "status": 200, "body": { "configured": true } } },
+        { "path": "/health/live", "method": "GET", "response": { "status": 200, "body": { "live": true } } },
+        { "path": "/health/live", "method": "POST", "response": { "status": 200, "body": { "owner": true } } },
+        { "path": "/health", "method": "POST", "response": { "status": 200, "body": { "owner": true } } },
         { "path": "/health/ready", "method": "GET", "response": { "status": 200, "body": { "ready": true } } }
     ]))
     .unwrap();
@@ -44,7 +47,12 @@ async fn served_app(spec_path: String) -> Router {
 }
 
 async fn status(app: &Router, path: &str, header: Option<(&str, &str)>) -> StatusCode {
+    send(app, "GET", path, header).await
+}
+
+async fn send(app: &Router, method: &str, path: &str, header: Option<(&str, &str)>) -> StatusCode {
     let mut request = Request::builder()
+        .method(method)
         .uri(path)
         .extension(axum::extract::ConnectInfo(std::net::SocketAddr::from(([127, 0, 0, 1], 40000))));
     if let Some((name, value)) = header {
@@ -57,17 +65,18 @@ async fn status(app: &Router, path: &str, header: Option<(&str, &str)>) -> Statu
         .status()
 }
 
-#[tokio::test]
-async fn enforced_auth_covers_configured_routes_and_leaves_health_open() {
-    let dir = tempfile::tempdir().unwrap();
-    let spec_path = dir.path().join("spec.json");
+fn write_spec(dir: &std::path::Path, name: &str, global: serde_json::Value) -> String {
+    let path = dir.join(name);
     std::fs::write(
-        &spec_path,
+        &path,
         serde_json::to_vec(&serde_json::json!({
             "openapi": "3.0.3",
             "info": { "title": "Secured", "version": "1" },
-            "security": [{ "Key": [] }],
-            "paths": { "/secure": { "get": { "responses": { "200": { "description": "ok" } } } } },
+            "security": global,
+            "paths": { "/secure": { "get": {
+                "security": [{ "Key": [] }],
+                "responses": { "200": { "description": "ok" } }
+            } } },
             "components": { "securitySchemes": {
                 "Key": { "type": "apiKey", "in": "header", "name": "X-API-Key" }
             } }
@@ -75,20 +84,54 @@ async fn enforced_auth_covers_configured_routes_and_leaves_health_open() {
         .unwrap(),
     )
     .unwrap();
-    let spec_path = spec_path.to_string_lossy().into_owned();
+    path.to_string_lossy().into_owned()
+}
 
+#[tokio::test]
+async fn enforced_auth_covers_configured_routes_and_leaves_only_the_probe_open() {
+    let dir = tempfile::tempdir().unwrap();
     std::env::set_var("MOCKFORGE_ENFORCE_AUTH", "true");
-    let enforced = served_app(spec_path.clone()).await;
-    assert_eq!(status(&enforced, "/secure", None).await, StatusCode::UNAUTHORIZED);
-    assert_eq!(status(&enforced, "/configured", None).await, StatusCode::UNAUTHORIZED);
-    assert_eq!(
-        status(&enforced, "/configured", Some(("X-API-Key", "any"))).await,
-        StatusCode::OK
-    );
-    assert_eq!(status(&enforced, "/health/ready", None).await, StatusCode::OK);
-    assert_eq!(status(&enforced, "/health/live", None).await, StatusCode::OK);
+    for (name, global) in [
+        ("global.json", serde_json::json!([{ "Key": [] }])),
+        // A spec that is public by default and secures operations one by one.
+        ("empty.json", serde_json::json!([])),
+        ("anonymous.json", serde_json::json!([{}])),
+    ] {
+        let enforced = served_app(write_spec(dir.path(), name, global)).await;
+        assert_eq!(status(&enforced, "/secure", None).await, StatusCode::UNAUTHORIZED, "{name}");
+        assert_eq!(
+            status(&enforced, "/configured", None).await,
+            StatusCode::UNAUTHORIZED,
+            "{name}"
+        );
+        assert_eq!(
+            status(&enforced, "/configured", Some(("X-API-Key", "any"))).await,
+            StatusCode::OK,
+            "{name}"
+        );
+        // The platform probes GET /health/live; nothing else is exempt.
+        assert_eq!(status(&enforced, "/health/live", None).await, StatusCode::OK, "{name}");
+        assert_eq!(send(&enforced, "HEAD", "/health/live", None).await, StatusCode::OK, "{name}");
+        assert_eq!(
+            send(&enforced, "POST", "/health/live", None).await,
+            StatusCode::UNAUTHORIZED,
+            "{name}"
+        );
+        assert_eq!(
+            send(&enforced, "POST", "/health", None).await,
+            StatusCode::UNAUTHORIZED,
+            "{name}"
+        );
+        assert_eq!(
+            status(&enforced, "/health/ready", None).await,
+            StatusCode::UNAUTHORIZED,
+            "{name}"
+        );
+    }
 
     std::env::set_var("MOCKFORGE_ENFORCE_AUTH", "false");
-    let open = served_app(spec_path).await;
+    let open =
+        served_app(write_spec(dir.path(), "open.json", serde_json::json!([{ "Key": [] }]))).await;
     assert_eq!(status(&open, "/configured", None).await, StatusCode::OK);
+    assert_eq!(send(&open, "POST", "/health", None).await, StatusCode::OK);
 }

@@ -1929,12 +1929,11 @@ pub async fn build_router_with_chains_and_multi_tenant(
     if let Some(routes) = route_configs {
         match configured_routes::build_configured_routes_router(routes, template_expand) {
             Ok(configured_mock_router) => {
-                // Health probes stay open, as the built-in ones are.
+                // GET and HEAD of the platform's probe path stay open.
                 let configured_mock_router = match credential_spec {
                     Some(spec) => mockforge_openapi::openapi_routes::require_declared_credentials(
                         configured_mock_router,
                         spec,
-                        &health::HEALTH_PATHS,
                     ),
                     None => configured_mock_router,
                 };

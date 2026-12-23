@@ -2889,6 +2889,12 @@ pub struct DeploymentResponse {
     /// UI can display and (eventually) edit it without reparsing config_json.
     pub upstream_url: Option<String>,
     pub stateful: bool,
+    /// Whether requests must carry the spec's declared credentials.
+    pub enforce_auth: bool,
+    /// Whether `enforce_auth` protects anything: true only when the served
+    /// spec snapshot declares a credential to require (#1981). False with
+    /// auth on means the mock is publicly reachable.
+    pub auth_effective: bool,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
@@ -2900,6 +2906,8 @@ impl From<HostedMock> for DeploymentResponse {
         let enabled_protocols = mock.enabled_protocols();
         let upstream_url = mock.upstream_url();
         let stateful = mock.stateful;
+        let enforce_auth = mock.enforce_auth;
+        let auth_effective = crate::deployment::local_runtime::auth_effective(&mock);
         Self {
             workspace_id: None,
             service_id: mock.service_id,
@@ -2922,6 +2930,8 @@ impl From<HostedMock> for DeploymentResponse {
             enabled_protocols,
             upstream_url,
             stateful,
+            enforce_auth,
+            auth_effective,
             created_at: mock.created_at,
             updated_at: mock.updated_at,
         }

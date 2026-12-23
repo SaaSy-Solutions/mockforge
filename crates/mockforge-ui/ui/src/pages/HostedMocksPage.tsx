@@ -156,8 +156,20 @@ interface Deployment {
   enabled_protocols?: DeploymentProtocol[];
   upstream_url?: string;
   stateful?: boolean;
+  /** Whether requests must carry the spec's declared credentials. */
+  enforce_auth?: boolean;
+  /**
+   * Whether enforce_auth protects anything: false when the served spec
+   * declares no security scheme, so the mock is publicly reachable (#1981).
+   */
+  auth_effective?: boolean;
   created_at: string;
   updated_at: string;
+}
+
+/** Auth is turned on but there is no declared credential to require. */
+function authIsOnButPublic(deployment: Pick<Deployment, 'enforce_auth' | 'auth_effective'>): boolean {
+  return deployment.enforce_auth === true && deployment.auth_effective === false;
 }
 
 interface DeploymentLog {
@@ -1911,6 +1923,12 @@ export const HostedMocksPage: React.FC = () => {
               control={<Checkbox checked={enforceAuth} onChange={(event) => setEnforceAuth(event.target.checked)} />}
               label="Require the API credentials declared in the spec"
             />
+            {/* Without a spec nothing is declared, so auth would protect nothing. */}
+            {enforceAuth && !formData.openapi_spec_url.trim() && (
+              <Alert severity="warning">
+                {t('hostedMocks.auth.publiclyReachable')}
+              </Alert>
+            )}
 
             <FormControl fullWidth>
               <InputLabel id="hosted-mock-region-label">Region</InputLabel>
@@ -2139,6 +2157,12 @@ export const HostedMocksPage: React.FC = () => {
                   {selectedDeployment.error_message && (
                     <Alert severity="error" sx={{ mb: 2 }}>
                       {selectedDeployment.error_message}
+                    </Alert>
+                  )}
+
+                  {authIsOnButPublic(selectedDeployment) && (
+                    <Alert severity="warning" sx={{ mb: 2 }}>
+                      {t('hostedMocks.auth.publiclyReachable')}
                     </Alert>
                   )}
 
