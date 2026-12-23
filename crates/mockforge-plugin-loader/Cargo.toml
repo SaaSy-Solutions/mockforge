@@ -79,7 +79,7 @@ tar = "0.4"
 # the released binary doesn't depend on the system libssl at runtime,
 # which fixes `cargo install mockforge-cli` on Ubuntu 16.04 / RHEL 7
 # boxes that only ship OpenSSL 1.0.2.
-git2 = { version = "0.19", default-features = false, features = ["https", "ssh", "ssh_key_from_memory", "vendored-openssl"], optional = true }
+git2 = { version = "0.22", default-features = false, features = ["https", "ssh", "vendored-openssl"], optional = true }
 
 # Progress tracking
 indicatif = "0.17"

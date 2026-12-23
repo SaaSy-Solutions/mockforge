@@ -336,7 +336,9 @@ impl ScenarioInstaller {
             repo_builder.fetch_options(fetch_options);
 
             if let Some(branch) = reference {
-                repo_builder.branch(branch);
+                repo_builder.branch(branch).map_err(|e| {
+                    ScenarioError::Network(format!("Invalid branch name '{}': {}", branch, e))
+                })?;
             }
 
             let repo = repo_builder.clone(url, &repo_path).map_err(|e| {
