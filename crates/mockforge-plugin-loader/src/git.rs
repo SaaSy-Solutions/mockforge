@@ -228,7 +228,9 @@ impl GitPluginLoader {
 
         // Set branch if specified
         if let GitRef::Branch(ref branch) = source.git_ref {
-            repo_builder.branch(branch);
+            repo_builder.branch(branch).map_err(|e| {
+                PluginLoaderError::load(format!("Invalid branch name '{}': {}", branch, e))
+            })?;
         }
 
         // Clone the repository
