@@ -71,7 +71,7 @@ async fn test_billing_subscriptions_spec_generation() {
         skip_tls_verify: false,
         security_testing_enabled: false,
         chunked_request_bodies: false,
-        target_rps: None,
+        arrival_rate: None,
         no_keep_alive: false,
         geo_source_ips: Vec::new(),
         geo_source_headers: Vec::new(),
@@ -282,7 +282,7 @@ async fn test_insecure_skip_tls_verify_in_global_options() {
         skip_tls_verify: true, // Enable insecure mode
         security_testing_enabled: false,
         chunked_request_bodies: false,
-        target_rps: None,
+        arrival_rate: None,
         no_keep_alive: false,
         geo_source_ips: Vec::new(),
         geo_source_headers: Vec::new(),

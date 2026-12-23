@@ -51,7 +51,7 @@ async fn generate_script(
         skip_tls_verify: false,
         security_testing_enabled: security_enabled,
         chunked_request_bodies: false,
-        target_rps: None,
+        arrival_rate: None,
         no_keep_alive: false,
         geo_source_ips: Vec::new(),
         geo_source_headers: Vec::new(),

@@ -96,17 +96,29 @@ fn conformance_load_banner(
     backend: &str,
     vus_sized_from_rps: bool,
 ) -> String {
+    // #1986: with --iterations-per-sec the request cap and an automatic pool
+    // size depend on the pass size, which the executor fills in later.
+    let workers = match (plan.iterations_per_sec, vus_sized_from_rps) {
+        (Some(_), true) => {
+            "workers sized from --iterations-per-sec x requests per pass (pass --vus to change)"
+                .to_string()
+        }
+        (None, true) => {
+            format!("{} concurrent worker(s) (sized from --rps; pass --vus to change)", plan.vus)
+        }
+        (_, false) => format!("{} concurrent worker(s)", plan.vus),
+    };
+    let rate = match (plan.iterations_per_sec, plan.rps) {
+        (Some(ips), _) => format!(
+            ", at {ips} passes/s over the check list (--iterations-per-sec; requests/s = {ips} x requests per pass)"
+        ),
+        (None, Some(r)) => format!(", capped at {r} requests/s"),
+        (None, None) => String::new(),
+    };
     format!(
-        "Conformance load mode ({backend}): {} concurrent worker(s){} replay the custom check \
-         list for {}s{}. Without --vus/--rps/-d this run is a single pass.",
-        plan.vus,
-        if vus_sized_from_rps {
-            " (sized from --rps; pass --vus to change)"
-        } else {
-            ""
-        },
+        "Conformance load mode ({backend}): {workers} replay the custom check \
+         list for {}s{rate}. Without --vus/--rps/--iterations-per-sec/-d this run is a single pass.",
         plan.duration.as_secs(),
-        plan.rps.map(|r| format!(", capped at {r} requests/s")).unwrap_or_default()
     )
 }
 
@@ -179,6 +191,10 @@ pub struct BenchCommand {
     /// where RPS is implicit (VUs × 1 req/sec from the script's `sleep(1)`).
     /// Issue #79 — Srikanth's round-3 reply.
     pub target_rps: Option<u32>,
+    /// Target k6 iterations per second (`--iterations-per-sec` / `--ips`).
+    /// One iteration sends every operation of the script once. Mutually
+    /// exclusive with `target_rps`. Issue #1986.
+    pub target_ips: Option<u32>,
     /// When true, every k6 request opens a new TCP/TLS connection
     /// (`noConnectionReuse: true` and `--no-vu-connection-reuse`). Lets users
     /// drive a high connections-per-second rate to exercise connection-limit
@@ -776,6 +792,142 @@ impl BenchCommand {
         Ok(())
     }
 
+    /// The `constant-arrival-rate` target from `--rps` / `--iterations-per-sec`
+    /// (#1948, #1986). `None` keeps the `ramping-vus` executor.
+    pub fn arrival_rate(&self) -> Result<Option<crate::k6_gen::ArrivalRate>> {
+        crate::k6_gen::ArrivalRate::from_flags(self.target_rps, self.target_ips)
+            .map_err(BenchError::Other)
+    }
+
+    /// Arrival-rate keys for `k6_crud_flow.hbs` (#1986): `arrival_rate`,
+    /// `arrival_time_unit_secs` and `arrival_rate_note`. One CRUD iteration
+    /// runs every flow once and each step sends one request, so the requests
+    /// per iteration are the total step count.
+    fn crud_flow_rate_data(
+        &self,
+        flows: &[crate::crud_flow::CrudFlow],
+    ) -> Result<(Option<u32>, u64, String)> {
+        let requests_per_iteration = flows.iter().map(|f| f.steps.len() as u64).sum::<u64>().max(1);
+        Ok(match self.arrival_rate()? {
+            Some(rate) => {
+                let (k6_rate, time_unit) = rate.k6_rate(requests_per_iteration);
+                TerminalReporter::print_progress(&rate.summary(requests_per_iteration));
+                (
+                    Some(k6_rate),
+                    time_unit,
+                    crate::k6_gen::arrival_rate_note(rate, requests_per_iteration),
+                )
+            }
+            None => (None, 1, String::new()),
+        })
+    }
+
+    /// Pre-flight VU sufficiency check for an open-model run (#79, #1948,
+    /// #1986). Probes the target, then prints [`Self::vu_sufficiency_message`].
+    async fn warn_if_vus_insufficient(&self, rate: crate::k6_gen::ArrivalRate, num_ops: u32) {
+        let probe =
+            crate::preflight::probe_target_latency(&self.target, 3, self.skip_tls_verify).await;
+        match self.vu_sufficiency_message(rate, num_ops, probe.as_ref()) {
+            Some((true, msg)) => TerminalReporter::print_warning(&msg),
+            Some((false, msg)) => TerminalReporter::print_progress(&msg),
+            None => {}
+        }
+    }
+
+    /// The VU sufficiency verdict for either rate flag: `(is_warning, text)`,
+    /// or `None` when there is nothing to say (enough VUs, no probe). The VU
+    /// need is iterations/s × ops × latency, which is requests/s × latency,
+    /// so it is computed from the iteration rate in both modes.
+    fn vu_sufficiency_message(
+        &self,
+        rate: crate::k6_gen::ArrivalRate,
+        num_ops: u32,
+        probe: Option<&crate::preflight::ProbeResult>,
+    ) -> Option<(bool, String)> {
+        let iteration_rate = rate.iterations_per_second(u64::from(num_ops));
+        let (required_vus, basis) = match probe {
+            Some(p) => (
+                p.required_vus(iteration_rate, num_ops),
+                format!("avg {:.1}ms (measured)", p.avg_latency.as_secs_f64() * 1000.0),
+            ),
+            None => {
+                // Static fallback: ~100ms heuristic × num_ops per iteration.
+                let fallback = (iteration_rate as u64)
+                    .saturating_mul(num_ops.max(1) as u64)
+                    .div_ceil(10)
+                    .min(u32::MAX as u64) as u32;
+                (fallback, "~100ms (default — probe failed)".to_string())
+            }
+        };
+
+        if self.vus < required_vus {
+            // Round 10 (#79): Srikanth's 11422-op spec at --rps 100 produced
+            // a recommendation of ~10,740 VUs, which is absurd in practice.
+            // When the recommendation goes super-linear, the real fix is to
+            // reduce the workload (use --operations filter), not bump VUs.
+            // Cap the suggestion at 1000 and steer the user toward filtering.
+            const VU_RECOMMENDATION_CAP: u32 = 1000;
+            let recommendation = required_vus.max(self.vus + 1);
+            if recommendation > VU_RECOMMENDATION_CAP {
+                Some((
+                    true,
+                    format!(
+                        "Workload is very large: {} iterations/s × {} ops/iteration × {} \
+                         baseline ⇒ ~{} VUs needed end-to-end, far beyond what's \
+                         practical to drive. Two ways to fix:\n  1. Reduce \
+                         operations per iteration with `--operations 'pattern,…'` \
+                         (or `--exclude-operations`) to focus the bench on a \
+                         representative subset.\n  2. Drop `{}` and use \
+                         `--vus {}` alone — closed-model load runs as fast as \
+                         the VU pool allows, bounded by latency, with no per-\
+                         iteration deadline. Expect 1-iteration coverage of ~{} \
+                         operations in {}s.",
+                        iteration_rate,
+                        num_ops,
+                        basis,
+                        recommendation,
+                        rate.flag(),
+                        self.vus.max(5),
+                        num_ops,
+                        Self::parse_duration(&self.duration).unwrap_or(0),
+                    ),
+                ))
+            } else {
+                Some((
+                    true,
+                    format!(
+                        "--vus {} may be insufficient for {} {} ({} requests/s, {} \
+                         ops/iteration, baseline latency {}). Each VU sends one request \
+                         at a time, so required ≈ requests/s × latency_secs VUs. Bump \
+                         --vus to ~{} if you see \"Insufficient VUs\" warnings.",
+                        self.vus,
+                        rate.flag(),
+                        rate.value(),
+                        rate.requests_per_second(u64::from(num_ops)),
+                        num_ops,
+                        basis,
+                        recommendation,
+                    ),
+                ))
+            }
+        } else if probe.is_some() {
+            Some((
+                false,
+                format!(
+                    "Pre-flight probe: target latency {}, {} ops/iteration — --vus {} \
+                     is sufficient for {} {}",
+                    basis,
+                    num_ops,
+                    self.vus,
+                    rate.flag(),
+                    rate.value(),
+                ),
+            ))
+        } else {
+            None
+        }
+    }
+
     pub async fn execute(&self) -> Result<()> {
         // Round 23 — Srikanth flagged that k6 _does_ support per-VU source
         // IPs via `--local-ips` (the round-22 warning that said otherwise
@@ -1023,77 +1175,12 @@ impl BenchCommand {
         // #1948: --rps is requests/s. k6's constant-arrival-rate counts
         // iterations and every iteration runs all N operations, so the arrival
         // rate is ceil(rps / N) and the VU need is about rps × latency.
+        // #1986: --iterations-per-sec sets the iteration rate directly; the
+        // request rate is then ips × N. Both rates are printed either way.
         let num_ops = operations.len() as u32;
-        if let Some(rps) = self.target_rps {
-            let iteration_rate = crate::k6_gen::iterations_per_second(rps, num_ops as usize);
-            TerminalReporter::print_progress(&format!(
-                "Requested rate: {} requests/s over {} ops/iteration = {:.2} iterations/s",
-                rps,
-                num_ops,
-                f64::from(rps) / f64::from(num_ops.max(1))
-            ));
-            let probe =
-                crate::preflight::probe_target_latency(&self.target, 3, self.skip_tls_verify).await;
-
-            let (required_vus, basis) = match probe {
-                Some(p) => (
-                    p.required_vus(iteration_rate, num_ops),
-                    format!("avg {:.1}ms (measured)", p.avg_latency.as_secs_f64() * 1000.0),
-                ),
-                None => {
-                    // Static fallback: ~100ms heuristic × num_ops per iteration.
-                    let fallback = (iteration_rate as u64)
-                        .saturating_mul(num_ops.max(1) as u64)
-                        .div_ceil(10)
-                        .min(u32::MAX as u64) as u32;
-                    (fallback, "~100ms (default — probe failed)".to_string())
-                }
-            };
-
-            if self.vus < required_vus {
-                // Round 10 (#79): Srikanth's 11422-op spec at --rps 100 produced
-                // a recommendation of ~10,740 VUs, which is absurd in practice.
-                // When the recommendation goes super-linear, the real fix is to
-                // reduce the workload (use --operations filter), not bump VUs.
-                // Cap the suggestion at 1000 and steer the user toward filtering.
-                const VU_RECOMMENDATION_CAP: u32 = 1000;
-                let recommendation = required_vus.max(self.vus + 1);
-                if recommendation > VU_RECOMMENDATION_CAP {
-                    TerminalReporter::print_warning(&format!(
-                        "Workload is very large: {} iterations/s × {} ops/iteration × {} \
-                         baseline ⇒ ~{} VUs needed end-to-end, far beyond what's \
-                         practical to drive. Two ways to fix:\n  1. Reduce \
-                         operations per iteration with `--operations 'pattern,…'` \
-                         (or `--exclude-operations`) to focus the bench on a \
-                         representative subset.\n  2. Drop `--rps` and use \
-                         `--vus {}` alone — closed-model load runs as fast as \
-                         the VU pool allows, bounded by latency, with no per-\
-                         iteration deadline. Expect 1-iteration coverage of ~{} \
-                         operations in {}s.",
-                        iteration_rate,
-                        num_ops,
-                        basis,
-                        recommendation,
-                        self.vus.max(5),
-                        num_ops,
-                        Self::parse_duration(&self.duration).unwrap_or(0),
-                    ));
-                } else {
-                    TerminalReporter::print_warning(&format!(
-                        "--vus {} may be insufficient for --rps {} requests/s ({} ops/iteration, \
-                         baseline latency {}). Each VU sends one request at a time, so \
-                         required ≈ requests/s × latency_secs VUs. Bump --vus to ~{} if you \
-                         see \"Insufficient VUs\" warnings.",
-                        self.vus, rps, num_ops, basis, recommendation,
-                    ));
-                }
-            } else if probe.is_some() {
-                TerminalReporter::print_progress(&format!(
-                    "Pre-flight probe: target latency {}, {} ops/iteration — --vus {} \
-                     is sufficient for --rps {}",
-                    basis, num_ops, self.vus, rps,
-                ));
-            }
+        if let Some(rate) = self.arrival_rate()? {
+            TerminalReporter::print_progress(&rate.summary(u64::from(num_ops)));
+            self.warn_if_vus_insufficient(rate, num_ops).await;
         }
 
         let k6_config = K6Config {
@@ -1110,7 +1197,7 @@ impl BenchCommand {
             skip_tls_verify: self.skip_tls_verify,
             security_testing_enabled,
             chunked_request_bodies: self.chunked_request_bodies,
-            target_rps: self.target_rps,
+            arrival_rate: self.arrival_rate()?,
             no_keep_alive: self.no_keep_alive,
             // Round 22.3 — wire `--geo-source-ip` / `--geo-source-header`
             // through to the k6 generator so the rendered script
@@ -1289,6 +1376,7 @@ impl BenchCommand {
                 duration: self.duration.clone(),
                 vus: self.vus,
                 target_rps: self.target_rps,
+                target_ips: self.target_ips,
                 no_keep_alive: self.no_keep_alive,
                 scenario: self.scenario.clone(),
                 operations: self.operations.clone(),
@@ -2465,12 +2553,17 @@ impl BenchCommand {
         // Check if security testing is enabled
         let security_testing_enabled = self.security_testing_enabled();
 
+        let (arrival_rate, arrival_time_unit_secs, arrival_rate_note) =
+            self.crud_flow_rate_data(&flows)?;
         let data = serde_json::json!({
             "base_url": self.target,
             "flows": flows_data,
             "extract_fields": config.default_extract_fields,
             "duration_secs": duration_secs,
             "max_vus": self.vus,
+            "arrival_rate": arrival_rate,
+            "arrival_time_unit_secs": arrival_time_unit_secs,
+            "arrival_rate_note": arrival_rate_note,
             "auth_header": self.auth,
             "custom_headers": custom_headers,
             "skip_tls_verify": self.skip_tls_verify,
@@ -2601,7 +2694,7 @@ impl BenchCommand {
             skip_tls_verify: self.skip_tls_verify,
             security_testing_enabled,
             chunked_request_bodies: self.chunked_request_bodies,
-            target_rps: self.target_rps,
+            arrival_rate: self.arrival_rate()?,
             no_keep_alive: self.no_keep_alive,
             // Round 22.3 — see other K6Config site above.
             geo_source_ips: parse_ip_list(&self.geo_source_ips, "geo-source-ip")
@@ -2896,12 +2989,17 @@ impl BenchCommand {
         // Check if security testing is enabled
         let security_testing_enabled = self.security_testing_enabled();
 
+        let (arrival_rate, arrival_time_unit_secs, arrival_rate_note) =
+            self.crud_flow_rate_data(&flows)?;
         let data = serde_json::json!({
             "base_url": self.target,
             "flows": flows_data,
             "extract_fields": config.default_extract_fields,
             "duration_secs": duration_secs,
             "max_vus": self.vus,
+            "arrival_rate": arrival_rate,
+            "arrival_time_unit_secs": arrival_time_unit_secs,
+            "arrival_rate_note": arrival_rate_note,
             "auth_header": self.auth,
             "custom_headers": custom_headers,
             "skip_tls_verify": self.skip_tls_verify,
@@ -2996,8 +3094,8 @@ impl BenchCommand {
     /// single pass.
     ///
     /// Load mode applies only to a custom-check-only run (`--conformance-custom`
-    /// without `--spec`, not self-test) and only when `--vus`, `--rps` or `-d`
-    /// was given explicitly. Built-in and spec-driven conformance stay one pass,
+    /// without `--spec`, not self-test) and only when `--vus`, `--rps`,
+    /// `--iterations-per-sec` or `-d` was given explicitly. Built-in and spec-driven conformance stay one pass,
     /// for the reason #980 gave: that matrix is a correctness check (one probe
     /// per feature, some of them state-changing negatives), not traffic the
     /// user authored, and replaying it for a duration proves nothing.
@@ -3011,13 +3109,14 @@ impl BenchCommand {
             self.conformance_load.duration_explicit,
             Self::parse_duration(&self.duration)?,
             self.target_rps,
+            self.target_ips,
             self.conformance_load.export_cap,
         )
         .map_err(BenchError::Other)?;
         if plan.is_some() && !in_scope {
             TerminalReporter::print_warning(
-                "--vus, --rps and -d only apply to --conformance-custom runs without --spec; \
-                 this conformance run stays a single pass.",
+                "--vus, --rps, --iterations-per-sec and -d only apply to --conformance-custom \
+                 runs without --spec; this conformance run stays a single pass.",
             );
             return Ok(None);
         }
@@ -3046,7 +3145,8 @@ impl BenchCommand {
             Some(plan) => TerminalReporter::print_progress(&conformance_load_banner(
                 plan,
                 if self.use_k6 { "k6" } else { "native" },
-                !self.conformance_load.vus_explicit && plan.rps.is_some(),
+                !self.conformance_load.vus_explicit
+                    && (plan.rps.is_some() || plan.iterations_per_sec.is_some()),
             )),
             None => TerminalReporter::print_progress(CONFORMANCE_REPLACES_LOAD_ADVISORY),
         }
@@ -4121,7 +4221,8 @@ impl BenchCommand {
             Some(plan) => TerminalReporter::print_progress(&conformance_load_banner(
                 plan,
                 if self.use_k6 { "k6" } else { "native" },
-                !self.conformance_load.vus_explicit && plan.rps.is_some(),
+                !self.conformance_load.vus_explicit
+                    && (plan.rps.is_some() || plan.iterations_per_sec.is_some()),
             )),
             None => TerminalReporter::print_progress(CONFORMANCE_REPLACES_LOAD_ADVISORY),
         }
@@ -4850,6 +4951,7 @@ mod tests {
             skip_tls_verify: false,
             chunked_request_bodies: false,
             target_rps: None,
+            target_ips: None,
             no_keep_alive: false,
             targets_file: None,
             max_concurrency: None,
@@ -5046,6 +5148,7 @@ mod tests {
             skip_tls_verify: false,
             chunked_request_bodies: false,
             target_rps: None,
+            target_ips: None,
             no_keep_alive: false,
             targets_file: None,
             max_concurrency: None,
@@ -5145,6 +5248,7 @@ mod tests {
             skip_tls_verify: false,
             chunked_request_bodies: false,
             target_rps: None,
+            target_ips: None,
             no_keep_alive: false,
             targets_file: None,
             max_concurrency: None,
@@ -5279,6 +5383,7 @@ mod tests {
             skip_tls_verify: false,
             chunked_request_bodies: false,
             target_rps: None,
+            target_ips: None,
             no_keep_alive: false,
             targets_file: None,
             max_concurrency: None,
@@ -5574,5 +5679,216 @@ mod tests {
             );
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // #1986: the chosen rate reaches every k6 render path (#79 template rule).
+    // Each test runs `execute()` with `--generate-only` (no k6 needed, #1954)
+    // and reads the script the path wrote.
+
+    const RATE_SPEC: &str = r#"{
+      "openapi": "3.0.0",
+      "info": {"title": "users", "version": "1"},
+      "paths": {
+        "/users": {
+          "get": {"operationId": "listUsers", "responses": {"200": {"description": "ok"}}},
+          "post": {"operationId": "createUser", "responses": {"201": {"description": "ok"}}}
+        },
+        "/users/{id}": {
+          "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string"}}],
+          "get": {"operationId": "getUser", "responses": {"200": {"description": "ok"}}},
+          "put": {"operationId": "updateUser", "responses": {"200": {"description": "ok"}}},
+          "delete": {"operationId": "deleteUser", "responses": {"204": {"description": "ok"}}}
+        }
+      }
+    }"#;
+    const RATE_SPEC_OPS: u64 = 5;
+
+    /// A generate-only command over `RATE_SPEC` against a closed local port
+    /// (the pre-flight probe fails fast and falls back to its heuristic).
+    fn rate_command(dir: &std::path::Path, rate: crate::k6_gen::ArrivalRate) -> BenchCommand {
+        let spec = dir.join("users.json");
+        std::fs::write(&spec, RATE_SPEC).unwrap();
+        let mut cmd = sample_bench_command();
+        cmd.spec = vec![spec];
+        cmd.target = "http://127.0.0.1:9".to_string();
+        cmd.output = dir.join("out");
+        cmd.generate_only = true;
+        cmd.duration = "10s".to_string();
+        match rate {
+            crate::k6_gen::ArrivalRate::RequestsPerSecond(r) => cmd.target_rps = Some(r),
+            crate::k6_gen::ArrivalRate::IterationsPerSecond(i) => cmd.target_ips = Some(i),
+        }
+        cmd
+    }
+
+    fn assert_arrival_rate(script: &str, rate: u32, time_unit_secs: u64) {
+        assert!(script.contains("executor: 'constant-arrival-rate'"), "{script}");
+        assert!(script.contains(&format!("rate: {rate},")), "{script}");
+        assert!(script.contains(&format!("timeUnit: '{time_unit_secs}s',")), "{script}");
+    }
+
+    async fn crud_requests_per_iteration(spec: &std::path::Path) -> u64 {
+        let parser = SpecParser::from_file(spec).await.unwrap();
+        let flows = CrudFlowDetector::detect_flows(&parser.get_operations());
+        let steps: u64 = flows.iter().map(|f| f.steps.len() as u64).sum();
+        assert!(steps > 1, "fixture must detect a multi-step CRUD flow");
+        steps
+    }
+
+    use crate::k6_gen::ArrivalRate::{IterationsPerSecond, RequestsPerSecond};
+
+    #[tokio::test]
+    async fn rate_reaches_single_target_spec_script() {
+        for (rate, k6_rate, unit) in [
+            (IterationsPerSecond(7), 7, 1),
+            (RequestsPerSecond(100), 100, RATE_SPEC_OPS),
+        ] {
+            let dir = tempdir().unwrap();
+            let cmd = rate_command(dir.path(), rate);
+            cmd.execute().await.unwrap();
+            let script = std::fs::read_to_string(dir.path().join("out/k6-script.js")).unwrap();
+            assert_arrival_rate(&script, k6_rate, unit);
+        }
+    }
+
+    #[tokio::test]
+    async fn rate_reaches_sequential_spec_script() {
+        for (rate, k6_rate, unit) in [
+            (IterationsPerSecond(7), 7, 1),
+            (RequestsPerSecond(100), 100, RATE_SPEC_OPS),
+        ] {
+            let dir = tempdir().unwrap();
+            let mut cmd = rate_command(dir.path(), rate);
+            cmd.spec_mode = "sequential".to_string();
+            let second = dir.path().join("orders.json");
+            std::fs::write(&second, RATE_SPEC.replace("/users", "/orders")).unwrap();
+            cmd.spec.push(second);
+            cmd.execute().await.unwrap();
+            for name in ["k6-users_json.js", "k6-orders_json.js"] {
+                let script = std::fs::read_to_string(dir.path().join("out").join(name)).unwrap();
+                assert_arrival_rate(&script, k6_rate, unit);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn rate_reaches_crud_flow_script() {
+        for rate in [IterationsPerSecond(7), RequestsPerSecond(100)] {
+            let dir = tempdir().unwrap();
+            let mut cmd = rate_command(dir.path(), rate);
+            cmd.crud_flow = true;
+            let steps = crud_requests_per_iteration(&cmd.spec[0]).await;
+            cmd.execute().await.unwrap();
+            let script =
+                std::fs::read_to_string(dir.path().join("out/k6-crud-flow-script.js")).unwrap();
+            let (k6_rate, unit) = rate.k6_rate(steps);
+            assert_arrival_rate(&script, k6_rate, unit);
+            assert!(script.contains("duration: '10s',"), "{script}");
+            assert!(!script.contains("ramping-vus"), "{script}");
+            assert!(!script.contains("sleep(1);"), "{script}");
+        }
+    }
+
+    #[tokio::test]
+    async fn crud_flow_script_without_rate_keeps_ramping_vus() {
+        let dir = tempdir().unwrap();
+        let mut cmd = rate_command(dir.path(), IterationsPerSecond(1));
+        cmd.target_ips = None;
+        cmd.crud_flow = true;
+        cmd.execute().await.unwrap();
+        let script =
+            std::fs::read_to_string(dir.path().join("out/k6-crud-flow-script.js")).unwrap();
+        assert!(script.contains("executor: 'ramping-vus'"), "{script}");
+        assert!(!script.contains("executor: 'constant-arrival-rate'"), "{script}");
+        assert!(script.contains("sleep(1);"), "{script}");
+    }
+
+    #[tokio::test]
+    async fn rate_reaches_sequential_crud_flow_script() {
+        for rate in [IterationsPerSecond(7), RequestsPerSecond(100)] {
+            let dir = tempdir().unwrap();
+            let mut cmd = rate_command(dir.path(), rate);
+            cmd.crud_flow = true;
+            cmd.spec_mode = "sequential".to_string();
+            let second = dir.path().join("orders.json");
+            std::fs::write(&second, RATE_SPEC.replace("/users", "/orders")).unwrap();
+            cmd.spec.push(second);
+            let steps = crud_requests_per_iteration(&cmd.spec[0]).await;
+            cmd.execute().await.unwrap();
+            let script =
+                std::fs::read_to_string(dir.path().join("out/k6-users_json-crud-flow.js")).unwrap();
+            let (k6_rate, unit) = rate.k6_rate(steps);
+            assert_arrival_rate(&script, k6_rate, unit);
+        }
+    }
+
+    #[tokio::test]
+    async fn rate_reaches_conformance_load_script() {
+        let checks = "custom_checks:\n  - name: \"custom:a\"\n    path: /a\n    method: GET\n    expected_status: 200\n  - name: \"custom:b\"\n    path: /b\n    method: GET\n    expected_status: 200\n";
+        for (rate, k6_rate, unit, vus) in [
+            (IterationsPerSecond(7), 7, 1, 14),
+            (RequestsPerSecond(20), 20, 2, 20),
+        ] {
+            let dir = tempdir().unwrap();
+            let mut cmd = rate_command(dir.path(), rate);
+            cmd.spec = Vec::new();
+            cmd.conformance = true;
+            let checks_path = dir.path().join("checks.yaml");
+            std::fs::write(&checks_path, checks).unwrap();
+            cmd.conformance_custom = Some(checks_path);
+            std::fs::create_dir_all(&cmd.output).unwrap();
+            cmd.execute().await.unwrap();
+            let script = std::fs::read_to_string(dir.path().join("out/k6-conformance.js")).unwrap();
+            assert_arrival_rate(&script, k6_rate, unit);
+            // Without --vus the pool is sized from the request rate:
+            // 7 passes/s x 2 requests = 14 requests/s (clamped to 10..=200).
+            let vus = vus.max(10);
+            assert!(script.contains(&format!("preAllocatedVUs: {vus},")), "{script}");
+        }
+    }
+
+    #[test]
+    fn rps_and_ips_together_are_refused() {
+        let mut cmd = sample_bench_command();
+        cmd.target_rps = Some(10);
+        cmd.target_ips = Some(10);
+        let err = cmd.arrival_rate().unwrap_err().to_string();
+        assert!(err.contains("mutually exclusive"), "{err}");
+    }
+
+    /// #1986: the VU sufficiency warning works for both flags, and gives the
+    /// same verdict for the same load expressed either way.
+    #[test]
+    fn vu_sufficiency_warning_covers_both_rate_flags() {
+        let probe = crate::preflight::ProbeResult {
+            avg_latency: std::time::Duration::from_millis(10),
+            samples: 3,
+        };
+        let mut cmd = sample_bench_command();
+        cmd.vus = 5;
+        // 19 ops, 632 iterations/s ~ 12000 requests/s, 10ms => ~121 VUs.
+        for rate in [IterationsPerSecond(632), RequestsPerSecond(12_000)] {
+            let (warn, msg) = cmd.vu_sufficiency_message(rate, 19, Some(&probe)).unwrap();
+            assert!(warn, "{msg}");
+            assert!(msg.contains(&format!("{} {}", rate.flag(), rate.value())), "{msg}");
+            assert!(msg.contains("Bump --vus to ~"), "{msg}");
+        }
+        let ips = cmd.vu_sufficiency_message(IterationsPerSecond(632), 19, Some(&probe)).unwrap();
+        assert!(ips.1.contains("12008 requests/s"), "{}", ips.1);
+
+        cmd.vus = 500;
+        for rate in [IterationsPerSecond(632), RequestsPerSecond(12_000)] {
+            let (warn, msg) = cmd.vu_sufficiency_message(rate, 19, Some(&probe)).unwrap();
+            assert!(!warn, "{msg}");
+            assert!(msg.contains("is sufficient for"), "{msg}");
+        }
+        assert_eq!(cmd.vu_sufficiency_message(IterationsPerSecond(1), 19, None), None);
+
+        // Past the 1000-VU cap the advice names the flag that was passed.
+        cmd.vus = 5;
+        let (_, msg) = cmd
+            .vu_sufficiency_message(IterationsPerSecond(10_000), 19, Some(&probe))
+            .unwrap();
+        assert!(msg.contains("Drop `--iterations-per-sec`"), "{msg}");
     }
 }

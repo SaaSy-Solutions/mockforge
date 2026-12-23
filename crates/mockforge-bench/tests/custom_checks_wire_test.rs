@@ -618,7 +618,7 @@ async fn k6_verbatim_mode_sends_string_bodies_unquoted_and_head_with_a_body() {
         skip_tls_verify: false,
         security_testing_enabled: false,
         chunked_request_bodies: false,
-        target_rps: None,
+        arrival_rate: None,
         no_keep_alive: false,
         geo_source_ips: Vec::new(),
         geo_source_headers: Vec::new(),

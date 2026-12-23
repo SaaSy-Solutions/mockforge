@@ -2008,14 +2008,29 @@ enum Commands {
         #[arg(long, default_value = "10")]
         vus: u32,
 
-        /// Target HTTP requests-per-second (open-model load). When set, switches
-        /// the k6 executor to `constant-arrival-rate`; the iteration rate is
-        /// adjusted for the number of operations sent by each iteration.
-        /// Useful for stressing rate limits and observing chaos at a fixed
-        /// throughput. `--vus` becomes the *max* pre-allocated VU pool.
-        /// Issue #79 — Srikanth's round-3 reply.
-        #[arg(long, value_name = "N")]
+        /// Target HTTP requests per second (open-model load; alias
+        /// `--requests-per-sec`). Switches the k6 executor to
+        /// `constant-arrival-rate`; the iteration rate is the request rate
+        /// divided by the operations each iteration sends. Useful for stressing
+        /// rate limits and observing chaos at a fixed throughput. `--vus`
+        /// becomes the *max* pre-allocated VU pool. Conflicts with
+        /// `--iterations-per-sec`. Issue #79, #1948.
+        #[arg(
+            long,
+            visible_alias = "requests-per-sec",
+            value_name = "N",
+            conflicts_with = "iterations_per_sec"
+        )]
         rps: Option<u32>,
+
+        /// Target k6 iterations per second (open-model load; alias `--ips`).
+        /// One iteration sends every operation in the spec once, so the
+        /// request rate is N times the operation count; the pre-flight summary
+        /// prints both. Switches the k6 executor to `constant-arrival-rate`
+        /// with `rate: N` per `1s`. `--vus` becomes the *max* pre-allocated VU
+        /// pool. Conflicts with `--rps`. Issue #1986.
+        #[arg(long = "iterations-per-sec", visible_alias = "ips", value_name = "N")]
+        iterations_per_sec: Option<u32>,
 
         /// Connections-per-second target. When set, disables k6's HTTP keep-
         /// alive so every request opens a fresh TCP/TLS connection — useful
@@ -2599,7 +2614,7 @@ enum Commands {
         export_requests: bool,
 
         /// Cap on request/response pairs written by --export-requests when a
-        /// custom-check conformance run is a load run (--vus/--rps/-d with
+        /// custom-check conformance run is a load run (--vus/--rps/--ips/-d with
         /// --conformance-custom). Default 1000; 0 means unlimited. Single-pass
         /// runs are never capped.
         #[arg(long, value_name = "N")]
@@ -3907,6 +3922,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
             duration,
             vus,
             rps,
+            iterations_per_sec,
             cps,
             scenario,
             operations,
@@ -4047,6 +4063,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
                 duration,
                 vus,
                 target_rps: rps,
+                target_ips: iterations_per_sec,
                 no_keep_alive: cps,
                 scenario,
                 operations,
@@ -4474,6 +4491,51 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
 #[allow(clippy::items_after_test_module)]
 mod cli_tests {
     use super::*;
+
+    /// #1986: `--iterations-per-sec` (alias `--ips`), `--requests-per-sec` as an
+    /// alias of `--rps`, and the two rates are mutually exclusive.
+    #[cfg(feature = "bench")]
+    #[test]
+    fn parses_bench_rate_flags_and_refuses_both() {
+        std::thread::Builder::new()
+            .stack_size(8 * 1024 * 1024)
+            .spawn(|| {
+                let rates = |extra: &[&str]| {
+                    let mut args = vec![
+                        "mockforge",
+                        "bench",
+                        "--spec",
+                        "s.json",
+                        "--target",
+                        "http://x",
+                    ];
+                    args.extend_from_slice(extra);
+                    Cli::try_parse_from(args).map(|cli| match cli.command {
+                        Commands::Bench {
+                            rps,
+                            iterations_per_sec,
+                            ..
+                        } => (rps, iterations_per_sec),
+                        _ => panic!("expected bench command"),
+                    })
+                };
+                assert_eq!(rates(&[]).unwrap(), (None, None));
+                assert_eq!(rates(&["--rps", "12000"]).unwrap(), (Some(12000), None));
+                assert_eq!(rates(&["--requests-per-sec", "12000"]).unwrap(), (Some(12000), None));
+                assert_eq!(rates(&["--iterations-per-sec", "50"]).unwrap(), (None, Some(50)));
+                assert_eq!(rates(&["--ips", "50"]).unwrap(), (None, Some(50)));
+                for both in [
+                    ["--rps", "1", "--ips", "1"],
+                    ["--requests-per-sec", "1", "--iterations-per-sec", "1"],
+                ] {
+                    let err = rates(&both).unwrap_err();
+                    assert_eq!(err.kind(), clap::error::ErrorKind::ArgumentConflict, "{err}");
+                }
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    }
 
     #[cfg(feature = "bench")]
     #[test]

@@ -687,7 +687,7 @@ impl ParallelExecutor {
                 let verbose = self.base_command.verbose;
                 let skip_tls_verify = self.base_command.skip_tls_verify;
                 let chunked_request_bodies = self.base_command.chunked_request_bodies;
-                let target_rps = self.base_command.target_rps;
+                let arrival_rate = self.base_command.arrival_rate()?;
                 let no_keep_alive = self.base_command.no_keep_alive;
                 // Issue #79 r54 (Srikanth on 0.3.200): `--source-ip` was silently
                 // dropped in multi-target (`--targets-file`) mode because this
@@ -763,7 +763,7 @@ impl ParallelExecutor {
                         &base_output,
                         security_testing_enabled,
                         chunked_request_bodies,
-                        target_rps,
+                        arrival_rate,
                         no_keep_alive,
                         &enhancement_code,
                         &local_ips,
@@ -986,7 +986,7 @@ impl ParallelExecutor {
         base_output: &Path,
         security_testing_enabled: bool,
         chunked_request_bodies: bool,
-        target_rps: Option<u32>,
+        arrival_rate: Option<crate::k6_gen::ArrivalRate>,
         no_keep_alive: bool,
         enhancement_code: &str,
         local_ips: &str,
@@ -1028,7 +1028,7 @@ impl ParallelExecutor {
             skip_tls_verify,
             security_testing_enabled,
             chunked_request_bodies,
-            target_rps,
+            arrival_rate,
             no_keep_alive,
             geo_source_ips: geo_source_ips.to_vec(),
             geo_source_headers: geo_source_headers.to_vec(),
@@ -1468,5 +1468,83 @@ mod tests {
 
         assert!(!base.path().join("round_1").exists());
         assert!(base.path().join("campaign.jsonl").exists());
+    }
+
+    /// #1986: the rate reaches the per-target script of `--targets-file`
+    /// runs. The script is written before k6 is launched, so this reads it
+    /// whatever the k6 run does (k6 is not needed; with k6 on PATH the 1s run
+    /// against a closed port ends quickly).
+    #[tokio::test]
+    async fn rate_reaches_multi_target_script() {
+        use crate::k6_gen::ArrivalRate;
+        use crate::spec_parser::ApiOperation;
+
+        let templates: Vec<crate::request_gen::RequestTemplate> = (0..4)
+            .map(|index| crate::request_gen::RequestTemplate {
+                operation: ApiOperation {
+                    method: "get".to_string(),
+                    path: format!("/item-{index}"),
+                    operation: openapiv3::Operation::default(),
+                    operation_id: Some(format!("item{index}")),
+                },
+                path_params: HashMap::new(),
+                query_params: HashMap::new(),
+                headers: HashMap::new(),
+                body: None,
+            })
+            .collect();
+        let target = TargetConfig {
+            url: "http://127.0.0.1:9".to_string(),
+            auth: None,
+            headers: None,
+            spec: None,
+        };
+        for (rate, expected_rate, expected_unit) in [
+            (ArrivalRate::IterationsPerSecond(9), 9, 1),
+            (ArrivalRate::RequestsPerSecond(40), 40, 4),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let _ = ParallelExecutor::execute_single_target_internal(
+                "1s",
+                2,
+                "constant",
+                &None,
+                &None,
+                &[],
+                "p(95)",
+                500,
+                0.05,
+                true,
+                0.95,
+                false,
+                false,
+                false,
+                None,
+                &target,
+                0,
+                &templates,
+                &HashMap::new(),
+                &LoadScenario::Constant,
+                1,
+                dir.path(),
+                false,
+                false,
+                Some(rate),
+                false,
+                "",
+                "",
+                "",
+                &[],
+                &[],
+                false,
+                true,
+                None,
+            )
+            .await;
+            let script = std::fs::read_to_string(dir.path().join("target_1/k6-script.js")).unwrap();
+            assert!(script.contains("executor: 'constant-arrival-rate'"), "{script}");
+            assert!(script.contains(&format!("rate: {expected_rate},")), "{script}");
+            assert!(script.contains(&format!("timeUnit: '{expected_unit}s',")), "{script}");
+        }
     }
 }

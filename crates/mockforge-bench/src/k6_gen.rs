@@ -45,20 +45,23 @@ pub struct K6ScriptTemplateData {
     /// `curl --data-binary @file -H "Transfer-Encoding: chunked"` or a custom
     /// hyper/reqwest harness.
     pub chunked_request_bodies: bool,
-    /// Requested HTTP requests per second (`--rps`). When `Some(n)`, the
-    /// script uses `constant-arrival-rate` with `rate: n` per
-    /// `rps_time_unit_secs` seconds. Issue #79, #1948.
-    pub target_rps: Option<u32>,
-    /// k6 `timeUnit` for `--rps`, in seconds: the number of requests one
-    /// iteration sends. k6 counts iterations, so `rate: R` per `N` seconds with
-    /// N requests per iteration is exactly R requests per second (#1948).
-    pub rps_time_unit_secs: usize,
+    /// k6 `rate` for `constant-arrival-rate`. `Some` when `--rps` or
+    /// `--iterations-per-sec` was passed; `None` keeps `ramping-vus`.
+    /// Issue #79, #1948, #1986.
+    pub arrival_rate: Option<u32>,
+    /// k6 `timeUnit` in seconds for `arrival_rate`. With `--rps R` it is the
+    /// number of requests one iteration sends, so `rate: R` per that many
+    /// seconds is exactly R requests per second (#1948). With
+    /// `--iterations-per-sec N` it is 1: N iterations per second (#1986).
+    pub arrival_time_unit_secs: u64,
+    /// Comment line explaining the rate, rendered above `rate:`.
+    pub arrival_rate_note: String,
     /// When true, the generated script sets `noConnectionReuse: true` on every
     /// request so each one opens a fresh TCP/TLS connection. Used to drive
     /// connections-per-second load. Issue #79.
     pub no_keep_alive: bool,
     /// Total test duration in seconds. Used by the `constant-arrival-rate`
-    /// executor (when `target_rps` is set) which needs a single duration
+    /// executor (when `arrival_rate` is set) which needs a single duration
     /// rather than a list of stages. Issue #79 — Srikanth's round-5 reply:
     /// `--rps` was previously deriving duration from the last stage of the
     /// chosen scenario; under `ramp-up` (the default) the last stage has
@@ -123,6 +126,12 @@ pub struct K6CrudFlowTemplateData {
     pub extract_fields: Vec<String>,
     pub duration_secs: u64,
     pub max_vus: u32,
+    /// k6 `rate` when `--rps` / `--iterations-per-sec` is set (#1986).
+    pub arrival_rate: Option<u32>,
+    /// k6 `timeUnit` in seconds for `arrival_rate`.
+    pub arrival_time_unit_secs: u64,
+    /// Comment explaining the rate.
+    pub arrival_rate_note: String,
     pub auth_header: Option<String>,
     pub custom_headers: HashMap<String, String>,
     pub skip_tls_verify: bool,
@@ -193,9 +202,10 @@ pub struct K6Config {
     /// Emit `Transfer-Encoding: chunked` on every request body. See
     /// `K6ScriptTemplateData::chunked_request_bodies` for caveats.
     pub chunked_request_bodies: bool,
-    /// Target RPS for `constant-arrival-rate` executor. `None` falls back to
-    /// the legacy ramping-vus executor.
-    pub target_rps: Option<u32>,
+    /// Rate for the `constant-arrival-rate` executor (`--rps` or
+    /// `--iterations-per-sec`). `None` falls back to the legacy ramping-vus
+    /// executor.
+    pub arrival_rate: Option<ArrivalRate>,
     /// When true, set `noConnectionReuse: true` on every request so each one
     /// opens a fresh TCP/TLS connection (drives high CPS).
     pub no_keep_alive: bool,
@@ -233,6 +243,123 @@ pub const HUGE_SPEC_OPS_THRESHOLD: usize = 500;
 pub fn iterations_per_second(requests_per_second: u32, operations_per_iteration: usize) -> u32 {
     let operations = operations_per_iteration.max(1) as u64;
     (u64::from(requests_per_second).div_ceil(operations).max(1)).min(u64::from(u32::MAX)) as u32
+}
+
+/// Open-model rate for k6's `constant-arrival-rate` executor: `--rps` /
+/// `--requests-per-sec` (HTTP requests per second, #1948) or
+/// `--iterations-per-sec` / `--ips` (iterations per second, #1986). One
+/// iteration sends every request of the script once.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ArrivalRate {
+    /// HTTP requests per second across the run.
+    RequestsPerSecond(u32),
+    /// k6 iterations per second.
+    IterationsPerSecond(u32),
+}
+
+impl ArrivalRate {
+    /// Resolve the two CLI flags. Clap already refuses both together; a
+    /// library caller that sets both gets an error rather than a silent pick.
+    /// `0` means "not set", as `--rps 0` always has (the script keeps the
+    /// `ramping-vus` executor).
+    pub fn from_flags(
+        requests_per_second: Option<u32>,
+        iterations_per_second: Option<u32>,
+    ) -> std::result::Result<Option<Self>, String> {
+        match (requests_per_second, iterations_per_second) {
+            (Some(_), Some(_)) => Err(
+                "--rps/--requests-per-sec and --iterations-per-sec/--ips are mutually exclusive"
+                    .to_string(),
+            ),
+            (Some(r), None) if r > 0 => Ok(Some(Self::RequestsPerSecond(r))),
+            (None, Some(i)) if i > 0 => Ok(Some(Self::IterationsPerSecond(i))),
+            _ => Ok(None),
+        }
+    }
+
+    /// The flag the user passed, for messages.
+    pub fn flag(self) -> &'static str {
+        match self {
+            Self::RequestsPerSecond(_) => "--rps",
+            Self::IterationsPerSecond(_) => "--iterations-per-sec",
+        }
+    }
+
+    /// The number the user passed.
+    pub fn value(self) -> u32 {
+        match self {
+            Self::RequestsPerSecond(n) | Self::IterationsPerSecond(n) => n,
+        }
+    }
+
+    /// k6 `rate` and `timeUnit` (in seconds) for an iteration that sends
+    /// `requests_per_iteration` requests. A request rate keeps `rate: R` and
+    /// stretches `timeUnit` to the request count, which holds R requests/s
+    /// exactly (#1948); an iteration rate is `rate: N` per `1s` (#1986).
+    pub fn k6_rate(self, requests_per_iteration: u64) -> (u32, u64) {
+        match self {
+            Self::RequestsPerSecond(r) => (r, requests_per_iteration.max(1)),
+            Self::IterationsPerSecond(i) => (i, 1),
+        }
+    }
+
+    /// Iterations per second, rounded up with a minimum of 1 (VU sizing).
+    pub fn iterations_per_second(self, requests_per_iteration: u64) -> u32 {
+        match self {
+            Self::RequestsPerSecond(r) => iterations_per_second(
+                r,
+                usize::try_from(requests_per_iteration).unwrap_or(usize::MAX),
+            ),
+            Self::IterationsPerSecond(i) => i.max(1),
+        }
+    }
+
+    /// Exact iterations per second, for the pre-flight summary.
+    pub fn exact_iterations_per_second(self, requests_per_iteration: u64) -> f64 {
+        match self {
+            Self::RequestsPerSecond(r) => f64::from(r) / requests_per_iteration.max(1) as f64,
+            Self::IterationsPerSecond(i) => f64::from(i),
+        }
+    }
+
+    /// HTTP requests per second the rate drives (saturating).
+    pub fn requests_per_second(self, requests_per_iteration: u64) -> u64 {
+        match self {
+            Self::RequestsPerSecond(r) => u64::from(r),
+            Self::IterationsPerSecond(i) => {
+                u64::from(i).saturating_mul(requests_per_iteration.max(1))
+            }
+        }
+    }
+
+    /// Pre-flight line with both rates, whichever flag was given (#1986).
+    pub fn summary(self, requests_per_iteration: u64) -> String {
+        let ops = requests_per_iteration.max(1);
+        match self {
+            Self::RequestsPerSecond(r) => format!(
+                "Requested rate: --rps {r} requests/s over {ops} ops/iteration = {:.2} iterations/s",
+                self.exact_iterations_per_second(ops)
+            ),
+            Self::IterationsPerSecond(i) => format!(
+                "Requested rate: --iterations-per-sec {i} iterations/s × {ops} ops/iteration = {} requests/s",
+                self.requests_per_second(ops)
+            ),
+        }
+    }
+}
+
+/// One-line JavaScript comment body explaining a rendered arrival rate.
+pub fn arrival_rate_note(rate: ArrivalRate, requests_per_iteration: u64) -> String {
+    let ops = requests_per_iteration.max(1);
+    match rate {
+        ArrivalRate::RequestsPerSecond(r) => format!(
+            "--rps {r}: one iteration sends {ops} requests, so {r} iterations per {ops}s is exactly {r} requests/sec (#1948)."
+        ),
+        ArrivalRate::IterationsPerSecond(i) => format!(
+            "--iterations-per-sec {i}: {i} iterations/sec, {ops} requests each, = {} requests/sec (#1986).",
+            rate.requests_per_second(ops)
+        ),
+    }
 }
 
 /// Resolve whether the rendered script should emit per-operation metrics.
@@ -631,7 +758,15 @@ impl K6ScriptGenerator {
                 .collect();
         let has_dynamic_values = !all_placeholders.is_empty();
 
-        let rps_time_unit_secs = operations.len().max(1);
+        let requests_per_iteration = operations.len().max(1) as u64;
+        let (arrival_rate, arrival_time_unit_secs, arrival_rate_note) =
+            match self.config.arrival_rate {
+                Some(rate) => {
+                    let (k6_rate, time_unit) = rate.k6_rate(requests_per_iteration);
+                    (Some(k6_rate), time_unit, arrival_rate_note(rate, requests_per_iteration))
+                }
+                None => (None, 1, String::new()),
+            };
 
         Ok(K6ScriptTemplateData {
             base_url: self.config.target_url.clone(),
@@ -656,8 +791,9 @@ impl K6ScriptGenerator {
             security_testing_enabled: self.config.security_testing_enabled,
             has_custom_headers: !self.config.custom_headers.is_empty(),
             chunked_request_bodies: self.config.chunked_request_bodies,
-            target_rps: self.config.target_rps,
-            rps_time_unit_secs,
+            arrival_rate,
+            arrival_time_unit_secs,
+            arrival_rate_note,
             no_keep_alive: self.config.no_keep_alive,
             duration_secs: self.config.duration_secs,
             max_vus: self.config.max_vus,
@@ -962,7 +1098,7 @@ mod tests {
             skip_tls_verify: false,
             security_testing_enabled: false,
             chunked_request_bodies: false,
-            target_rps: None,
+            arrival_rate: None,
             no_keep_alive: false,
             geo_source_ips: Vec::new(),
             geo_source_headers: Vec::new(),
@@ -988,7 +1124,7 @@ mod tests {
             skip_tls_verify: false,
             security_testing_enabled: false,
             chunked_request_bodies: false,
-            target_rps: None,
+            arrival_rate: None,
             no_keep_alive: false,
             geo_source_ips: Vec::new(),
             geo_source_headers: Vec::new(),
@@ -1037,7 +1173,7 @@ mod tests {
             skip_tls_verify: false,
             security_testing_enabled: false,
             chunked_request_bodies: false,
-            target_rps: None,
+            arrival_rate: None,
             no_keep_alive: false,
             geo_source_ips: Vec::new(),
             geo_source_headers: Vec::new(),
@@ -1105,7 +1241,7 @@ mod tests {
             skip_tls_verify: false,
             security_testing_enabled: false,
             chunked_request_bodies: false,
-            target_rps: None,
+            arrival_rate: None,
             no_keep_alive: false,
             geo_source_ips: Vec::new(),
             geo_source_headers: Vec::new(),
@@ -1282,7 +1418,7 @@ export default function() {
             skip_tls_verify: false,
             security_testing_enabled: false,
             chunked_request_bodies: false,
-            target_rps: None,
+            arrival_rate: None,
             no_keep_alive: false,
             geo_source_ips: Vec::new(),
             geo_source_headers: Vec::new(),
@@ -1318,7 +1454,7 @@ export default function() {
                 skip_tls_verify: false,
                 security_testing_enabled: false,
                 chunked_request_bodies: false,
-                target_rps: None,
+                arrival_rate: None,
                 no_keep_alive: false,
                 geo_source_ips: Vec::new(),
                 geo_source_headers: Vec::new(),
@@ -1395,7 +1531,7 @@ export default function() {
             skip_tls_verify: false,
             security_testing_enabled: false,
             chunked_request_bodies: false,
-            target_rps: None,
+            arrival_rate: None,
             no_keep_alive: false,
             geo_source_ips: Vec::new(),
             geo_source_headers: Vec::new(),
@@ -1453,7 +1589,7 @@ export default function() {
     /// scenario produced 0 requests because the script took
     /// `preAllocatedVUs` from the *last* stage's target — and ramp-up's last
     /// stage is the ramp-DOWN to `target: 0`. The fix is to use the
-    /// configured `max_vus` directly when `target_rps` is set, and the full
+    /// configured `max_vus` directly when `arrival_rate` is set, and the full
     /// `duration_secs` rather than the last stage's duration.
     #[test]
     fn test_rps_with_ramp_up_uses_full_vu_pool_and_duration() {
@@ -1488,7 +1624,7 @@ export default function() {
             skip_tls_verify: false,
             security_testing_enabled: false,
             chunked_request_bodies: false,
-            target_rps: Some(100),
+            arrival_rate: Some(ArrivalRate::RequestsPerSecond(100)),
             no_keep_alive: false,
             geo_source_ips: Vec::new(),
             geo_source_headers: Vec::new(),
@@ -1546,12 +1682,12 @@ export default function() {
         assert_eq!(iterations_per_second(20, 19), 2);
     }
 
-    #[test]
-    fn multi_operation_render_holds_the_request_rate_exactly() {
+    /// Render the plain k6 script for `ops` GET operations at `rate`.
+    fn render_ops_at_rate(ops: usize, rate: Option<ArrivalRate>) -> String {
         use crate::spec_parser::ApiOperation;
         use openapiv3::Operation;
 
-        let templates = (0..19)
+        let templates = (0..ops)
             .map(|index| RequestTemplate {
                 operation: ApiOperation {
                     method: "get".to_string(),
@@ -1579,15 +1715,92 @@ export default function() {
             skip_tls_verify: false,
             security_testing_enabled: false,
             chunked_request_bodies: false,
-            target_rps: Some(12_000),
+            arrival_rate: rate,
             no_keep_alive: false,
             geo_source_ips: Vec::new(),
             geo_source_headers: Vec::new(),
         };
-        let script = K6ScriptGenerator::new(config, templates).generate().unwrap();
+        K6ScriptGenerator::new(config, templates).generate().unwrap()
+    }
+
+    #[test]
+    fn multi_operation_render_holds_the_request_rate_exactly() {
+        let script = render_ops_at_rate(19, Some(ArrivalRate::RequestsPerSecond(12_000)));
         // 12000 requests per 19 s of iterations = 12000 requests/s exactly.
         assert!(script.contains("rate: 12000,"), "{script}");
         assert!(script.contains("timeUnit: '19s',"), "{script}");
+    }
+
+    /// #1986: `--iterations-per-sec N` renders `rate: N` per `1s`, whatever
+    /// the operation count, and drops the ramping-vus pacing sleep.
+    #[test]
+    fn iteration_rate_render_sets_rate_per_second() {
+        let script = render_ops_at_rate(19, Some(ArrivalRate::IterationsPerSecond(50)));
+        assert!(script.contains("executor: 'constant-arrival-rate'"), "{script}");
+        assert!(script.contains("rate: 50,"), "{script}");
+        assert!(script.contains("timeUnit: '1s',"), "{script}");
+        assert!(script.contains("950 requests/sec (#1986)"), "{script}");
+        assert!(!script.contains("sleep(1);"), "{script}");
+        assert!(!script.contains("ramping-vus"), "{script}");
+    }
+
+    #[test]
+    fn no_rate_keeps_ramping_vus() {
+        let script = render_ops_at_rate(3, None);
+        assert!(script.contains("executor: 'ramping-vus'"), "{script}");
+        assert!(!script.contains("executor: 'constant-arrival-rate'"), "{script}");
+        assert!(script.contains("sleep(1);"), "{script}");
+    }
+
+    #[test]
+    fn arrival_rate_from_flags() {
+        assert_eq!(ArrivalRate::from_flags(None, None), Ok(None));
+        assert_eq!(
+            ArrivalRate::from_flags(Some(100), None),
+            Ok(Some(ArrivalRate::RequestsPerSecond(100)))
+        );
+        assert_eq!(
+            ArrivalRate::from_flags(None, Some(7)),
+            Ok(Some(ArrivalRate::IterationsPerSecond(7)))
+        );
+        // 0 has always meant "not set" for --rps; --ips follows.
+        assert_eq!(ArrivalRate::from_flags(Some(0), None), Ok(None));
+        assert_eq!(ArrivalRate::from_flags(None, Some(0)), Ok(None));
+        let err = ArrivalRate::from_flags(Some(1), Some(1)).unwrap_err();
+        assert!(err.contains("mutually exclusive"), "{err}");
+    }
+
+    #[test]
+    fn arrival_rate_math_for_both_modes() {
+        let rps = ArrivalRate::RequestsPerSecond(12_000);
+        assert_eq!(rps.k6_rate(19), (12_000, 19));
+        assert_eq!(rps.iterations_per_second(19), 632);
+        assert_eq!(rps.requests_per_second(19), 12_000);
+        assert!((rps.exact_iterations_per_second(19) - 631.578).abs() < 0.01);
+        assert_eq!(rps.k6_rate(0), (12_000, 1), "zero ops counts as one");
+
+        let ips = ArrivalRate::IterationsPerSecond(632);
+        assert_eq!(ips.k6_rate(19), (632, 1));
+        assert_eq!(ips.iterations_per_second(19), 632);
+        assert_eq!(ips.requests_per_second(19), 12_008);
+        assert_eq!(ips.exact_iterations_per_second(19), 632.0);
+        assert_eq!(
+            ArrivalRate::IterationsPerSecond(u32::MAX).requests_per_second(u64::MAX),
+            u64::MAX,
+            "saturates instead of overflowing"
+        );
+    }
+
+    #[test]
+    fn arrival_rate_summary_prints_both_rates() {
+        assert_eq!(
+            ArrivalRate::RequestsPerSecond(12_000).summary(19),
+            "Requested rate: --rps 12000 requests/s over 19 ops/iteration = 631.58 iterations/s"
+        );
+        assert_eq!(
+            ArrivalRate::IterationsPerSecond(50).summary(19),
+            "Requested rate: --iterations-per-sec 50 iterations/s × 19 ops/iteration = 950 requests/s"
+        );
     }
 
     /// Companion to the test above: confirm `--cps` flips `noConnectionReuse`
@@ -1624,7 +1837,7 @@ export default function() {
             skip_tls_verify: false,
             security_testing_enabled: false,
             chunked_request_bodies: false,
-            target_rps: None,
+            arrival_rate: None,
             no_keep_alive: true,
             geo_source_ips: Vec::new(),
             geo_source_headers: Vec::new(),
@@ -1681,7 +1894,7 @@ export default function() {
             skip_tls_verify: false,
             security_testing_enabled: false,
             chunked_request_bodies: false,
-            target_rps: None,
+            arrival_rate: None,
             no_keep_alive: false,
             geo_source_ips: Vec::new(),
             geo_source_headers: Vec::new(),
@@ -1707,7 +1920,7 @@ export default function() {
             skip_tls_verify: false,
             security_testing_enabled: false,
             chunked_request_bodies: false,
-            target_rps: None,
+            arrival_rate: None,
             no_keep_alive: false,
             geo_source_ips: Vec::new(),
             geo_source_headers: Vec::new(),
@@ -1773,7 +1986,7 @@ export default function() {
             skip_tls_verify: false,
             security_testing_enabled: false,
             chunked_request_bodies: false,
-            target_rps: Some(50),
+            arrival_rate: Some(ArrivalRate::RequestsPerSecond(50)),
             no_keep_alive: false,
             geo_source_ips: Vec::new(),
             geo_source_headers: Vec::new(),
@@ -1933,7 +2146,7 @@ export default function() {{}}
             skip_tls_verify: true,
             security_testing_enabled: false,
             chunked_request_bodies: false,
-            target_rps: None,
+            arrival_rate: None,
             no_keep_alive: false,
             geo_source_ips: Vec::new(),
             geo_source_headers: Vec::new(),
@@ -1984,7 +2197,7 @@ export default function() {{}}
             skip_tls_verify: true,
             security_testing_enabled: false,
             chunked_request_bodies: false,
-            target_rps: None,
+            arrival_rate: None,
             no_keep_alive: false,
             geo_source_ips: Vec::new(),
             geo_source_headers: Vec::new(),
@@ -2035,7 +2248,7 @@ export default function() {{}}
             skip_tls_verify: false,
             security_testing_enabled: false,
             chunked_request_bodies: false,
-            target_rps: None,
+            arrival_rate: None,
             no_keep_alive: false,
             geo_source_ips: Vec::new(),
             geo_source_headers: Vec::new(),
@@ -2102,7 +2315,7 @@ export default function() {{}}
             skip_tls_verify: true,
             security_testing_enabled: false,
             chunked_request_bodies: false,
-            target_rps: None,
+            arrival_rate: None,
             no_keep_alive: false,
             geo_source_ips: Vec::new(),
             geo_source_headers: Vec::new(),
@@ -2168,7 +2381,7 @@ export default function() {{}}
             skip_tls_verify: false,
             security_testing_enabled: false,
             chunked_request_bodies: false,
-            target_rps: None,
+            arrival_rate: None,
             no_keep_alive: false,
             geo_source_ips: Vec::new(),
             geo_source_headers: Vec::new(),
@@ -2234,7 +2447,7 @@ export default function() {{}}
             skip_tls_verify: false,
             security_testing_enabled: false,
             chunked_request_bodies: false,
-            target_rps: None,
+            arrival_rate: None,
             no_keep_alive: false,
             geo_source_ips: Vec::new(),
             geo_source_headers: Vec::new(),
@@ -2295,7 +2508,7 @@ export default function() {{}}
             skip_tls_verify: false,
             security_testing_enabled: false,
             chunked_request_bodies: false,
-            target_rps: None,
+            arrival_rate: None,
             no_keep_alive: false,
             geo_source_ips: Vec::new(),
             geo_source_headers: Vec::new(),
@@ -2356,7 +2569,7 @@ export default function() {{}}
             skip_tls_verify: false,
             security_testing_enabled: false,
             chunked_request_bodies: false,
-            target_rps: None,
+            arrival_rate: None,
             no_keep_alive: false,
             geo_source_ips: Vec::new(),
             geo_source_headers: Vec::new(),
@@ -2419,7 +2632,7 @@ export default function() {{}}
             skip_tls_verify: false,
             security_testing_enabled: true,
             chunked_request_bodies: false,
-            target_rps: None,
+            arrival_rate: None,
             no_keep_alive: false,
             geo_source_ips: Vec::new(),
             geo_source_headers: Vec::new(),
@@ -2520,7 +2733,7 @@ export default function() {{}}
             skip_tls_verify: false,
             security_testing_enabled: false,
             chunked_request_bodies: false,
-            target_rps: None,
+            arrival_rate: None,
             no_keep_alive: false,
             geo_source_ips: Vec::new(),
             geo_source_headers: Vec::new(),
@@ -2606,7 +2819,7 @@ export default function() {{}}
             skip_tls_verify: false,
             security_testing_enabled: true,
             chunked_request_bodies: false,
-            target_rps: None,
+            arrival_rate: None,
             no_keep_alive: false,
             geo_source_ips: Vec::new(),
             geo_source_headers: Vec::new(),
@@ -2728,7 +2941,7 @@ export default function() {{}}
             skip_tls_verify: false,
             security_testing_enabled: true,
             chunked_request_bodies: false,
-            target_rps: None,
+            arrival_rate: None,
             no_keep_alive: false,
             geo_source_ips: Vec::new(),
             geo_source_headers: Vec::new(),
@@ -2803,7 +3016,7 @@ export default function() {{}}
             skip_tls_verify: false,
             security_testing_enabled: true,
             chunked_request_bodies: false,
-            target_rps: None,
+            arrival_rate: None,
             no_keep_alive: false,
             geo_source_ips: Vec::new(),
             geo_source_headers: Vec::new(),
@@ -2867,7 +3080,7 @@ export default function() {{}}
             skip_tls_verify: false,
             security_testing_enabled: false,
             chunked_request_bodies: false,
-            target_rps: None,
+            arrival_rate: None,
             no_keep_alive: false,
             geo_source_ips: Vec::new(),
             geo_source_headers: Vec::new(),
@@ -2926,7 +3139,7 @@ export default function() {{}}
             skip_tls_verify: false,
             security_testing_enabled: false,
             chunked_request_bodies: false,
-            target_rps: None,
+            arrival_rate: None,
             no_keep_alive: false,
             geo_source_ips: Vec::new(),
             geo_source_headers: Vec::new(),
@@ -2987,7 +3200,7 @@ export default function() {{}}
             skip_tls_verify: true,
             security_testing_enabled: false,
             chunked_request_bodies: false,
-            target_rps: None,
+            arrival_rate: None,
             no_keep_alive: false,
             geo_source_ips: Vec::new(),
             geo_source_headers: Vec::new(),
@@ -3029,7 +3242,7 @@ export default function() {{}}
             skip_tls_verify: true,
             security_testing_enabled: false,
             chunked_request_bodies: false,
-            target_rps: None,
+            arrival_rate: None,
             no_keep_alive: false,
             geo_source_ips: Vec::new(),
             geo_source_headers: Vec::new(),
@@ -3104,7 +3317,7 @@ export default function() {{}}
             skip_tls_verify: false,
             security_testing_enabled: false,
             chunked_request_bodies: false,
-            target_rps: None,
+            arrival_rate: None,
             no_keep_alive: false,
             geo_source_ips: Vec::new(),
             geo_source_headers: Vec::new(),
@@ -3136,7 +3349,7 @@ export default function() {{}}
                 skip_tls_verify: false,
                 security_testing_enabled: false,
                 chunked_request_bodies: false,
-                target_rps: None,
+                arrival_rate: None,
                 no_keep_alive: false,
                 geo_source_ips: Vec::new(),
                 geo_source_headers: Vec::new(),
@@ -3199,7 +3412,7 @@ export default function() {{}}
             skip_tls_verify: false,
             security_testing_enabled: false,
             chunked_request_bodies: false,
-            target_rps: None,
+            arrival_rate: None,
             no_keep_alive: false,
             geo_source_ips: Vec::new(),
             geo_source_headers: Vec::new(),

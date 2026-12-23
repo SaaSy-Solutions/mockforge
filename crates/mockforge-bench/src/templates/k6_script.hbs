@@ -59,9 +59,9 @@ export const options = {
   {{/if}}
   scenarios: {
     {{scenario_name}}: {
-      {{#if target_rps}}
-      // --rps was passed: open-model load at a fixed request rate. VUs are
-      // pre-allocated up to `--vus`.
+      {{#if arrival_rate}}
+      // --rps or --iterations-per-sec was passed: open-model load at a fixed
+      // rate. VUs are pre-allocated up to `--vus`.
       //
       // Issue #79 (round 5): we deliberately do NOT derive duration / VU
       // pool from the chosen scenario's last stage here. Under the default
@@ -70,11 +70,9 @@ export const options = {
       // produced 0 requests. With `--rps`, the executor is open-model, so
       // pre-allocate the full `--vus` pool for the full `--duration`.
       executor: 'constant-arrival-rate',
-      rate: {{target_rps}},
-      // #1948: one iteration sends {{rps_time_unit_secs}} requests, so
-      // {{target_rps}} iterations per {{rps_time_unit_secs}}s is exactly
-      // {{target_rps}} requests/sec.
-      timeUnit: '{{rps_time_unit_secs}}s',
+      // {{{arrival_rate_note}}}
+      rate: {{arrival_rate}},
+      timeUnit: '{{arrival_time_unit_secs}}s',
       duration: '{{duration_secs}}s',
       preAllocatedVUs: {{max_vus}},
       maxVUs: {{max_vus}},
@@ -343,8 +341,8 @@ export default function () {
     {{this.name}}_errors.add(!success);
     {{/if}}
 
-    {{#unless @root.target_rps}}
-    // `constant-arrival-rate` (set via --rps) drives the rate itself, so any
+    {{#unless @root.arrival_rate}}
+    // `constant-arrival-rate` (set via --rps or --iterations-per-sec) drives the rate itself, so any
     // per-iteration sleep is dead weight that lowers the achievable RPS. Keep
     // the 1-second pacing only for the legacy ramping-vus executor.
     sleep(1);
