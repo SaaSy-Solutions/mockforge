@@ -207,7 +207,7 @@ fn faq_items() -> Vec<FAQItem> {
             id: "31".to_string(),
             category: "Hosted Mocks".to_string(),
             question: "Why does my hosted mock accept calls without the API key my spec declares?".to_string(),
-            answer: "Credential checks are a setting on each mock. New mocks have it on by default, but mocks created before the setting existed have it off, so nothing that worked before started failing. Open Hosted Mocks and press 'Turn on auth' on the mock, which redeploys it. Calls without the declared credential then get HTTP 401. The mock checks that a credential is present, not that its value is valid.".to_string(),
+            answer: "Credential checks are a setting on each mock. New mocks have it on by default, but mocks created before the setting existed have it off, so nothing that worked before started failing. Open Hosted Mocks and press 'Turn on auth' on the mock. A mock on the shared runtime switches at once and keeps serving the spec it has; any other mock redeploys and loads its spec again from its URL. Calls without the declared credential then get HTTP 401. The mock checks that a credential is present, not that its value is valid.".to_string(),
         },
     ]
 }

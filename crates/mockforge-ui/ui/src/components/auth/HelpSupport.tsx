@@ -44,7 +44,7 @@ const cloudFaqs = [
   },
   {
     question: 'Why does my hosted mock accept calls without the API key my spec declares?',
-    answer: 'Mocks created before credential checks existed have them turned off. Open Hosted Mocks and press "Turn on auth" on the mock, which redeploys it.',
+    answer: 'Mocks created before credential checks existed have them turned off. Open Hosted Mocks and press "Turn on auth" on the mock. A mock on the shared runtime switches at once and keeps serving the spec it has; any other mock redeploys and loads its spec again from its URL.',
   },
 ];
 

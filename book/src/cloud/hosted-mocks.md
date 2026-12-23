@@ -48,7 +48,12 @@ The mock checks that a credential is **present**. It does not check that its val
 
 New mocks have the setting on, unless you clear **Require the API credentials declared in the spec** when you deploy. **Mocks created before the setting existed have it off**, so that calls that already worked would not start failing.
 
-To turn it on for an existing mock, open **Hosted Mocks** and press **Turn on auth** on the mock. This redeploys it, and traffic may be briefly interrupted. The warning is on the mock's row, or in its details if MockForge Cloud holds no copy of the spec to check.
+To turn it on for an existing mock, open **Hosted Mocks** and press **Turn on auth** on the mock. What happens next depends on where the mock runs:
+
+- **Shared runtime:** the change takes effect at once. The mock stays active and keeps serving the spec it already has, even if the spec at its URL has changed or cannot be reached.
+- **Isolated runtime,** or a mock MockForge Cloud holds no copy of the spec for: the mock redeploys and loads its spec again from its URL or upload. Changes to the spec since the last deploy take effect too, and traffic may be briefly interrupted.
+
+The warning is on the mock's row, or in its details if MockForge Cloud holds no copy of the spec to check.
 
 You can also change the setting through the API. Send `false` to turn it off again:
 
