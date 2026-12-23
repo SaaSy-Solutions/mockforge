@@ -17,6 +17,16 @@ slashes are removed. Paid hosted mocks require either a usable Fly setup
 Requests that need an unavailable backend, protocol, or plugin image return
 HTTP 503 before reserving deployment capacity.
 
+> **Launch block (#1975): do not set `FLYIO_API_TOKEN` on the production
+> registry yet.** A Fly-hosted mock runs the full `mockforge serve`, whose
+> request-chains API lets the mock's owner run their own JavaScript chain
+> scripts. Until the bundled QuickJS engine is upgraded to `rquickjs` 0.15 or
+> later (RUSTSEC-2026-0709, use-after-free bugs) and that build is deployed,
+> enabling Fly machines would let tenants run scripts on an engine with known
+> memory-safety bugs. The registry's in-process hosted runtime, used when no
+> Fly token is set, runs no JavaScript. Remove this note only after #1975's fix
+> is deployed and `cargo audit` on the deployed commit is clean.
+
 The historical Fly.io/Neon cost estimate was ~$8–10/month; it does not describe
 the current Ashburn deployment's costs.
 
@@ -89,6 +99,8 @@ JWT_SECRET=$(openssl rand -hex 32)
 # Core secrets
 # Free hosted-mock URLs use the registry API origin. Paid hosting requires a
 # matching Fly token and organization slug, or Cloudflare mock settings.
+# LAUNCH BLOCK (#1975): leave FLYIO_API_TOKEN unset until the rquickjs 0.15
+# upgrade is deployed. See "Hosted mock runtime configuration" above.
 fly secrets set -a mockforge-registry \
   DATABASE_URL="postgresql://neondb_owner:PASSWORD@ep-xxx-pooler.us-east-1.aws.neon.tech/neondb?sslmode=require" \
   JWT_SECRET="$JWT_SECRET" \

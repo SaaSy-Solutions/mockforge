@@ -116,7 +116,7 @@ These variables configure the MockForge Plugin Registry server.
 | `APP_BASE_URL` | `http://localhost:3000` | Base URL for OAuth callbacks and email links |
 | `MOCKFORGE_BASE_URL` | None | MockForge API base URL |
 | `MOCKFORGE_MULTITENANT_BASE_URL` | `https://api.mockforge.dev` | Public registry API origin for Free hosted-mock URLs |
-| `FLYIO_API_TOKEN` | None | Fly.io API token for deployments |
+| `FLYIO_API_TOKEN` | None | Fly.io API token for deployments. **Launch block (#1975):** do not set in production until the rquickjs 0.15 upgrade is deployed; see `deploy/PRODUCTION_SETUP.md`. |
 | `FLYIO_ORG_SLUG` | None | Fly.io organization slug |
 | `MOCKFORGE_CF_MOCKS_URL` | None | Public base of the hosted-mocks Worker (e.g. `https://mocks.mockforge.dev`). With `MOCKFORGE_CF_MOCKS_EDGE_TOKEN`, HTTP/WebSocket/GraphQL hosted mocks without plugins run on Cloudflare Containers; others stay on Fly. See `deploy/cloudflare/hosted-mocks/README.md` |
 | `MOCKFORGE_CF_MOCKS_EDGE_TOKEN` | None | Shared secret the registry sends to the hosted-mocks Worker's admin endpoints; must equal the Worker's `EDGE_TOKEN` |
