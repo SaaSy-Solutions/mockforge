@@ -120,6 +120,9 @@ pub enum AuditEventType {
     PlatformSigningKeyRevoked,
     // Admin actions
     AdminImpersonation,
+    // A site admin cleared the platform Fly spend stop (#1985). Platform
+    // scoped: recorded with org_id=nil.
+    FlySpendStopCleared,
 }
 
 impl AuditEventType {
@@ -198,6 +201,7 @@ impl AuditEventType {
             "platform_signing_key_retired" => Some(Self::PlatformSigningKeyRetired),
             "platform_signing_key_revoked" => Some(Self::PlatformSigningKeyRevoked),
             "admin_impersonation" => Some(Self::AdminImpersonation),
+            "fly_spend_stop_cleared" => Some(Self::FlySpendStopCleared),
             _ => None,
         }
     }
@@ -277,6 +281,7 @@ impl AuditEventType {
             Self::PlatformSigningKeyRetired => "platform_signing_key_retired",
             Self::PlatformSigningKeyRevoked => "platform_signing_key_revoked",
             Self::AdminImpersonation => "admin_impersonation",
+            Self::FlySpendStopCleared => "fly_spend_stop_cleared",
         }
     }
 }
@@ -854,6 +859,7 @@ mod tests {
             AuditEventType::PlatformSigningKeyRetired,
             AuditEventType::PlatformSigningKeyRevoked,
             AuditEventType::AdminImpersonation,
+            AuditEventType::FlySpendStopCleared,
         ];
         for variant in variants {
             let s = variant.as_str();

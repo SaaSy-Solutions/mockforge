@@ -551,17 +551,31 @@ async fn require_site_admin(state: &AppState, user_id: &str) -> ApiResult<Uuid> 
     Ok(user_uuid)
 }
 
-/// Read the platform Fly spend stop (#1985). Site admins only.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FlySpendStopResponse {
+    #[serde(flatten)]
+    pub stop: crate::deployment::fly_capacity::SpendStop,
+    /// The latest trips and clears, newest first.
+    pub history: Vec<crate::deployment::fly_capacity::SpendStopEvent>,
+}
+
+/// Read the platform Fly spend stop and its recent history (#1985). Site
+/// admins only.
 pub async fn get_fly_spend_stop(
     State(state): State<AppState>,
     Extension(user_id): Extension<String>,
-) -> ApiResult<Json<crate::deployment::fly_capacity::SpendStop>> {
+) -> ApiResult<Json<FlySpendStopResponse>> {
     require_site_admin(&state, &user_id).await?;
-    let stop = crate::deployment::fly_capacity::spend_stop(state.db.pool())
+    let pool = state.db.pool();
+    let stop = crate::deployment::fly_capacity::spend_stop(pool)
         .await
         .map_err(ApiError::Database)?
         .ok_or_else(|| ApiError::Internal(anyhow::anyhow!("fly_spend_stop row is missing")))?;
-    Ok(Json(stop))
+    let history = crate::deployment::fly_capacity::spend_stop_history(pool, 20)
+        .await
+        .map_err(ApiError::Database)?;
+    Ok(Json(FlySpendStopResponse { stop, history }))
 }
 
 #[derive(Debug, Serialize)]
@@ -588,6 +602,18 @@ pub async fn clear_fly_spend_stop(
         .map_err(ApiError::Database)?;
     if was_active {
         tracing::warn!(admin_id = %admin, "Fly spend stop cleared by site admin");
+        state
+            .store
+            .record_audit_event(
+                Uuid::nil(),
+                Some(admin),
+                AuditEventType::FlySpendStopCleared,
+                "Fly spend stop cleared; new Fly machines are admitted again".to_string(),
+                Some(serde_json::json!({ "history": "fly_spend_stop_events" })),
+                None,
+                None,
+            )
+            .await;
     }
     Ok(Json(ClearFlySpendStopResponse {
         success: true,
