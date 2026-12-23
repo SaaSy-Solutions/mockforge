@@ -793,6 +793,11 @@ pub async fn redeploy_deployment(
         .map_err(|e| ApiError::Internal(anyhow::anyhow!("Failed to update deployment: {}", e)))?;
     }
 
+    if let Some(new) = request.enforce_auth.filter(|new| *new != deployment.enforce_auth) {
+        record_enforce_auth_change(&state, &headers, org_ctx.org_id, user_id, &deployment, new)
+            .await;
+    }
+
     // The shared runtime reads enforce_auth from the row on each request and
     // rebuilds its router when `updated_at` moves, so the mock stays active
     // and serves its deployed spec with the new setting at once.
@@ -941,6 +946,69 @@ fn applies_auth_in_place(deployment: &HostedMock) -> bool {
     crate::deployment::local_runtime::is_local(deployment)
         && deployment.status() == DeploymentStatus::Active
         && crate::deployment::spec_source::snapshot_is_current(deployment)
+}
+
+/// Record who changed `enforce_auth`, from what to what, in the org audit log
+/// and in the mock's own event log.
+async fn record_enforce_auth_change(
+    state: &AppState,
+    headers: &HeaderMap,
+    org_id: Uuid,
+    user_id: Uuid,
+    deployment: &HostedMock,
+    new: bool,
+) {
+    let change = enforce_auth_change(deployment, user_id, new);
+    let ip_address = headers
+        .get("X-Forwarded-For")
+        .or_else(|| headers.get("X-Real-IP"))
+        .and_then(|h| h.to_str().ok())
+        .map(|s| s.split(',').next().unwrap_or(s).trim());
+    let user_agent = headers.get("User-Agent").and_then(|h| h.to_str().ok());
+    state
+        .store
+        .record_audit_event(
+            org_id,
+            Some(user_id),
+            AuditEventType::DeploymentUpdated,
+            format!("Hosted mock '{}': {}", deployment.name, change.message),
+            Some(change.metadata.clone()),
+            ip_address,
+            user_agent,
+        )
+        .await;
+    log_deployment_event(
+        state.db.runtime_pool(),
+        org_id,
+        deployment.id,
+        "info",
+        change.message,
+        Some(change.metadata),
+    )
+    .await
+    .ok();
+}
+
+struct EnforceAuthChange {
+    message: &'static str,
+    metadata: serde_json::Value,
+}
+
+fn enforce_auth_change(deployment: &HostedMock, actor: Uuid, new: bool) -> EnforceAuthChange {
+    EnforceAuthChange {
+        message: if new {
+            "Auth enforcement turned on"
+        } else {
+            "Auth enforcement turned off"
+        },
+        metadata: serde_json::json!({
+            "deployment_id": deployment.id,
+            "field": "enforce_auth",
+            "old": deployment.enforce_auth,
+            "new": new,
+            "actor_user_id": actor,
+        }),
+    }
 }
 
 /// Rebuild a service-linked deployment from the service's current routes and
@@ -1128,6 +1196,19 @@ mod enforce_auth_change_tests {
         let mut isolated = shared_mock_with_snapshot();
         isolated.metadata_json["hosting_backend"] = serde_json::json!("flyio");
         assert!(!applies_auth_in_place(&isolated));
+    }
+
+    #[test]
+    fn auth_change_records_old_new_and_actor() {
+        let mock = shared_mock_with_snapshot();
+        let actor = Uuid::new_v4();
+        let change = enforce_auth_change(&mock, actor, true);
+        assert_eq!(change.message, "Auth enforcement turned on");
+        assert_eq!(change.metadata["old"], false);
+        assert_eq!(change.metadata["new"], true);
+        assert_eq!(change.metadata["actor_user_id"], serde_json::json!(actor));
+        assert_eq!(change.metadata["deployment_id"], serde_json::json!(mock.id));
+        assert_eq!(enforce_auth_change(&mock, actor, false).message, "Auth enforcement turned off");
     }
 }
 
