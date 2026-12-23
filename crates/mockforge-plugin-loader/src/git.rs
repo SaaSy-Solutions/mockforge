@@ -365,7 +365,7 @@ impl GitPluginLoader {
 
         let branch = head
             .shorthand()
-            .ok_or_else(|| PluginLoaderError::load("Failed to get branch name"))?;
+            .map_err(|_| PluginLoaderError::load("Failed to get branch name"))?;
 
         // Fetch and merge
         let mut remote = repo
@@ -729,5 +729,87 @@ mod tests {
         let debug_str = format!("{:?}", git_ref);
         assert!(debug_str.contains("Tag"));
         assert!(debug_str.contains("v1.0.0"));
+    }
+
+    // ===== Real clone and update against a local repository =====
+
+    /// Commit `name` with `contents` on the source repository's current branch.
+    #[cfg(feature = "git")]
+    fn commit_file(repo: &Repository, name: &str, contents: &str) {
+        let workdir = repo.workdir().expect("source repository has a work tree");
+        std::fs::write(workdir.join(name), contents).expect("write file");
+        let mut index = repo.index().expect("index");
+        index.add_path(Path::new(name)).expect("stage file");
+        index.write().expect("write index");
+        let tree = repo.find_tree(index.write_tree().expect("write tree")).expect("tree");
+        let signature = git2::Signature::now("Test", "test@example.com").expect("signature");
+        let parent = repo.head().ok().and_then(|head| head.peel_to_commit().ok());
+        let parents: Vec<&git2::Commit> = parent.iter().collect();
+        repo.commit(Some("HEAD"), &signature, &signature, name, &tree, &parents)
+            .expect("commit");
+    }
+
+    #[cfg(feature = "git")]
+    #[tokio::test]
+    async fn clones_a_repository_then_pulls_new_commits_on_the_next_load() {
+        let source_dir = tempfile::tempdir().expect("source dir");
+        let cache_dir = tempfile::tempdir().expect("cache dir");
+        let source = Repository::init(source_dir.path()).expect("init source");
+        commit_file(&source, "plugin.toml", "name = \"probe\"\n");
+
+        let loader = GitPluginLoader::new(GitPluginConfig {
+            cache_dir: cache_dir.path().to_path_buf(),
+            shallow_clone: true,
+            include_submodules: false,
+        })
+        .expect("loader");
+        let plugin = GitPluginSource {
+            url: format!("file://{}", source_dir.path().display()),
+            git_ref: GitRef::Default,
+            subdirectory: None,
+        };
+
+        let cloned = loader.clone_from_git(&plugin).await.expect("first load clones");
+        assert!(cloned.join("plugin.toml").exists());
+        assert!(!cloned.join("CHANGELOG.md").exists());
+
+        // A second load of the same source reuses the cache and pulls the
+        // branch, which reads the branch name through `Reference::shorthand`.
+        commit_file(&source, "CHANGELOG.md", "new\n");
+        let updated = loader.clone_from_git(&plugin).await.expect("second load pulls");
+        assert_eq!(updated, cloned);
+        assert_eq!(
+            std::fs::read_to_string(updated.join("CHANGELOG.md")).expect("pulled file"),
+            "new\n"
+        );
+    }
+
+    #[cfg(feature = "git")]
+    #[tokio::test]
+    async fn checks_out_a_tag_and_a_subdirectory() {
+        let source_dir = tempfile::tempdir().expect("source dir");
+        let cache_dir = tempfile::tempdir().expect("cache dir");
+        let source = Repository::init(source_dir.path()).expect("init source");
+        std::fs::create_dir(source_dir.path().join("plugins")).expect("mkdir");
+        commit_file(&source, "plugins/one.toml", "v1\n");
+        let head = source.head().expect("head").peel_to_commit().expect("commit");
+        source.tag_lightweight("v1.0.0", head.as_object(), false).expect("tag");
+        commit_file(&source, "plugins/one.toml", "v2\n");
+
+        let loader = GitPluginLoader::new(GitPluginConfig {
+            cache_dir: cache_dir.path().to_path_buf(),
+            shallow_clone: false,
+            include_submodules: false,
+        })
+        .expect("loader");
+        let plugin = GitPluginSource {
+            url: format!("file://{}", source_dir.path().display()),
+            git_ref: GitRef::Tag("v1.0.0".to_string()),
+            subdirectory: Some("plugins".to_string()),
+        };
+
+        let path = loader.clone_from_git(&plugin).await.expect("tagged load");
+        assert!(path.ends_with("plugins"));
+        assert_eq!(std::fs::read_to_string(path.join("one.toml")).expect("file"), "v1\n");
     }
 }

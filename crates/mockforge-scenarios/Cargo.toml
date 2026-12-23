@@ -56,7 +56,7 @@ tar = "0.4"
 # Git repository cloning. Round 31 (#79 / Srikanth): `vendored-openssl`
 # statically links a known-good OpenSSL into libgit2-sys/libssh2-sys so
 # the released binary doesn't depend on the system libssl at runtime.
-git2 = { version = "0.19", default-features = false, features = ["https", "ssh", "ssh_key_from_memory", "vendored-openssl"], optional = true }
+git2 = { version = "0.22", default-features = false, features = ["https", "ssh", "vendored-openssl"], optional = true }
 
 # Progress tracking
 indicatif = "0.17"
