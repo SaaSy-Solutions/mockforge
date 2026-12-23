@@ -374,6 +374,8 @@ POST /api/v1/workspaces/{workspace_id}/promotions/{promotion_id}/approve session
 POST /api/v1/workspaces/{workspace_id}/promotions/{promotion_id}/reject session-only
 POST /api/v1/admin/organizations/{org_id}/ai-reservations/{reservation_id}/reconcile session-only
 PUT /api/v1/admin/organizations/{org_id}/billing-exempt session-only
+GET /api/v1/admin/fly/spend-stop session-only
+DELETE /api/v1/admin/fly/spend-stop session-only
 POST /api/v1/admin/plugins/{name}/verify session-only
 POST /api/v1/admin/plugins/{name}/takedown session-only
 POST /api/v1/admin/plugins/{name}/restore session-only

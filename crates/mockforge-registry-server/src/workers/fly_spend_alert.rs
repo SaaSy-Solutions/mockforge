@@ -16,7 +16,8 @@
 //! What this worker is NOT:
 //!   - It is not the source of truth for billing reconciliation.
 //!   - It is not a hard cap (those are in `router.rs` via [[#450 cost ceiling]]).
-//!   - It does not stop deployments — Fly suspension is out of scope here.
+//!   - It does not stop deployments. The platform spend stop below refuses
+//!     new Fly machines; it never stops running ones.
 //!
 //! What it IS:
 //!   - A daily idempotent email to the org owner the *first* time we see the
@@ -26,6 +27,15 @@
 //! Idempotency is via `usage_alerts(org_id, metric, period_start, threshold_pct)`
 //! UNIQUE — `try_insert` returns `None` for the second-and-later run of the
 //! same calendar month, so re-running the worker on any cadence is safe.
+//!
+//! ## Platform spend stop (#1985)
+//!
+//! Separately, every [`SPEND_STOP_INTERVAL`] the worker estimates the
+//! platform's month-to-date Fly compute across every org, counting only rows
+//! that run on Fly, including machines deleted earlier this month. When the
+//! estimate reaches `MOCKFORGE_FLY_SPEND_STOP_USD` it sets the persistent
+//! spend stop (see [`crate::deployment::fly_capacity`]): no new Fly machine is
+//! created until a site admin clears it, and existing mocks keep running.
 
 use std::time::Duration;
 
@@ -34,6 +44,7 @@ use tracing::{debug, error, info, warn};
 use uuid::Uuid;
 
 use crate::{
+    deployment::fly_capacity,
     email::EmailService,
     models::{DeploymentStatus, HostedMock, Organization, Plan, UsageAlert, User},
     AppState,
@@ -52,6 +63,7 @@ pub fn start_fly_spend_alert_worker(state: AppState) {
         .filter(|n| *n >= 60)
         .unwrap_or(DEFAULT_INTERVAL_SECS);
 
+    let stop_state = state.clone();
     tokio::spawn(async move {
         let mut interval = tokio::time::interval(Duration::from_secs(interval_secs));
         // Skip the immediate first tick so we don't bombard a fresh boot.
@@ -64,7 +76,133 @@ pub fn start_fly_spend_alert_worker(state: AppState) {
         }
     });
 
+    let ceiling = spend_stop_ceiling_cents();
+    tokio::spawn(async move {
+        let Some(ceiling_cents) = ceiling else {
+            warn!("{SPEND_STOP_ENV} is off: no platform Fly spend stop");
+            return;
+        };
+        // Runs on boot too: a replica that starts after a spike should stop it.
+        let mut interval = tokio::time::interval(SPEND_STOP_INTERVAL);
+        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            interval.tick().await;
+            if let Err(e) = check_spend_stop(stop_state.db.pool(), ceiling_cents, Utc::now()).await
+            {
+                error!("fly_spend_alert: spend stop check failed: {e:?}");
+            }
+        }
+    });
+
     info!("Fly spend alert worker started (every {interval_secs}s)");
+}
+
+/// Env var holding the platform month-to-date Fly compute ceiling, in USD.
+pub const SPEND_STOP_ENV: &str = "MOCKFORGE_FLY_SPEND_STOP_USD";
+/// Ceiling used when the env var is unset or invalid: $250. At the default
+/// 25-machine ceiling the estimate grows about $4 an hour, so this trips in
+/// under three days of a full fleet, long before a month's bill can surprise.
+pub const DEFAULT_SPEND_STOP_CENTS: i64 = 25_000;
+const SPEND_STOP_INTERVAL: Duration = Duration::from_secs(15 * 60);
+
+/// The spend stop ceiling in cents, `None` when explicitly turned off.
+fn spend_stop_ceiling_cents() -> Option<i64> {
+    parse_spend_stop_cents(std::env::var(SPEND_STOP_ENV).ok().as_deref())
+}
+
+fn parse_spend_stop_cents(raw: Option<&str>) -> Option<i64> {
+    let Some(raw) = raw.map(str::trim).filter(|value| !value.is_empty()) else {
+        return Some(DEFAULT_SPEND_STOP_CENTS);
+    };
+    if raw.eq_ignore_ascii_case("off") {
+        return None;
+    }
+    match raw.parse::<f64>() {
+        Ok(usd) if usd.is_finite() && usd > 0.0 && usd < 1e12 => Some((usd * 100.0).ceil() as i64),
+        _ => {
+            error!(
+                value = raw,
+                "{SPEND_STOP_ENV} is not a positive dollar amount or \"off\"; using the $250 default"
+            );
+            Some(DEFAULT_SPEND_STOP_CENTS)
+        }
+    }
+}
+
+/// Estimate the platform's month-to-date Fly compute and set the spend stop
+/// when it reaches `ceiling_cents`. Returns true when this call set it.
+pub async fn check_spend_stop(
+    pool: &sqlx::PgPool,
+    ceiling_cents: i64,
+    now: DateTime<Utc>,
+) -> Result<bool, sqlx::Error> {
+    let Some(period_start) = period_start_of(now) else {
+        return Ok(false);
+    };
+    // Owner pool: a platform total spans every org. Deleted rows count for the
+    // part of this month they ran.
+    let deployments = sqlx::query_as::<_, HostedMock>(
+        "SELECT * FROM hosted_mocks WHERE (metadata_json->>'hosting_backend' = 'flyio' OR metadata_json->>'backend' = 'flyio' OR metadata_json ? 'flyio_machine_id') AND (deleted_at IS NULL OR deleted_at >= $1)",
+    )
+    .bind(period_start)
+    .fetch_all(pool)
+    .await?;
+    let estimate_cents = estimate_platform_spend_cents(&deployments, period_start, now);
+    if estimate_cents < ceiling_cents {
+        return Ok(false);
+    }
+    let tripped = fly_capacity::trip_spend_stop(pool, estimate_cents, ceiling_cents).await?;
+    if tripped {
+        let estimate = format_dollars(estimate_cents);
+        let ceiling = format_dollars(ceiling_cents);
+        error!(
+            alert = "fly_spend_stop_tripped",
+            estimate_cents,
+            ceiling_cents,
+            "OPS ALERT: Fly spend stop set: month-to-date Fly compute estimate reached the ceiling; new Fly machines are refused"
+        );
+        fly_capacity::notify_ops(
+            "fly_spend_stop_tripped",
+            "Fly spend stop set: new hosted mocks on Fly are refused",
+            format!(
+                "The month-to-date Fly compute estimate is {estimate}, at or above {SPEND_STOP_ENV} ({ceiling}). New Fly machines are refused with HTTP 503; existing mocks keep running. Raise the ceiling or wait for the new month, then clear the stop with DELETE /api/v1/admin/fly/spend-stop. Clearing while the estimate is still above the ceiling sets it again at the next check."
+            ),
+        );
+    }
+    Ok(tripped)
+}
+
+/// Month-to-date compute estimate across Fly deployments. Unlike
+/// [`estimate_org_spend_cents`] it counts machines deleted this month for the
+/// hours they existed, and rounds each machine's partial hour up.
+fn estimate_platform_spend_cents(
+    deployments: &[HostedMock],
+    period_start: DateTime<Utc>,
+    now: DateTime<Utc>,
+) -> i64 {
+    let mut total: i64 = 0;
+    for d in deployments {
+        let end = match d.deleted_at {
+            Some(deleted) => deleted.min(now),
+            None => match d.status() {
+                DeploymentStatus::Stopped | DeploymentStatus::Failed => continue,
+                _ => now,
+            },
+        };
+        let start = d.created_at.max(period_start);
+        if start >= end {
+            continue;
+        }
+        let seconds = (end - start).num_seconds();
+        let hours = seconds / 3600 + i64::from(seconds % 3600 != 0);
+        total = total.saturating_add(hours.saturating_mul(hourly_rate_cents(&d.instance_type)));
+    }
+    total
+}
+
+fn period_start_of(now: DateTime<Utc>) -> Option<DateTime<Utc>> {
+    let date = NaiveDate::from_ymd_opt(now.year(), now.month(), 1)?;
+    Some(DateTime::<Utc>::from_naive_utc_and_offset(date.and_hms_opt(0, 0, 0)?, Utc))
 }
 
 /// One pass over every org that has at least one hosted-mock row. Inserts
@@ -397,6 +535,46 @@ mod tests {
         assert_eq!(format_dollars(5), "$0.05");
         assert_eq!(format_dollars(2900), "$29.00");
         assert_eq!(format_dollars(8064), "$80.64");
+    }
+
+    #[test]
+    fn spend_stop_defaults_to_250_dollars_and_only_off_disables_it() {
+        assert_eq!(parse_spend_stop_cents(None), Some(25_000));
+        assert_eq!(parse_spend_stop_cents(Some("")), Some(25_000));
+        assert_eq!(parse_spend_stop_cents(Some("400")), Some(40_000));
+        assert_eq!(parse_spend_stop_cents(Some("12.5")), Some(1_250));
+        assert_eq!(parse_spend_stop_cents(Some("OFF")), None);
+        // Typos and non-positive values keep the default instead of lifting it.
+        assert_eq!(parse_spend_stop_cents(Some("0")), Some(25_000));
+        assert_eq!(parse_spend_stop_cents(Some("-5")), Some(25_000));
+        assert_eq!(parse_spend_stop_cents(Some("nan")), Some(25_000));
+        assert_eq!(parse_spend_stop_cents(Some("lots")), Some(25_000));
+    }
+
+    #[test]
+    fn platform_estimate_counts_deleted_machines_for_their_hours_this_month() {
+        let period = Utc.with_ymd_and_hms(2026, 5, 1, 0, 0, 0).unwrap();
+        let now = period + chrono::Duration::hours(100);
+        let running = mk_deployment("shared-cpu-1x", period, "active", None);
+        // Deleted after 10 hours: those hours were billed.
+        let deleted = mk_deployment(
+            "shared-cpu-1x",
+            period,
+            "deleting",
+            Some(period + chrono::Duration::hours(10)),
+        );
+        let stopped = mk_deployment("shared-cpu-1x", period, "stopped", None);
+        // A partial hour rounds up.
+        let fresh =
+            mk_deployment("shared-cpu-1x", now - chrono::Duration::minutes(5), "active", None);
+        let spend = estimate_platform_spend_cents(&[running, deleted, stopped, fresh], period, now);
+        assert_eq!(spend, (100 + 10 + 1) * 16);
+    }
+
+    #[test]
+    fn period_start_is_midnight_utc_on_day_one() {
+        let now = Utc.with_ymd_and_hms(2026, 12, 23, 15, 4, 5).unwrap();
+        assert_eq!(period_start_of(now), Some(Utc.with_ymd_and_hms(2026, 12, 1, 0, 0, 0).unwrap()));
     }
 
     #[test]
