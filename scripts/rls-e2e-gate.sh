@@ -538,6 +538,10 @@ cmd_test() {
 # NOBYPASSRLS role. They share platform-wide state, hence one thread.
 cmd_fly_limits() {
   require_tools
+  # A running registry server's deployer would race these tests.
+  if curl -sfS "http://localhost:${REGISTRY_PORT}/health" >/dev/null 2>&1; then
+    die "a registry-server is up on :${REGISTRY_PORT}; its deployer races these tests. Stop it first"
+  fi
   log "Running hosted mock Fly limit tests with APP_DATABASE_URL on $APP_ROLE"
   TEST_DATABASE_URL="$OWNER_URL" APP_DATABASE_URL="$APP_URL" \
     cargo test --locked -p mockforge-registry-server --lib fly_limit_tests \
@@ -613,11 +617,15 @@ cmd_all() {
   cmd_up
   start_evidence
   cmd_test || rc=$?
-  cmd_fly_limits || rc=$?
   if [ "$rc" -ne 0 ]; then
     log "E2E failed under RLS — dumping server log tail"
     tail -200 "$SERVER_LOG" || true
   fi
+  # The server's deployer polls pending rows and would race the Fly limit
+  # tests' fixtures, so stop it first. stop_server is idempotent: cmd_down in
+  # the EXIT trap still tears the stack down.
+  stop_server || rc=$?
+  cmd_fly_limits || rc=$?
   return "$rc"
 }
 
