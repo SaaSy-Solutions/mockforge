@@ -79,7 +79,7 @@ prost-types = "0.14"
 bytes = { workspace = true }
 notify = "8.2"
 # JavaScript runtime for scripting (optional — gate behind "scripting" feature)
-rquickjs = { version = "0.9", features = ["macro", "classes"], optional = true }
+rquickjs = { version = "0.15", features = ["macro", "classes"], optional = true }
 # Cron expression parsing for scheduled events
 cron = "0.15"
 # JSON Schema generation (optional, for schema crate)
