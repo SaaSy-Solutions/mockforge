@@ -1,10 +1,16 @@
-import { describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   CHUNK_RELOAD_GUARD_MS,
   installChunkReloadHandler,
   isChunkLoadError,
+  isReloadPending,
   reloadForStaleChunk,
+  resetReloadPendingForTests,
 } from '../chunkReload';
+
+beforeEach(() => {
+  resetReloadPendingForTests();
+});
 
 function memoryStorage() {
   const values = new Map<string, string>();
@@ -38,8 +44,10 @@ describe('reloadForStaleChunk', () => {
     let now = 1_000_000;
     const deps = { storage, reload, now: () => now };
 
+    expect(isReloadPending()).toBe(false);
     expect(reloadForStaleChunk(deps)).toBe(true);
     expect(reload).toHaveBeenCalledTimes(1);
+    expect(isReloadPending()).toBe(true);
 
     // After the reload the chunk is still missing: no second reload.
     now += 5_000;
@@ -62,6 +70,7 @@ describe('reloadForStaleChunk', () => {
     };
     expect(reloadForStaleChunk({ storage, reload })).toBe(false);
     expect(reload).not.toHaveBeenCalled();
+    expect(isReloadPending()).toBe(false);
   });
 
   it('treats a guard timestamp from the future or garbage as no guard', () => {

@@ -31,6 +31,24 @@ export interface ChunkReloadDeps {
   reload?: () => void;
 }
 
+// Set once a reload is under way, for the rest of this page's life.
+let reloadPending = false;
+
+/**
+ * Whether this page is reloading to fetch the current build. Errors thrown
+ * meanwhile are fallout of the missing chunk: after the preloadError handler
+ * cancels Vite's rethrow, the import resolves to undefined and the lazy
+ * wrapper throws a TypeError that names no chunk.
+ */
+export function isReloadPending(): boolean {
+  return reloadPending;
+}
+
+/** Test hook: forget a reload that a mocked `reload` never performed. */
+export function resetReloadPendingForTests(): void {
+  reloadPending = false;
+}
+
 /**
  * Reload the page to fetch the current build, unless this tab already did so
  * within the guard window. Returns whether a reload was started.
@@ -49,6 +67,7 @@ export function reloadForStaleChunk(deps: ChunkReloadDeps = {}): boolean {
     // Without storage there is no loop guard, so do not reload on our own.
     return false;
   }
+  reloadPending = true;
   reload();
   return true;
 }

@@ -4,7 +4,7 @@ import type { ReactNode } from 'react';
 import { Button } from '../ui/DesignSystem';
 import { AlertTriangle, Home, RotateCcw } from 'lucide-react';
 import { reportError } from '../../services/errorReporting';
-import { isChunkLoadError, reloadForStaleChunk } from '../../utils/chunkReload';
+import { isChunkLoadError, isReloadPending, reloadForStaleChunk } from '../../utils/chunkReload';
 
 interface FallbackProps {
   error: Error;
@@ -32,13 +32,16 @@ export class ErrorBoundary extends Component<Props, State> {
   }
 
   static getDerivedStateFromError(error: Error): State {
-    return { hasError: true, error };
+    // Show the loading state from the first render while a reload is under
+    // way, so the generic error never flashes.
+    return { hasError: true, error, reloading: isReloadPending() };
   }
 
   componentDidCatch(error: Error, errorInfo: React.ErrorInfo) {
     // React.lazy keeps the rejected import, so only a reload can load the
-    // page. The reload is guarded so a missing chunk cannot loop.
-    if (isChunkLoadError(error) && reloadForStaleChunk()) {
+    // page. The reload is guarded so a missing chunk cannot loop. Errors
+    // while a reload is pending are its fallout: not logged or reported.
+    if (isReloadPending() || (isChunkLoadError(error) && reloadForStaleChunk())) {
       this.setState({ reloading: true });
       return;
     }
