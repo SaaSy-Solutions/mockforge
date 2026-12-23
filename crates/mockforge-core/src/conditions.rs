@@ -6,7 +6,9 @@
 use jsonpath::Selector;
 use roxmltree::{Document, Node};
 use serde_json::Value;
+use std::cell::Cell;
 use std::collections::HashMap;
+use std::sync::Once;
 use std::time::{Duration, Instant};
 use thiserror::Error;
 use tracing::debug;
@@ -330,15 +332,39 @@ pub fn find_jsonpath<'a>(query: &str, value: &'a Value) -> Result<Vec<&'a Value>
     }
     let find =
         || Selector::new(query).map(|selector| selector.find(value).collect::<Vec<&Value>>());
-    // The message a panic prints is said by the error instead.
-    let hook = std::panic::take_hook();
-    std::panic::set_hook(Box::new(|_| {}));
+    quiet_jsonpath_panics();
+    RUNNING_JSONPATH.with(|running| running.set(true));
     let answered = std::panic::catch_unwind(std::panic::AssertUnwindSafe(find));
-    std::panic::set_hook(hook);
+    RUNNING_JSONPATH.with(|running| running.set(false));
     match answered {
         Ok(Ok(found)) => Ok(found),
         _ => Err(ConditionError::InvalidJsonPath(query.to_string())),
     }
+}
+
+thread_local! {
+    /// Whether this thread is running a JSONPath query in `find_jsonpath`
+    static RUNNING_JSONPATH: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Keep the message of a panic `find_jsonpath` catches from being printed:
+/// the error says it instead.
+///
+/// The panic hook is process-wide, so it is wrapped once, never swapped per
+/// query. Swapping it per query raced: two threads evaluating at once could
+/// leave the silent hook installed, and every later panic in the process
+/// went unreported (#1972). The wrapper stays quiet only on a thread that is
+/// running a query, and passes every other panic to the hook it wrapped.
+fn quiet_jsonpath_panics() {
+    static WRAPPED: Once = Once::new();
+    WRAPPED.call_once(|| {
+        let previous = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            if !RUNNING_JSONPATH.with(Cell::get) {
+                previous(info);
+            }
+        }));
+    });
 }
 
 /// Evaluate JSONPath query
@@ -827,5 +853,47 @@ mod tests {
         assert_eq!(evaluate_condition_within("operation=op", &context, None), Ok(true));
         let mut empty = ConditionBudget::new(0, Duration::ZERO);
         assert_eq!(evaluate_condition_within("  ", &context, Some(&mut empty)), Ok(true));
+    }
+
+    /// The query that panics runs on many threads at once, as it does when
+    /// tenants' rules are evaluated for concurrent responses. However the
+    /// threads interleave, the process's panic hook is left as it was: a
+    /// panic anywhere else still reaches it, and is not swallowed (#1972).
+    #[test]
+    fn concurrent_evaluations_leave_the_panic_hook_installed() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::Arc;
+
+        const PROBE: &str = "conditions panic-hook probe";
+        static PROBED: AtomicBool = AtomicBool::new(false);
+
+        let previous: Arc<dyn Fn(&std::panic::PanicHookInfo<'_>) + Send + Sync> =
+            Arc::from(std::panic::take_hook());
+        let forward = Arc::clone(&previous);
+        std::panic::set_hook(Box::new(move |info| {
+            if info.payload().downcast_ref::<&str>() == Some(&PROBE) {
+                PROBED.store(true, Ordering::SeqCst);
+            } else {
+                forward(info);
+            }
+        }));
+
+        let body = json!({"items": [{"price": 5}, {"price": 15}]});
+        std::thread::scope(|scope| {
+            for _ in 0..16 {
+                scope.spawn(|| {
+                    for _ in 0..200 {
+                        assert!(find_jsonpath("$.items[?($.price < 10)]", &body).is_err());
+                    }
+                });
+            }
+        });
+
+        PROBED.store(false, Ordering::SeqCst);
+        let probed = std::panic::catch_unwind(|| std::panic::panic_any(PROBE));
+        assert!(probed.is_err());
+        let reached = PROBED.load(Ordering::SeqCst);
+        std::panic::set_hook(Box::new(move |info| previous(info)));
+        assert!(reached, "a panic after the evaluations did not reach the installed hook");
     }
 }
