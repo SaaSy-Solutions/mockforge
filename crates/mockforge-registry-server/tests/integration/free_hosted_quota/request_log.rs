@@ -4,6 +4,7 @@ use super::hosted_overrides::{provision, tiers_document};
 use super::*;
 use mockforge_registry_server::hosted_capture;
 use mockforge_registry_server::middleware::rate_limit::RateLimiterState;
+use mockforge_registry_server::models::HostedMock;
 use mockforge_registry_server::redis::RedisPool;
 
 /// Wait until the request log holds `count` requests of the deployment.
@@ -382,4 +383,117 @@ async fn a_flood_past_the_rate_limit_takes_a_few_entries_in_the_request_log() {
     .unwrap();
     assert_eq!(counted, (300, 300 - refused, refused));
     assert_eq!(requests(&state, org.id).await, 300);
+}
+
+/// A machine that reads each request and answers it with a body cut short
+/// of its length: it served the request, and the registry could not pass
+/// its answer on.
+async fn machine_cut_short() -> (String, tokio::task::JoinHandle<()>) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let task = tokio::spawn(async move {
+        loop {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = [0_u8; 4096];
+            let _ = socket.read(&mut request).await;
+            let _ = socket.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 100\r\n\r\nshort").await;
+        }
+    });
+    (url, task)
+}
+
+/// A deployment served by a machine at `machine`
+async fn machine_hosted(state: &AppState, org: &Organization, machine: &str) -> HostedMock {
+    let id = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO hosted_mocks (id, org_id, name, slug, status, config_json, metadata_json, internal_url)
+         VALUES ($1, $2, 'Machine fixture', $3, 'active', '{}'::jsonb, '{}'::jsonb, $4)",
+    )
+    .bind(id)
+    .bind(org.id)
+    .bind(format!("machine-{}", id.simple()))
+    .bind(machine)
+    .execute(state.db.pool())
+    .await
+    .unwrap();
+    sqlx::query_as::<_, HostedMock>("SELECT * FROM hosted_mocks WHERE id = $1")
+        .bind(id)
+        .fetch_one(state.db.pool())
+        .await
+        .unwrap()
+}
+
+/// A machine that was sent a request records it itself and ships the record
+/// here, even when the registry could not pass its answer on. The registry
+/// recorded a refusal of its own too, so the log had two entries for one
+/// request (#1972). Now the machine's record is the only one, and the
+/// quota counts the request once. A machine that could not be reached has
+/// no record, so the registry's refusal is the one entry.
+#[tokio::test]
+#[ignore = "requires isolated Postgres and local HTTP listeners"]
+async fn a_request_a_machine_was_sent_is_in_the_log_once() {
+    let state = state_with_request_log().await;
+    let org = organization(&state, Plan::Free).await;
+    set_limit(&state, &org, 100).await;
+    let (machine, _machine) = machine_cut_short().await;
+    let served = machine_hosted(&state, &org, &machine).await;
+    let closed = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let unreachable = format!("http://{}", closed.local_addr().unwrap());
+    drop(closed);
+    let down = machine_hosted(&state, &org, &unreachable).await;
+    let proxy = serve(MultitenantRouter::create_router().with_state(state.clone())).await;
+    let client = reqwest::Client::new();
+
+    let cut_short = client
+        .get(format!("{}/mocks/{}/{}/users/1", proxy.url, org.id, served.slug))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(cut_short.status(), StatusCode::BAD_GATEWAY);
+    let not_reached = client
+        .get(format!("{}/mocks/{}/{}/users/1", proxy.url, org.id, down.slug))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(not_reached.status(), StatusCode::BAD_GATEWAY);
+
+    // The unreached machine's request is the registry's to record.
+    wait_for_log(&state, down.id, 1).await;
+    assert_eq!(
+        request_log(&state, down.id).await,
+        vec![("GET".to_string(), "/users/1".to_string(), 502, Some("bad_gateway".to_string()))]
+    );
+    // The served one is not: the registry wrote nothing of it.
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    assert!(request_log(&state, served.id).await.is_empty());
+
+    // The machine's own record arrives, and is the request's one entry.
+    let shipped = hosted_capture::HostedCaptureEvent {
+        capture_id: Uuid::new_v4().to_string(),
+        deployment_id: served.id,
+        workspace_id: served.workspace_id,
+        org_id: org.id,
+        method: "GET".to_string(),
+        path: "/users/1".to_string(),
+        query: None,
+        status: 200,
+        latency_ms: 1,
+        request_headers: "{}".to_string(),
+        response_headers: "{}".to_string(),
+        request_body: None,
+        response_body: None,
+        response_size_bytes: 5,
+        occurred_at: chrono::Utc::now(),
+        source: "machine".to_string(),
+        refused_requests: 0,
+    };
+    hosted_capture::persist_event(state.db.runtime_pool(), shipped).await.unwrap();
+    assert_eq!(
+        request_log(&state, served.id).await,
+        vec![("GET".to_string(), "/users/1".to_string(), 200, None)]
+    );
+
+    // Each request was counted once.
+    assert_eq!(requests(&state, org.id).await, 2);
 }

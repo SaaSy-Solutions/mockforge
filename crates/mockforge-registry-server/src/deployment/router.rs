@@ -337,7 +337,9 @@ struct Admitted<'a> {
 /// and ships the record here, so a record made here as well would be a
 /// second entry for the same request. Of a machine's requests only a
 /// refusal is recorded here, since the registry refused it before the
-/// machine saw it and the machine has no record of it.
+/// machine saw it and the machine has no record of it. An answer that
+/// failed after the machine was sent the request is not a refusal: the
+/// machine may have recorded it (#1972).
 #[allow(clippy::too_many_arguments)]
 async fn serve_admitted(
     state: &AppState,
@@ -386,7 +388,7 @@ async fn serve_admitted(
             )
             .await
         }
-        Ok(()) => serve_from_machine(
+        Ok(()) => match serve_from_machine(
             deployment,
             method.clone(),
             headers,
@@ -396,7 +398,15 @@ async fn serve_admitted(
             limits.max_body_bytes,
         )
         .await
-        .map(|response| (response, None)),
+        {
+            Ok(response) => Ok((response, None)),
+            Err(MachineFailure::Before(refused)) => Err(refused),
+            // The machine was sent the request, and may have served and
+            // recorded it before the registry gave up on its answer. Its
+            // record is the request's entry in the log: one made here as
+            // well would be a second (#1972).
+            Err(MachineFailure::After(refused)) => Ok((refused.into_response(), None)),
+        },
     };
     let refused = served.is_err();
     let (response, request_body) = match served {
@@ -486,6 +496,19 @@ fn carries_management_token(deployment: &HostedMock, headers: &HeaderMap) -> boo
         .is_some_and(|expected| constant_time_eq(presented.as_bytes(), expected.as_bytes()))
 }
 
+/// Why a machine's answer could not be passed on
+#[derive(Debug, Clone, Copy)]
+enum MachineFailure {
+    /// The request never reached the machine, which has no record of it
+    Before(Refused),
+    /// The request was sent to the machine, which may have served and
+    /// recorded it: its answer did not come back in time, or in full
+    After(Refused),
+}
+
+/// How long the registry waits for a machine's answer
+const MACHINE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+
 /// Answer from the deployment's own machine.
 #[allow(clippy::too_many_arguments)]
 async fn serve_from_machine(
@@ -496,17 +519,15 @@ async fn serve_from_machine(
     path: &str,
     query: Option<&str>,
     max_body_bytes: usize,
-) -> Result<Response, Refused> {
+) -> Result<Response, MachineFailure> {
     // Prefer internal_url for Fly.io internal routing.
     let base_url = deployment
         .internal_url
         .as_ref()
         .or(deployment.deployment_url.as_ref())
-        .ok_or(Refused::UNAVAILABLE)?;
+        .ok_or(MachineFailure::Before(Refused::UNAVAILABLE))?;
     let target_url = build_target_url(base_url, path, query);
-    proxy_request(method, headers, body, &target_url, max_body_bytes)
-        .await
-        .map_err(Refused::with_status)
+    proxy_request(method, headers, body, &target_url, max_body_bytes, MACHINE_TIMEOUT).await
 }
 
 async fn capture_request_body(
@@ -632,7 +653,10 @@ async fn proxy_request(
     body: axum::body::Body,
     target_url: &str,
     max_body_bytes: usize,
-) -> Result<Response, StatusCode> {
+    timeout: std::time::Duration,
+) -> Result<Response, MachineFailure> {
+    let before = |status| MachineFailure::Before(Refused::with_status(status));
+    let after = |status| MachineFailure::After(Refused::with_status(status));
     let client = reqwest::Client::new();
 
     // Fast-path: reject obvious oversize bodies before reading them
@@ -647,7 +671,7 @@ async fn proxy_request(
                 declared,
                 max_body_bytes
             );
-            return Err(StatusCode::PAYLOAD_TOO_LARGE);
+            return Err(before(StatusCode::PAYLOAD_TOO_LARGE));
         }
     }
 
@@ -657,7 +681,7 @@ async fn proxy_request(
         Ok(b) => b,
         Err(e) => {
             tracing::warn!("Proxy body read failed (cap={} bytes): {}", max_body_bytes, e);
-            return Err(StatusCode::PAYLOAD_TOO_LARGE);
+            return Err(before(StatusCode::PAYLOAD_TOO_LARGE));
         }
     };
 
@@ -687,10 +711,10 @@ async fn proxy_request(
             req
         }
         "DELETE" => client.delete(target_url),
-        _ => return Err(StatusCode::METHOD_NOT_ALLOWED),
+        _ => return Err(before(StatusCode::METHOD_NOT_ALLOWED)),
     };
 
-    let mut request = request_builder.timeout(std::time::Duration::from_secs(30));
+    let mut request = request_builder.timeout(timeout);
 
     // Forward relevant headers
     for header_name in ["accept", "content-type", "authorization", "x-request-id"] {
@@ -701,9 +725,18 @@ async fn proxy_request(
         }
     }
 
+    // A request that could not be built, or whose connection could not be
+    // made, never reached the machine. Any other failure came after it was
+    // sent: the machine may have served it.
     let response = request.send().await.map_err(|e| {
         tracing::error!("Failed to proxy request to {}: {}", target_url, e);
-        StatusCode::BAD_GATEWAY
+        if e.is_builder() || e.is_connect() {
+            before(StatusCode::BAD_GATEWAY)
+        } else if e.is_timeout() {
+            after(StatusCode::GATEWAY_TIMEOUT)
+        } else {
+            after(StatusCode::BAD_GATEWAY)
+        }
     })?;
 
     // Convert response
@@ -723,7 +756,11 @@ async fn proxy_request(
 
     let resp_body = response.bytes().await.map_err(|e| {
         tracing::error!("Failed to read proxy response body: {}", e);
-        StatusCode::BAD_GATEWAY
+        if e.is_timeout() {
+            after(StatusCode::GATEWAY_TIMEOUT)
+        } else {
+            after(StatusCode::BAD_GATEWAY)
+        }
     })?;
 
     let mut response_builder = Response::builder().status(status);
@@ -733,7 +770,7 @@ async fn proxy_request(
 
     response_builder.body(axum::body::Body::from(resp_body.to_vec())).map_err(|e| {
         tracing::error!("Failed to build proxy response: {}", e);
-        StatusCode::INTERNAL_SERVER_ERROR
+        after(StatusCode::INTERNAL_SERVER_ERROR)
     })
 }
 
@@ -1295,6 +1332,75 @@ mod tests {
             "mock_rps_limit": 100,
         }));
         assert_eq!(limits.max_body_bytes, usize::MAX);
+    }
+
+    /// A machine that accepts a connection and answers it with `answer`, or
+    /// holds it open without answering when `answer` is `None`.
+    async fn machine(answer: Option<&'static [u8]>) -> (String, tokio::task::JoinHandle<()>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let task = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = [0_u8; 4096];
+            let _ = socket.read(&mut request).await;
+            match answer {
+                Some(answer) => {
+                    socket.write_all(answer).await.unwrap();
+                    // Closed with the body short of its length.
+                }
+                None => tokio::time::sleep(std::time::Duration::from_secs(60)).await,
+            }
+        });
+        (url, task)
+    }
+
+    async fn ask(url: &str, timeout: std::time::Duration) -> Result<Response, MachineFailure> {
+        proxy_request(
+            Method::GET,
+            HeaderMap::new(),
+            axum::body::Body::empty(),
+            &format!("{url}/users/1"),
+            1024,
+            timeout,
+        )
+        .await
+    }
+
+    /// A machine that was sent the request may have served and recorded it,
+    /// though its answer never came back: a timeout, or a body cut short, is
+    /// not a refusal the registry records (#1972). A machine that could not
+    /// be reached has no record, so that one is.
+    #[tokio::test]
+    async fn a_machine_failure_says_whether_the_machine_was_sent_the_request() {
+        let (silent, task) = machine(None).await;
+        match ask(&silent, std::time::Duration::from_millis(200)).await {
+            Err(MachineFailure::After(refused)) => {
+                assert_eq!(refused.status, StatusCode::GATEWAY_TIMEOUT)
+            }
+            other => panic!("a timeout after sending: {:?}", other.map(|r| r.status())),
+        }
+        task.abort();
+
+        let (cut_short, task) =
+            machine(Some(b"HTTP/1.1 200 OK\r\ncontent-length: 100\r\n\r\nshort")).await;
+        match ask(&cut_short, std::time::Duration::from_secs(5)).await {
+            Err(MachineFailure::After(refused)) => {
+                assert_eq!(refused.status, StatusCode::BAD_GATEWAY)
+            }
+            other => panic!("a body cut short: {:?}", other.map(|r| r.status())),
+        }
+        task.await.unwrap();
+
+        let closed = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let unreachable = format!("http://{}", closed.local_addr().unwrap());
+        drop(closed);
+        match ask(&unreachable, std::time::Duration::from_secs(5)).await {
+            Err(MachineFailure::Before(refused)) => {
+                assert_eq!(refused.status, StatusCode::BAD_GATEWAY)
+            }
+            other => panic!("a machine not reached: {:?}", other.map(|r| r.status())),
+        }
     }
 
     #[tokio::test]
