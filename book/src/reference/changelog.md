@@ -1,5 +1,13 @@
 ## [Unreleased]
 
+### Fixed
+
+- **[Cloud][DevX]** A token in an override rule's patch value, such as `"dana-qa-{{uuid}}"`, gets a fresh value on every response. Rules saved through the admin API, the Overrides page or a hosted mock's dashboard are stored as written, and their tokens were expanded only when the rule set `post_templating`, which the editor leaves off, so the response carried the literal template. Hosted mocks expand only the tokens that generate a value. Rule files are unchanged: their tokens are still expanded once at load. `post_templating: true` still also expands the rest of the body. (#1990)
+- **[DevX]** The override rule Edit view shows and changes whether the rule is enabled, with the same `Rule enabled: <name>` switch as the list. (#1990)
+- **[DevX]** The Logs header shows the number of requests loaded, and the line under it says how many are hidden by the status filter or by the time-range preference. It showed the number on screen, so "Request Logs (7)" sat over "Showing 7 of 18 loaded requests". "Show more logs" counts the requests it can still reveal. (#1991)
+- **[Contracts]** A 422 validation body gives its error entries once, under `detail.details`, the shape a 400 has. The same array was repeated as a top-level `details`; a client that read `details` reads `detail.details` now. (#1992)
+- **[Cloud]** The Cloud hosted mocks page says override rules apply on the shared runtime, as they have since #1972.
+
 ## [0.3.257] - 2026-12-23
 
 **Upgrade notes:** 0.3.256 was cut but never published, so this is the first release since 0.3.255 and it carries the 0.3.256 changes below it, including that entry's eight registry migrations. 0.3.257 adds no migration of its own. No new settings. Behaviour changes: `mockforge bench --rps` now means HTTP requests per second, not k6 iterations per second, so a run with a multi-operation spec sends the request rate you asked for; `--crud-flow` now honours `--rps`; and with auth on, a hosted mock's configured routes require credentials. Nothing to do before or after the upgrade.
