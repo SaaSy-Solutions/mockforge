@@ -54,6 +54,7 @@ jobs:
     runs-on: [self-hosted, linux, x64, rust]
     timeout-minutes: 90
     env:
+      CARGO_INCREMENTAL: "0"
       PLUGIN_PATH: ${{ needs.request.outputs.plugin_path }}
     outputs:
       plugin_name: ${{ steps.manifest.outputs.name }}
@@ -103,6 +104,8 @@ jobs:
       run:
         working-directory: ${{ needs.request.outputs.plugin_path }}
 
+    env:
+      CARGO_INCREMENTAL: "0"
     steps:
       - name: Set per-runner CARGO_HOME on Hetzner
         # Keep rustup/cargo state off the shared `actions` user's ~/.cargo (#1191).
@@ -145,6 +148,7 @@ jobs:
     name: Build Plugin
     needs: [request, validate, security-scan]
     env:
+      CARGO_INCREMENTAL: "0"
       PLUGIN_PATH: ${{ needs.request.outputs.plugin_path }}
       CARGO_TARGET_DIR: ${{ github.workspace }}/target
     defaults:
@@ -211,6 +215,7 @@ jobs:
     name: Publish to Registry
     needs: [request, validate, build]
     env:
+      CARGO_INCREMENTAL: "0"
       PLUGIN_PATH: ${{ needs.request.outputs.plugin_path }}
     runs-on: [self-hosted, linux, x64, rust]
     timeout-minutes: 90
@@ -274,6 +279,7 @@ jobs:
     name: Dry Run (Validation Only)
     needs: [request, validate, security-scan, build]
     env:
+      CARGO_INCREMENTAL: "0"
       PLUGIN_PATH: ${{ needs.request.outputs.plugin_path }}
     runs-on: [self-hosted, linux, x64, rust]
     timeout-minutes: 90

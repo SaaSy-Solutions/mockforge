@@ -1,5 +1,9 @@
 #!/usr/bin/env bash
-# Print CARGO_TARGET_DIR for one job class in a disjoint runner namespace.
+# Print CARGO_TARGET_DIR for one job class in a disjoint runner namespace:
+# $CI_STABLE_TARGET_ROOT/mockforge/<class> on a runner with the managed
+# per-runner /ci/target root, else $MOCKFORGE_RUNNER_TARGET_ROOT (default
+# /tmp)/cargo-mockforge-target-$RUNNER_NAME/<class>. runner-target-namespace.sh
+# decides which, and why the managed root is safe to reclaim.
 # Runner disks retain build output without uploading GitHub cache archives.
 # This selector never deletes caches; disk reclamation happens in
 # guard-runner-cargo-targets.sh, the separate, explicitly authorized
@@ -7,8 +11,8 @@
 # Per-runner/per-class components avoid
 # ambiguity between runner-a and other-runner-a, even when class names overlap.
 set -euo pipefail
-
-ROOT="${MOCKFORGE_RUNNER_TARGET_ROOT:-/tmp}"
+# shellcheck source=scripts/ci/runner-target-namespace.sh
+. "$(dirname -- "${BASH_SOURCE[0]}")/runner-target-namespace.sh"
 
 valid_name() {
   case "$1" in
@@ -27,7 +31,8 @@ if ! valid_name "$runner"; then
   exit 2
 fi
 
-runner_dir="$ROOT/cargo-mockforge-target-$runner"
+resolve_runner_target_namespace "$runner" 1
+runner_dir="$RUNNER_TARGET_NS"
 dir="$runner_dir/$class"
 for path in "$runner_dir" "$dir"; do
   if [ -L "$path" ] || { [ -e "$path" ] && [ ! -d "$path" ]; }; then
