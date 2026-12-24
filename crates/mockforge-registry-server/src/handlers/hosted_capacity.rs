@@ -10,6 +10,7 @@ use sqlx::{Connection, PgConnection, PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
 use crate::{
+    deployment::fly_capacity::{self, FlyRefusal},
     error::{ApiError, ApiResult, StoreResult},
     models::{HostedMock, OrgSetting, Organization, Plan, Subscription},
     store::with_org_context,
@@ -18,7 +19,38 @@ use crate::{
 
 use super::{entitlements::resolve_org_plan, hosted_mocks::CreateDeploymentRequest};
 
+/// Outcome of one admission check.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Admission {
+    Admitted,
+    /// The organization's plan has no free hosted-mock slot.
+    OrgLimit,
+    /// The platform refuses another Fly machine.
+    Fly(FlyRefusal),
+}
+
+/// Check the organization's plan capacity and, when `fly_ceiling` is set
+/// (the deployment runs on Fly), the platform Fly bounds. Both run in `tx`:
+/// the organization row lock comes first, then the platform-wide Fly lock,
+/// and both are held until the caller commits the reservation.
 async fn has_capacity(
+    tx: &mut Transaction<'_, Postgres>,
+    org_id: Uuid,
+    existing: Option<Uuid>,
+    fly_ceiling: Option<i32>,
+) -> StoreResult<Admission> {
+    if !org_has_capacity(tx, org_id, existing).await? {
+        return Ok(Admission::OrgLimit);
+    }
+    if let Some(ceiling) = fly_ceiling {
+        if let Err(refusal) = fly_capacity::admit(tx, existing, ceiling).await? {
+            return Ok(Admission::Fly(refusal));
+        }
+    }
+    Ok(Admission::Admitted)
+}
+
+async fn org_has_capacity(
     tx: &mut Transaction<'_, Postgres>,
     org_id: Uuid,
     existing: Option<Uuid>,
@@ -71,6 +103,16 @@ fn limit_error() -> ApiError {
     )
 }
 
+fn fly_full_error(
+    refusal: FlyRefusal,
+    org_id: Uuid,
+    operation: &'static str,
+    owner: &PgPool,
+) -> ApiError {
+    fly_capacity::alert(refusal, org_id, operation, Some(owner.clone()));
+    fly_capacity::refusal_error()
+}
+
 pub(super) async fn create(
     state: &AppState,
     org_id: Uuid,
@@ -78,6 +120,7 @@ pub(super) async fn create(
     slug: &str,
     config: Value,
     service_revision: Option<String>,
+    on_fly: bool,
 ) -> ApiResult<HostedMock> {
     let org = with_org_context(state.db.runtime_pool(), org_id, |tx| {
         Box::pin(async move { Ok(Organization::find_by_id(&mut **tx, org_id).await?) })
@@ -85,32 +128,59 @@ pub(super) async fn create(
     .await?
     .ok_or_else(|| ApiError::InvalidRequest("Organization not found".into()))?;
     super::entitlements::require_verified_free_owner(state, &org).await?;
-    let deployment = with_org_context(state.db.runtime_pool(), org_id, |tx| {
+    let fly_ceiling = on_fly.then(fly_capacity::max_live_machines);
+    let creation = mockforge_registry_core::models::hosted_mock::HostedMockCreation {
+        org_id,
+        project_id: request.project_id,
+        workspace_id: request.workspace_id,
+        service_id: request.service_id,
+        service_revision: service_revision.as_deref(),
+        enforce_auth: request.enforce_auth.unwrap_or(true),
+        name: &request.name,
+        slug,
+        description: request.description.as_deref(),
+        config_json: config,
+        openapi_spec_url: request.openapi_spec_url.as_deref(),
+        region: request.region.as_deref(),
+        stateful: request.stateful.unwrap_or(false),
+    };
+    match admit_and_insert(state.db.runtime_pool(), org_id, fly_ceiling, creation).await? {
+        Ok(deployment) => Ok(deployment),
+        Err(Admission::Fly(refusal)) => {
+            Err(fly_full_error(refusal, org_id, "create", state.db.pool()))
+        }
+        Err(_) => Err(limit_error()),
+    }
+}
+
+/// Admit and insert a new deployment in one tenant-scoped transaction. A
+/// refusal rolls nothing back because nothing was written; an admitted Fly
+/// deployment is marked so the platform count includes it from the moment
+/// this commits, before the deployer has placed it.
+pub(crate) async fn admit_and_insert(
+    pool: &PgPool,
+    org_id: Uuid,
+    fly_ceiling: Option<i32>,
+    creation: mockforge_registry_core::models::hosted_mock::HostedMockCreation<'_>,
+) -> ApiResult<Result<HostedMock, Admission>> {
+    with_org_context(pool, org_id, |tx| {
         Box::pin(async move {
-            if !has_capacity(tx, org_id, None).await? {
-                return Ok(None);
+            let admission = has_capacity(tx, org_id, None, fly_ceiling).await?;
+            if admission != Admission::Admitted {
+                return Ok(Err(admission));
             }
-            HostedMock::create_scoped(
-                &mut **tx,
-                mockforge_registry_core::models::hosted_mock::HostedMockCreation {
-                    org_id,
-                    project_id: request.project_id,
-                    workspace_id: request.workspace_id,
-                    service_id: request.service_id,
-                    service_revision: service_revision.as_deref(),
-                    enforce_auth: request.enforce_auth.unwrap_or(true),
-                    name: &request.name,
-                    slug,
-                    description: request.description.as_deref(),
-                    config_json: config,
-                    openapi_spec_url: request.openapi_spec_url.as_deref(),
-                    region: request.region.as_deref(),
-                    stateful: request.stateful.unwrap_or(false),
-                },
-            )
-            .await
-            .map(Some)
-            .map_err(Into::into)
+            let mut deployment = HostedMock::create_scoped(&mut **tx, creation).await?;
+            if fly_ceiling.is_some() {
+                deployment = sqlx::query_as::<_, HostedMock>(
+                    "UPDATE hosted_mocks SET metadata_json = COALESCE(metadata_json, '{}'::jsonb) || jsonb_build_object($3::text, TRUE) WHERE id = $1 AND org_id = $2 RETURNING *",
+                )
+                .bind(deployment.id)
+                .bind(org_id)
+                .bind(fly_capacity::ADMITTED_KEY)
+                .fetch_one(&mut **tx)
+                .await?;
+            }
+            Ok(Ok(deployment))
         })
     })
     .await
@@ -130,8 +200,7 @@ pub(super) async fn create(
             }
         }
         ApiError::from(error)
-    })?;
-    deployment.ok_or_else(limit_error)
+    })
 }
 
 /// A dedicated connection owns the session lock for the entire provider
@@ -214,10 +283,20 @@ impl LifecycleGuard {
 
     /// Persist the reservation before any provider call. Cancellation cannot
     /// roll it back and falsely free a slot after an uncertain remote start.
-    pub(crate) async fn reserve_restart(&mut self) -> ApiResult<()> {
+    ///
+    /// `fly_owner` (the owner pool, used for the alert's per-org counts) marks
+    /// the restart of an existing Fly machine. It already counts toward the
+    /// platform ceiling, so only the spend stop (or a lowered ceiling) refuses it.
+    pub(crate) async fn reserve_restart(&mut self, fly_owner: Option<&PgPool>) -> ApiResult<()> {
         let mut tx = self.connection.begin().await?;
-        if !has_capacity(&mut tx, self.org_id, Some(self.deployment_id)).await? {
-            return Err(limit_error());
+        let fly_ceiling = fly_owner.map(|_| fly_capacity::max_live_machines());
+        match has_capacity(&mut tx, self.org_id, Some(self.deployment_id), fly_ceiling).await? {
+            Admission::Admitted => {}
+            Admission::OrgLimit => return Err(limit_error()),
+            Admission::Fly(refusal) => {
+                fly_capacity::alert(refusal, self.org_id, "restart", fly_owner.cloned());
+                return Err(fly_capacity::refusal_error());
+            }
         }
         let changed = sqlx::query(
             "UPDATE hosted_mocks SET status = 'pending', capacity_reserved = TRUE, updated_at = NOW() WHERE id = $1 AND org_id = $2 AND status IN ('stopped', 'pending') AND deleted_at IS NULL AND deletion_requested_at IS NULL AND deployment_url IS NOT NULL",
@@ -327,7 +406,7 @@ mod lifecycle_lock_tests {
         let (ready, observed) = tokio::sync::oneshot::channel();
         let task = tokio::spawn(async move {
             let mut guard = LifecycleGuard::acquire(&pool, org, id).await.unwrap();
-            guard.reserve_restart().await.unwrap();
+            guard.reserve_restart(None).await.unwrap();
             ready.send(()).unwrap();
             std::future::pending::<()>().await;
             drop(guard);
@@ -362,7 +441,7 @@ mod lifecycle_lock_tests {
             .unwrap();
         assert!(guard.deletion_requested().await.unwrap());
         assert!(matches!(guard.ensure_not_deleting().await, Err(ApiError::Conflict(_))));
-        assert!(matches!(guard.reserve_restart().await, Err(ApiError::Conflict(_))));
+        assert!(matches!(guard.reserve_restart(None).await, Err(ApiError::Conflict(_))));
         let status: String = sqlx::query_scalar("SELECT status FROM hosted_mocks WHERE id = $1")
             .bind(id)
             .fetch_one(db.pool())

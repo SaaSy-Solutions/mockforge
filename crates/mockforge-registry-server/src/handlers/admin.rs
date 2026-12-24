@@ -536,3 +536,92 @@ pub async fn set_org_billing_exempt(
         billing_exempt: org.billing_exempt,
     }))
 }
+
+async fn require_site_admin(state: &AppState, user_id: &str) -> ApiResult<Uuid> {
+    let user_uuid = Uuid::parse_str(user_id)
+        .map_err(|_| ApiError::InvalidRequest("Invalid user ID".to_string()))?;
+    let is_admin: Option<bool> = sqlx::query_scalar("SELECT is_admin FROM users WHERE id = $1")
+        .bind(user_uuid)
+        .fetch_optional(state.db.pool())
+        .await
+        .map_err(ApiError::Database)?;
+    if is_admin != Some(true) {
+        return Err(ApiError::PermissionDenied);
+    }
+    Ok(user_uuid)
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FlySpendStopResponse {
+    #[serde(flatten)]
+    pub stop: crate::deployment::fly_capacity::SpendStop,
+    /// The latest trips and clears, newest first.
+    pub history: Vec<crate::deployment::fly_capacity::SpendStopEvent>,
+}
+
+/// Read the platform Fly spend stop and its recent history (#1985). Site
+/// admins only.
+pub async fn get_fly_spend_stop(
+    State(state): State<AppState>,
+    Extension(user_id): Extension<String>,
+) -> ApiResult<Json<FlySpendStopResponse>> {
+    require_site_admin(&state, &user_id).await?;
+    let pool = state.db.pool();
+    let stop = crate::deployment::fly_capacity::spend_stop(pool)
+        .await
+        .map_err(ApiError::Database)?
+        .ok_or_else(|| ApiError::Internal(anyhow::anyhow!("fly_spend_stop row is missing")))?;
+    let history = crate::deployment::fly_capacity::spend_stop_history(pool, 20)
+        .await
+        .map_err(ApiError::Database)?;
+    Ok(Json(FlySpendStopResponse { stop, history }))
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClearFlySpendStopResponse {
+    pub success: bool,
+    /// False when the stop was not set.
+    pub was_active: bool,
+    pub message: String,
+}
+
+/// Clear the platform Fly spend stop so new Fly machines can be created
+/// again (#1985). Site admins only. The spend worker sets it again at its
+/// next check if the month-to-date estimate is still at or above
+/// `MOCKFORGE_FLY_SPEND_STOP_USD`, so raise that first when clearing
+/// mid-month.
+pub async fn clear_fly_spend_stop(
+    State(state): State<AppState>,
+    Extension(user_id): Extension<String>,
+) -> ApiResult<Json<ClearFlySpendStopResponse>> {
+    let admin = require_site_admin(&state, &user_id).await?;
+    let was_active = crate::deployment::fly_capacity::clear_spend_stop(state.db.pool(), admin)
+        .await
+        .map_err(ApiError::Database)?;
+    if was_active {
+        tracing::warn!(admin_id = %admin, "Fly spend stop cleared by site admin");
+        state
+            .store
+            .record_audit_event(
+                Uuid::nil(),
+                Some(admin),
+                AuditEventType::FlySpendStopCleared,
+                "Fly spend stop cleared; new Fly machines are admitted again".to_string(),
+                Some(serde_json::json!({ "history": "fly_spend_stop_events" })),
+                None,
+                None,
+            )
+            .await;
+    }
+    Ok(Json(ClearFlySpendStopResponse {
+        success: true,
+        was_active,
+        message: if was_active {
+            "Fly spend stop cleared; new Fly machines are admitted again".into()
+        } else {
+            "Fly spend stop was not set".into()
+        },
+    }))
+}

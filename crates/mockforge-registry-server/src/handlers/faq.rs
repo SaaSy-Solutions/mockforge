@@ -33,7 +33,7 @@ fn faq_items() -> Vec<FAQItem> {
             id: "2".to_string(),
             category: "Getting Started".to_string(),
             question: "What's the difference between Free, Pro, and Team plans?".to_string(),
-            answer: "Free plan includes 10,000 requests/month, 1 hosted mock, 1GB storage, and BYOK for AI features. Pro ($29/month) includes 250,000 requests, 3 hosted mocks, 20GB storage, 100K hosted AI tokens, and priority support. Team ($99/month) includes 1,000,000 requests, unlimited hosted mocks, 100GB storage, 1M AI tokens, SSO, and a 24-hour support SLA.".to_string(),
+            answer: "Free plan includes 10,000 requests/month, 1 hosted mock, 1GB storage, and BYOK for AI features. Pro ($29/month) includes 250,000 requests, 3 hosted mocks, 20GB storage, 100K hosted AI tokens, and priority support. Team ($99/month) includes 1,000,000 requests, 10 hosted mocks, 100GB storage, 1M AI tokens, SSO, and a 24-hour support SLA.".to_string(),
         },
         FAQItem {
             id: "3".to_string(),
@@ -63,7 +63,7 @@ fn faq_items() -> Vec<FAQItem> {
             id: "7".to_string(),
             category: "Features".to_string(),
             question: "How do hosted mocks work?".to_string(),
-            answer: "Hosted mocks are mock services deployed from your OpenAPI spec or configuration and reachable at a public URL, shown in Hosted Mocks once the mock is active. They include health monitoring. They are available on Free, Pro and Team: 1 mock on Free, 3 on Pro, unlimited on Team, with 10,000 / 250,000 / 1,000,000 requests a month.".to_string(),
+            answer: "Hosted mocks are mock services deployed from your OpenAPI spec or configuration and reachable at a public URL, shown in Hosted Mocks once the mock is active. They include health monitoring. They are available on Free, Pro and Team: 1 mock on Free, 3 on Pro, 10 on Team, with 10,000 / 250,000 / 1,000,000 requests a month.".to_string(),
         },
         FAQItem {
             id: "8".to_string(),
@@ -262,8 +262,8 @@ mod tests {
         assert!(hosting.contains("Free, Pro and Team"));
         assert_eq!(limit(Plan::Free, "max_hosted_mocks"), 1);
         assert_eq!(limit(Plan::Pro, "max_hosted_mocks"), 3);
-        assert_eq!(limit(Plan::Team, "max_hosted_mocks"), -1);
-        assert!(hosting.contains("1 mock on Free, 3 on Pro, unlimited on Team"));
+        assert_eq!(limit(Plan::Team, "max_hosted_mocks"), 10);
+        assert!(hosting.contains("1 mock on Free, 3 on Pro, 10 on Team"));
     }
 
     #[test]

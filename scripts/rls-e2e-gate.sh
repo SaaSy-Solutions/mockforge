@@ -23,6 +23,8 @@
 #                                          #   (RLS inert) to attribute a failure
 #   scripts/rls-e2e-gate.sh rearm          # put it back on the NOBYPASSRLS role
 #   scripts/rls-e2e-gate.sh psql-app       # psql shell as the NOBYPASSRLS role
+#   scripts/rls-e2e-gate.sh fly-limits     # hosted-mock Fly limit DB tests (#1985)
+#                                          #   with the request pool on that role
 #   scripts/rls-e2e-gate.sh down           # tear everything down
 #
 # Attribution matters more than it sounds: several of these E2E suites are
@@ -531,6 +533,21 @@ cmd_test() {
     -- --ignored --nocapture --test-threads=1 "${filters[@]}"
 }
 
+# Hosted-mock limits (#1985) are enforced in SQL that request handlers call
+# on the runtime pool, so run their DB tests with that pool on the
+# NOBYPASSRLS role. They share platform-wide state, hence one thread.
+cmd_fly_limits() {
+  require_tools
+  # A running registry server's deployer would race these tests.
+  if curl -sfS "http://localhost:${REGISTRY_PORT}/health" >/dev/null 2>&1; then
+    die "a registry-server is up on :${REGISTRY_PORT}; its deployer races these tests. Stop it first"
+  fi
+  log "Running hosted mock Fly limit tests with APP_DATABASE_URL on $APP_ROLE"
+  TEST_DATABASE_URL="$OWNER_URL" APP_DATABASE_URL="$APP_URL" \
+    cargo test --locked -p mockforge-registry-server --lib fly_limit_tests \
+    -- --ignored --nocapture --test-threads=1
+}
+
 start_evidence() {
   # Optional for the local dev loop; CI supplies a unique per-run output path.
   [ -n "${EVIDENCE_OUTPUT:-}" ] || return 0
@@ -604,6 +621,16 @@ cmd_all() {
     log "E2E failed under RLS — dumping server log tail"
     tail -200 "$SERVER_LOG" || true
   fi
+  # The server's deployer polls pending rows and would race the Fly limit
+  # tests' fixtures, so stop it first. The evidence monitor watches the
+  # server's receipt and records a health_error once it is gone, so stop the
+  # monitor before the server, as cmd_down does. Both stops are idempotent:
+  # cmd_down in the EXIT trap still tears the stack down.
+  if [ -n "${EVIDENCE_OUTPUT:-}" ]; then
+    python3 "$REPO_ROOT/scripts/ci-owned-process.py" stop "${SERVER_PID_FILE}.monitor.json" || rc=$?
+  fi
+  stop_server || rc=$?
+  cmd_fly_limits || rc=$?
   return "$rc"
 }
 
@@ -624,6 +651,7 @@ case "${1:-all}" in
   rearm)    shift; cmd_rearm "$@" ;;
   down)     shift; cmd_down "$@" ;;
   psql-app) shift; cmd_psql_app "$@" ;;
+  fly-limits) shift; cmd_fly_limits "$@" ;;
   all)      shift; cmd_all "$@" ;;
-  *)        die "unknown subcommand '$1' (expected: all|up|test|control|rearm|down|psql-app)" ;;
+  *)        die "unknown subcommand '$1' (expected: all|up|test|control|rearm|down|psql-app|fly-limits)" ;;
 esac

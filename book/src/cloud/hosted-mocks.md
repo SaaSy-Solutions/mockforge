@@ -23,7 +23,7 @@ The API reports a quota problem as `"health_status": "quota_exhausted"` on a moc
 
 | | Free | Pro | Team |
 |---|---|---|---|
-| Hosted mocks | 1 | 3 | Unlimited |
+| Hosted mocks | 1 | 3 | 10 |
 | Requests per month | 10,000 | 250,000 | 1,000,000 |
 | Requests per second, per mock | 10 | 100 | 1,000 |
 | Request body size | 1 MB | 10 MB | 50 MB |

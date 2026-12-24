@@ -2,7 +2,7 @@
 const cloudFaqs: Faq[] = [
   {
     question: 'Which plans include hosted mocks?',
-    answer: 'Free, Pro and Team: 1 mock on Free, 3 on Pro, unlimited on Team, with 10,000 / 250,000 / 1,000,000 requests a month.',
+    answer: 'Free, Pro and Team: 1 mock on Free, 3 on Pro, 10 on Team, with 10,000 / 250,000 / 1,000,000 requests a month.',
   },
   {
     question: 'Why is my hosted mock "quota exhausted" or answering HTTP 429?',

@@ -45,6 +45,13 @@ pub struct FlyioMachine {
     pub config: FlyioMachineConfig,
 }
 
+impl FlyioMachine {
+    /// Whether the machine still exists (and is billed while it runs).
+    pub fn is_live(&self) -> bool {
+        !matches!(self.state.as_str(), "destroyed" | "destroying")
+    }
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 pub struct FlyioImageRef {
     pub registry: String,
@@ -620,6 +627,33 @@ impl FlyioClient {
         let app: FlyioApp = response.json().await.context("Failed to parse Fly.io app response")?;
 
         Ok(app)
+    }
+
+    /// Look up an app, distinguishing "does not exist" (`Ok(None)`, Fly
+    /// answered 404) from a failed lookup (`Err`).
+    pub async fn find_app(&self, app_name: &str) -> Result<Option<FlyioApp>> {
+        let client = reqwest::Client::new();
+        let url = format!("{}/v1/apps/{}", self.base_url, app_name);
+
+        let response = client
+            .get(&url)
+            .header("Authorization", format!("Bearer {}", self.api_token))
+            .send()
+            .await
+            .context("Failed to get Fly.io app")?;
+
+        let status = response.status();
+        if status == reqwest::StatusCode::NOT_FOUND {
+            return Ok(None);
+        }
+        if !status.is_success() {
+            let error_text = response.text().await.unwrap_or_else(|_| "Unknown error".to_string());
+            anyhow::bail!("Failed to get Fly.io app: {} - {}", status, error_text);
+        }
+
+        let app: FlyioApp = response.json().await.context("Failed to parse Fly.io app response")?;
+
+        Ok(Some(app))
     }
 
     /// Add a custom domain certificate to an app
