@@ -1,5 +1,9 @@
 ## [Unreleased]
 
+### Fixed
+
+- **[Cloud]** Hosted Fly has a kill switch that cannot strand billing machines. `MOCKFORGE_FLY_DEPLOYS=disabled` (default `enabled`) refuses every new Fly machine with HTTP 503 "Hosted capacity is paused" while the Fly token stays set: a create that needs a Fly-only protocol is refused before anything is written or sent to Fly, the deployer and Cloudflare-to-Fly moves refuse to provision, and the capabilities endpoint reports `protocols_beyond_http: false`. HTTP-only mocks go to the shared runtime, as without a token. Stop, start and delete of existing Fly mocks, and the cleanup workers, keep working. An unknown value counts as `disabled`, with a warning. Until now the only full stop was removing `FLYIO_API_TOKEN`, which also disabled stop, start, delete and cleanup, leaving live machines billing with no way to remove them from MockForge. The registry now logs an `OPS ALERT:` error at boot when the Fly token or org slug is missing while hosted mocks are still on Fly, with their count. (#1995)
+
 ## [0.3.257] - 2026-12-23
 
 **Upgrade notes:** 0.3.256 was cut but never published, so this is the first release since 0.3.255 and it carries the 0.3.256 changes below it, including that entry's eight registry migrations. 0.3.257 adds no migration of its own. No new settings. Behaviour changes: `mockforge bench --rps` now means HTTP requests per second, not k6 iterations per second, so a run with a multi-operation spec sends the request rate you asked for; `--crud-flow` now honours `--rps`; and with auth on, a hosted mock's configured routes require credentials. Nothing to do before or after the upgrade.

@@ -120,6 +120,11 @@ ELEVATED_PATH_PREFIXES = {
         "deployment orchestrator / health / metrics / cleanup / data-plane router "
         "sweep or route across all orgs"
     ),
+    "mockforge-registry-server/src/handlers/hosted_mocks/fly_limit_tests.rs": (
+        "test-only module (#[cfg(test)] mod fly_limit_tests; in hosted_mocks.rs): "
+        "its fixtures seed and read rows for several orgs through the owner pool, "
+        "like the deployment/ fly_limit_tests; no request path runs this code"
+    ),
 }
 
 # Types that own one dedicated connection and bind `app.current_org_id` on it at
