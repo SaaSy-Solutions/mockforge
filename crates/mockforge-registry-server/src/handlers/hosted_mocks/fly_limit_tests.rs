@@ -387,7 +387,7 @@ async fn deploys_disabled_keeps_the_cleanup_worker_deleting_fly_apps() {
 fn capabilities_endpoint_reports_fly_only_protocols_unavailable_when_disabled() {
     use crate::deployment::orchestrator::hosted_mock_capability_tests::{EnvGuard, ENV_LOCK};
     let _lock = ENV_LOCK
-        .get_or_init(|| std::sync::Mutex::new(()))
+        .get_or_init(|| Mutex::new(()))
         .lock()
         .unwrap_or_else(|e| e.into_inner());
     let _guard = EnvGuard::new(&["FLYIO_API_TOKEN", "FLYIO_ORG_SLUG", DEPLOYS_ENV]);

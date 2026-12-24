@@ -165,7 +165,7 @@ pub(crate) mod hosted_mock_capability_tests {
         // The deployer and its cleanup loop keep their Fly client.
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         let _runtime = runtime.enter();
-        let pool = sqlx::PgPool::connect_lazy("postgres://nobody@127.0.0.1:1/none").unwrap();
+        let pool = PgPool::connect_lazy("postgres://nobody@127.0.0.1:1/none").unwrap();
         assert!(DeploymentOrchestrator::from_env(Arc::new(pool)).flyio_client.is_some());
 
         // Without a token the switch is moot: Fly is simply absent.
