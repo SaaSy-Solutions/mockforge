@@ -622,8 +622,13 @@ cmd_all() {
     tail -200 "$SERVER_LOG" || true
   fi
   # The server's deployer polls pending rows and would race the Fly limit
-  # tests' fixtures, so stop it first. stop_server is idempotent: cmd_down in
-  # the EXIT trap still tears the stack down.
+  # tests' fixtures, so stop it first. The evidence monitor watches the
+  # server's receipt and records a health_error once it is gone, so stop the
+  # monitor before the server, as cmd_down does. Both stops are idempotent:
+  # cmd_down in the EXIT trap still tears the stack down.
+  if [ -n "${EVIDENCE_OUTPUT:-}" ]; then
+    python3 "$REPO_ROOT/scripts/ci-owned-process.py" stop "${SERVER_PID_FILE}.monitor.json" || rc=$?
+  fi
   stop_server || rc=$?
   cmd_fly_limits || rc=$?
   return "$rc"
