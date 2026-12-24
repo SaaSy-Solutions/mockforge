@@ -35,6 +35,7 @@ use axum::{
     routing::any,
     Router,
 };
+use mockforge_registry_core::store::{CURRENT_ORG, CURRENT_USER};
 use serde_json::json;
 use std::sync::{Arc, Mutex};
 
@@ -223,6 +224,13 @@ async fn fly_mock(db: &Database, org: Uuid, status: &str) -> Uuid {
     fly_mock_idle(db, org, status, 0).await
 }
 
+/// Run a handler as the request path does: inside the org and user scope that
+/// `middleware::rls_org_scope` binds, so store reads and writes bind the org's
+/// GUC and see its rows when the runtime role cannot bypass RLS.
+async fn as_request<F: std::future::Future>(org: Uuid, user: Uuid, handler: F) -> F::Output {
+    CURRENT_USER.scope(user, CURRENT_ORG.scope(org, handler)).await
+}
+
 async fn row(db: &Database, id: Uuid) -> HostedMock {
     sqlx::query_as("SELECT * FROM hosted_mocks WHERE id = $1")
         .bind(id)
@@ -258,11 +266,15 @@ async fn deploys_disabled_refuses_a_new_fly_mock_with_503_before_calling_fly() {
     let state = state(db.clone()).await;
     let (org, owner, headers) = paid_org(&db).await;
 
-    let refused = create_deployment(
-        State(state.clone()),
-        AuthUser(owner),
-        headers.clone(),
-        Json(create_request(vec![crate::models::Protocol::Grpc])),
+    let refused = as_request(
+        org,
+        owner,
+        create_deployment(
+            State(state.clone()),
+            AuthUser(owner),
+            headers.clone(),
+            Json(create_request(vec![crate::models::Protocol::Grpc])),
+        ),
     )
     .await
     .unwrap_err();
@@ -280,11 +292,15 @@ async fn deploys_disabled_refuses_a_new_fly_mock_with_503_before_calling_fly() {
 
     // An HTTP-only mock is still created, for the shared runtime: it takes no
     // Fly admission, exactly as without a token.
-    let created = create_deployment(
-        State(state.clone()),
-        AuthUser(owner),
-        headers.clone(),
-        Json(create_request(vec![crate::models::Protocol::Http])),
+    let created = as_request(
+        org,
+        owner,
+        create_deployment(
+            State(state.clone()),
+            AuthUser(owner),
+            headers.clone(),
+            Json(create_request(vec![crate::models::Protocol::Http])),
+        ),
     )
     .await
     .expect("HTTP-only mocks fall back to the shared runtime");
@@ -320,9 +336,10 @@ async fn deploys_disabled_still_stops_a_fly_mock() {
     let (org, owner, headers) = paid_org(&db).await;
     let id = fly_mock(&db, org, "active").await;
 
-    let _response = stop_deployment(State(state), AuthUser(owner), headers, Path(id))
-        .await
-        .expect("stop works with deploys disabled");
+    let _response =
+        as_request(org, owner, stop_deployment(State(state), AuthUser(owner), headers, Path(id)))
+            .await
+            .expect("stop works with deploys disabled");
     assert!(fly.fake.calls().iter().any(|call| call.ends_with("/machines/machine/stop")));
     assert_eq!(row(&db, id).await.status, "stopped");
     assert_eq!(fly.fake.creates(), 0);
@@ -338,9 +355,10 @@ async fn deploys_disabled_still_starts_a_stopped_fly_mock() {
     let (org, owner, headers) = paid_org(&db).await;
     let id = fly_mock(&db, org, "stopped").await;
 
-    let _response = start_deployment(State(state), AuthUser(owner), headers, Path(id))
-        .await
-        .expect("start of an existing machine works with deploys disabled");
+    let _response =
+        as_request(org, owner, start_deployment(State(state), AuthUser(owner), headers, Path(id)))
+            .await
+            .expect("start of an existing machine works with deploys disabled");
     assert!(fly.fake.calls().iter().any(|call| call.ends_with("/machines/machine/start")));
     assert_eq!(row(&db, id).await.status, "active");
     assert_eq!(fly.fake.creates(), 0, "starting creates no machine");
@@ -357,9 +375,10 @@ async fn deploys_disabled_still_deletes_a_fly_mock() {
     let id = fly_mock(&db, org, "active").await;
     let mock = row(&db, id).await;
 
-    let _response = delete_deployment(State(state), AuthUser(owner), headers, Path(id))
-        .await
-        .expect("delete works with deploys disabled");
+    let _response =
+        as_request(org, owner, delete_deployment(State(state), AuthUser(owner), headers, Path(id)))
+            .await
+            .expect("delete works with deploys disabled");
     assert_eq!(*fly.fake.deleted_apps.lock().unwrap(), [deployment_app_name(&mock)]);
     let deleted = row(&db, id).await;
     assert!(deleted.deleted_at.is_some());
