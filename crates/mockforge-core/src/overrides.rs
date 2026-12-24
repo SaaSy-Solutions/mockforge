@@ -114,6 +114,8 @@ impl Overrides {
             }
 
             for op in &r.patch {
+                let expanded = self.with_tokens_expanded(op);
+                let op = expanded.as_ref().unwrap_or(op);
                 let failed = match r.mode {
                     OverrideMode::Replace => apply_patch(body, op).err(),
                     OverrideMode::Merge => apply_merge_patch(body, op).err(),
@@ -137,6 +139,37 @@ impl Overrides {
             }
         }
         unapplied
+    }
+
+    /// The operation with the tokens in its value expanded for this
+    /// response, or `None` when its value holds no token.
+    ///
+    /// A rule saved through the admin API or the dashboard is stored as it
+    /// was written, so `"dana-qa-{{uuid}}"` is a template the owner expects
+    /// a fresh value from on every response, whether or not the rule asks
+    /// for `post_templating`. Rule files have had their tokens expanded once
+    /// at load, so this finds nothing left in theirs. A sandboxed set
+    /// expands only the tokens that generate a value.
+    fn with_tokens_expanded(&self, op: &PatchOp) -> Option<PatchOp> {
+        let (path, value) = match op {
+            PatchOp::Add { path, value } | PatchOp::Replace { path, value } => (path, value),
+            PatchOp::Remove { .. } => return None,
+        };
+        if !holds_token(value) {
+            return None;
+        }
+        let value = if self.is_sandboxed() {
+            let mut value = value.clone();
+            expand_tokens_sandboxed(&mut value);
+            value
+        } else {
+            core_expand_tokens(value)
+        };
+        let path = path.clone();
+        Some(match op {
+            PatchOp::Add { .. } => PatchOp::Add { path, value },
+            _ => PatchOp::Replace { path, value },
+        })
     }
 
     /// Log a rule that did not run on a response.
@@ -169,6 +202,16 @@ impl Overrides {
         } else {
             skipped!(debug);
         }
+    }
+}
+
+/// Whether a string in the value holds a template token
+fn holds_token(value: &Value) -> bool {
+    match value {
+        Value::String(text) => text.contains("{{"),
+        Value::Array(items) => items.iter().any(holds_token),
+        Value::Object(fields) => fields.values().any(holds_token),
+        _ => false,
     }
 }
 
@@ -871,6 +914,51 @@ mod tests {
         assert_eq!(made["fixed"], "7");
         assert_ne!(made["from_file"], "{{fs.readFile \"secret.txt\"}}", "{body}");
         assert_ne!(made["sealed"], "{{encrypt \"hello\"}}", "{body}");
+    }
+
+    /// A rule saved through the dashboard keeps `post_templating` off, its
+    /// default, and still answers its `{{uuid}}` template with a fresh value
+    /// on every response: Dana's `dana-qa-{{uuid}}` came back as the
+    /// spec's `"example string"` and then as the literal template. The
+    /// rest of the generated body is left as it was.
+    #[test]
+    fn a_patch_value_template_is_expanded_on_every_response_without_post_templating() {
+        let claim_id = || {
+            rule(
+                &["operation:createClaim"],
+                vec![PatchOp::Replace {
+                    path: "/claimId".to_string(),
+                    value: json!("dana-qa-{{uuid}}"),
+                }],
+            )
+        };
+        assert!(!claim_id().post_templating);
+        for overrides in [
+            Overrides::new_sandboxed(vec![claim_id()]).unwrap(),
+            Overrides::new(vec![claim_id()]).unwrap(),
+        ] {
+            let shared = SharedOverrides::new(overrides);
+            let answer = || {
+                let mut body = json!({"claimId": "example string", "note": "{{uuid}}"});
+                let unapplied = shared.apply_reporting_errors(
+                    "createClaim",
+                    &[],
+                    "/claims",
+                    &mut body,
+                    &ConditionContext::new(),
+                    None,
+                );
+                assert!(unapplied.is_empty(), "{unapplied:?}");
+                assert_eq!(body["note"], "{{uuid}}", "only the rule's own value is expanded");
+                body["claimId"].as_str().unwrap().to_string()
+            };
+            let (first, second) = (answer(), answer());
+            for made in [&first, &second] {
+                let id = made.strip_prefix("dana-qa-").unwrap_or_else(|| panic!("{made}"));
+                assert!(uuid::Uuid::parse_str(id).is_ok(), "{made}");
+            }
+            assert_ne!(first, second, "each response gets its own value");
+        }
     }
 
     /// The request a rule that reads the request body is applied to

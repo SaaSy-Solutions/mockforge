@@ -159,8 +159,27 @@ function RuleEditor({
           header[name]=value, query[name]=value, $.request.body.field == 'x', AND(...), OR(...), NOT(...)
         </span>
       </label>
+      <div className="flex items-center gap-3">
+        {/* Same name as the list's switch; the switch and the text beside it say on or off. */}
+        <Switch
+          aria-label={`Rule enabled: ${draft.name.trim() || 'this rule'}`}
+          checked={draft.enabled}
+          onCheckedChange={(v) => set('enabled', v)}
+        />
+        <span className="text-sm">
+          <span className="font-medium">{draft.enabled ? 'Enabled' : 'Disabled'}</span>
+          <span className="text-muted-foreground">
+            {draft.enabled
+              ? ': applied to every matching response.'
+              : ': kept in the list but not applied.'}
+          </span>
+        </span>
+      </div>
       <div className="space-y-2">
         <span className="text-sm font-medium">Patch the response body</span>
+        <p className="text-xs text-muted-foreground">
+          Tokens such as {'{{uuid}}'} and {'{{now}}'} in a value get a fresh value on every response.
+        </p>
         {draft.patch.map((op, index) => (
           <PatchRow
             key={index}
@@ -188,7 +207,7 @@ function RuleEditor({
         </label>
         <label className="flex items-center gap-2 text-sm">
           <Switch checked={draft.postTemplating} onCheckedChange={(v) => set('postTemplating', v)} />
-          Expand {'{{tokens}}'} on every response
+          Also expand {'{{tokens}}'} in the rest of the response
         </label>
       </div>
       {error && <Alert type="error" title="Fix this rule" message={error} />}

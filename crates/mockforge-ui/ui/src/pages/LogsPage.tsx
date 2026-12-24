@@ -72,48 +72,50 @@ export function LogsPage() {
     setDisplayLimit(logPrefs.itemsPerPage);
   }, [searchTerm, methodFilter, statusFilter, limit, logPrefs.itemsPerPage]);
 
-  const filteredLogs = useMemo(() => {
-    if (!logs) return [];
+  // Requests the status filter and the time-range preference keep, before
+  // the progressive display limit, with how many each of them hid.
+  const { matchingLogs, hiddenByStatus, hiddenByTime } = useMemo(() => {
+    if (!logs) return { matchingLogs: [] as RequestLog[], hiddenByStatus: 0, hiddenByTime: 0 };
 
-    let filtered = logs;
-
-    // Apply status filter client-side
+    let byStatus: RequestLog[] = logs;
     if (statusFilter !== 'all') {
       const start = statusFilter === '2xx' ? 200 : statusFilter === '4xx' ? 400 : 500;
       const end = start + 99;
-      filtered = filtered.filter((log: RequestLog) => log.status_code >= start && log.status_code <= end);
+      byStatus = byStatus.filter((log: RequestLog) => log.status_code >= start && log.status_code <= end);
     }
 
     // Apply user's default time-range window (hours).
+    let byTime = byStatus;
     if (logPrefs.defaultTimeRange > 0) {
       const cutoff = Date.now() - logPrefs.defaultTimeRange * 3600 * 1000;
-      filtered = filtered.filter((log: RequestLog) => {
+      byTime = byStatus.filter((log: RequestLog) => {
         const ts = Date.parse(log.timestamp);
         return Number.isFinite(ts) ? ts >= cutoff : true;
       });
     }
 
-    // Apply display limit for progressive loading
-    return filtered.slice(0, displayLimit);
-  }, [logs, displayLimit, statusFilter, logPrefs.defaultTimeRange]);
+    return {
+      matchingLogs: byTime,
+      hiddenByStatus: logs.length - byStatus.length,
+      hiddenByTime: byStatus.length - byTime.length,
+    };
+  }, [logs, statusFilter, logPrefs.defaultTimeRange]);
 
-  const hasMoreToShow = useMemo(() => {
-    if (!logs) return false;
-    let filtered = logs;
-    if (statusFilter !== 'all') {
-      const start = statusFilter === '2xx' ? 200 : statusFilter === '4xx' ? 400 : 500;
-      const end = start + 99;
-      filtered = filtered.filter((log: RequestLog) => log.status_code >= start && log.status_code <= end);
-    }
-    if (logPrefs.defaultTimeRange > 0) {
-      const cutoff = Date.now() - logPrefs.defaultTimeRange * 3600 * 1000;
-      filtered = filtered.filter((log: RequestLog) => {
-        const ts = Date.parse(log.timestamp);
-        return Number.isFinite(ts) ? ts >= cutoff : true;
-      });
-    }
-    return filteredLogs.length < filtered.length;
-  }, [logs, filteredLogs.length, statusFilter, logPrefs.defaultTimeRange]);
+  // Apply display limit for progressive loading
+  const filteredLogs = useMemo(() => matchingLogs.slice(0, displayLimit), [matchingLogs, displayLimit]);
+  const hasMoreToShow = filteredLogs.length < matchingLogs.length;
+
+  const loadedCount = logs?.length ?? 0;
+  const subtitle = [
+    `Showing ${filteredLogs.length} of ${loadedCount} loaded requests`,
+    hiddenByStatus > 0 ? `${hiddenByStatus} hidden by the status filter` : null,
+    hiddenByTime > 0
+      ? `${hiddenByTime} older than ${logPrefs.defaultTimeRange}h hidden by your time-range preference`
+      : null,
+    hasMoreToShow ? 'More available' : null,
+  ]
+    .filter(Boolean)
+    .join(' • ');
 
   const handleExport = () => {
     if (!filteredLogs.length) return;
@@ -292,8 +294,8 @@ export function LogsPage() {
       </Section>
 
       <Section
-        title={`Request Logs (${filteredLogs.length})`}
-        subtitle={`Showing ${filteredLogs.length} of ${logs?.length || 0} loaded requests${hasMoreToShow ? ' • More available' : ''}`}
+        title={`Request Logs (${loadedCount})`}
+        subtitle={subtitle}
       >
         <ModernCard>
           {filteredLogs.length === 0 ? (
@@ -392,7 +394,7 @@ export function LogsPage() {
                     className="flex items-center gap-2"
                   >
                     <ChevronDown className="h-4 w-4" />
-                    Show more logs ({(logs?.length || 0) - filteredLogs.length} remaining)
+                    Show more logs ({matchingLogs.length - filteredLogs.length} remaining)
                   </Button>
                 </div>
               )}

@@ -1729,6 +1729,73 @@ mod override_tests {
         assert_eq!(tier(&hosted(json!({ OVERRIDES: [other] }))).await, "standard");
     }
 
+    /// A claims mock as Dana deployed it, with the one rule she saved from
+    /// the dashboard: `claimId` is `dana-qa-{{uuid}}`, and `post_templating`
+    /// is off because the editor leaves it off.
+    fn claims_mock() -> HostedMock {
+        let rule = json!({
+            "name": "dana claim id",
+            "enabled": true,
+            "targets": ["operation:createClaim"],
+            "patch": [{"op": "replace", "path": "/claimId", "value": "dana-qa-{{uuid}}"}],
+            "mode": "replace",
+            "post_templating": false
+        });
+        let mut deployment = hosted(json!({ OVERRIDES: [rule] }));
+        deployment.metadata_json["runtime_openapi"] = json!({
+            "openapi": "3.0.0",
+            "info": {"title": "Claims", "version": "1"},
+            "paths": {"/claims": {"post": {
+                "operationId": "createClaim",
+                "responses": {"201": {"description": "accepted", "content": {
+                    "application/json": {"schema": {
+                        "type": "object",
+                        "required": ["claimId", "status"],
+                        "properties": {
+                            "claimId": {"type": "string"},
+                            "status": {"type": "string", "enum": ["received"]}
+                        }
+                    }}}}}
+            }}}
+        });
+        deployment
+    }
+
+    async fn claim_id(deployment: &HostedMock) -> String {
+        let response = serve(
+            &unreachable_pool(),
+            deployment,
+            Method::POST,
+            "/claims",
+            None,
+            HeaderMap::new(),
+            Body::empty(),
+            1024,
+        )
+        .await
+        .expect("the mock answers");
+        assert_eq!(response.status(), StatusCode::CREATED);
+        assert!(response.headers().get(&OVERRIDE_ERROR_HEADER).is_none(), "the rule applied");
+        let bytes = to_bytes(response.into_body(), 1024).await.unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(body["status"], "received", "{body}");
+        body["claimId"].as_str().expect("a claim id").to_string()
+    }
+
+    /// The rule's template is answered on every response, with a fresh
+    /// UUID each time, not with the spec's generated value and not as the
+    /// literal template.
+    #[tokio::test]
+    async fn a_saved_rule_with_a_uuid_template_answers_each_claim_with_a_fresh_id() {
+        let deployment = claims_mock();
+        let (first, second) = (claim_id(&deployment).await, claim_id(&deployment).await);
+        for made in [&first, &second] {
+            let id = made.strip_prefix("dana-qa-").unwrap_or_else(|| panic!("{made}"));
+            assert!(Uuid::parse_str(id).is_ok(), "{made}");
+        }
+        assert_ne!(first, second);
+    }
+
     /// A save stores the rule set, bumps the row's `updated_at`, and hands
     /// the deployment to `deliver_to_runtime`. Nothing is redeployed: the
     /// next request is served with the rules just saved.
