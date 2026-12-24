@@ -2,6 +2,8 @@
 //!
 //! Provides endpoints for deploying, managing, and monitoring cloud-hosted mock services
 
+#[cfg(test)]
+mod fly_limit_tests;
 pub mod service_deployment;
 mod spec_security;
 pub mod workspace;
@@ -542,11 +544,11 @@ pub async fn delete_deployment(
     let flyio_client = if local || on_cloudflare {
         None
     } else {
-        Some(FlyioClient::new(std::env::var("FLYIO_API_TOKEN").map_err(|_| {
+        Some(FlyioClient::from_env().ok_or_else(|| {
             ApiError::InvalidRequest(
                 "Hosted deployment provider is not configured; cannot confirm cleanup".into(),
             )
-        })?))
+        })?)
     };
 
     // Capture audit context; record completion only after successful cleanup.
@@ -661,7 +663,18 @@ pub async fn redeploy_deployment(
     }
 
     let request = body.map(|b| b.0).unwrap_or_default();
-    let capabilities = crate::deployment::orchestrator::HostedMockCapabilities::from_env();
+    let mut capabilities = crate::deployment::orchestrator::HostedMockCapabilities::from_env();
+    if capabilities.fly_deploys_disabled
+        && deployment
+            .metadata_json
+            .get("flyio_machine_id")
+            .and_then(|v| v.as_str())
+            .is_some()
+    {
+        // Updating a machine that already exists creates none (#1995).
+        capabilities.protocols_beyond_http = true;
+        capabilities.fly_deploys_disabled = false;
+    }
     let plan = crate::handlers::entitlements::effective_plan(&state, &org_ctx.org).await?;
     let requested_fly_protocol =
         request.config_json.as_ref().is_some_and(|config| {
@@ -1123,6 +1136,10 @@ fn check_hosted_mock_capabilities(
             "Plugin-enabled hosted mocks are not available yet".into(),
         ));
     }
+    if fly_protocol_requested && capabilities.fly_deploys_disabled {
+        // Refused before admission or any insert: no Fly request is made.
+        return Err(crate::deployment::fly_capacity::deploys_disabled_error());
+    }
     if fly_protocol_requested && !capabilities.protocols_beyond_http {
         return Err(ApiError::ServiceUnavailable(
             "This protocol is not available for hosted mocks yet".into(),
@@ -1344,6 +1361,7 @@ mod hosted_mock_capability_decision_tests {
                 paid,
                 plugins,
                 protocols_beyond_http,
+                fly_deploys_disabled: false,
             },
             plugins_attached,
             multitenant_redeploy,
@@ -1374,6 +1392,42 @@ mod hosted_mock_capability_decision_tests {
     #[test]
     fn fly_only_protocol_without_fly_is_unavailable() {
         assert!(check(crate::models::Plan::Free, true, false, false, false, false, true).is_err());
+    }
+
+    fn fly_deploys_disabled() -> crate::deployment::orchestrator::HostedMockCapabilities {
+        crate::deployment::orchestrator::HostedMockCapabilities {
+            paid: true,
+            plugins: false,
+            protocols_beyond_http: false,
+            fly_deploys_disabled: true,
+        }
+    }
+
+    #[test]
+    fn fly_deploys_disabled_refuses_a_new_fly_machine_with_a_503() {
+        use axum::response::IntoResponse;
+        let refused = check_hosted_mock_capabilities(
+            crate::models::Plan::Team,
+            fly_deploys_disabled(),
+            false,
+            false,
+            true,
+        )
+        .unwrap_err();
+        assert!(
+            matches!(&refused, ApiError::ServiceUnavailable(message) if message.starts_with("Hosted capacity is paused")),
+            "{refused:?}"
+        );
+        assert_eq!(refused.into_response().status(), axum::http::StatusCode::SERVICE_UNAVAILABLE);
+        // HTTP-only mocks are not refused: they go to the shared runtime.
+        assert!(check_hosted_mock_capabilities(
+            crate::models::Plan::Team,
+            fly_deploys_disabled(),
+            false,
+            false,
+            false,
+        )
+        .is_ok());
     }
 
     #[test]
@@ -1480,10 +1534,10 @@ pub async fn stop_deployment(
                     "No Fly.io machine ID found in deployment metadata; cannot stop".into(),
                 )
             })?;
-        let flyio_token = std::env::var("FLYIO_API_TOKEN").map_err(|_| {
+        let flyio_client = FlyioClient::from_env().ok_or_else(|| {
             ApiError::InvalidRequest("Hosted deployment provider is not configured".into())
         })?;
-        FlyioClient::new(flyio_token)
+        flyio_client
             .stop_machine_confirmed(&deployment_app_name(&deployment), machine_id)
             .await
             .map_err(|error| {
@@ -1577,7 +1631,7 @@ pub async fn start_deployment(
     } else {
         crate::deployment::cloudflare::require_paid_plan(state.db.pool(), deployment.org_id)
             .await?;
-        let flyio_token = std::env::var("FLYIO_API_TOKEN").map_err(|_| {
+        let flyio_client = FlyioClient::from_env().ok_or_else(|| {
             ApiError::InvalidRequest("Hosted deployment provider is not configured".into())
         })?;
         let machine_id = deployment
@@ -1590,7 +1644,6 @@ pub async fn start_deployment(
                 )
             })?;
         lifecycle.reserve_restart(Some(state.db.pool())).await?;
-        let flyio_client = FlyioClient::new(flyio_token);
         let app_name = deployment_app_name(&deployment);
         // An error may follow an accepted remote start. Leave the pending intent
         // and capacity reservation intact until confirmation or reconciliation.

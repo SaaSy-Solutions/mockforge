@@ -28,31 +28,37 @@ pub struct HostedMockCapabilities {
     pub paid: bool,
     pub plugins: bool,
     pub protocols_beyond_http: bool,
+    /// Fly is configured but `MOCKFORGE_FLY_DEPLOYS=disabled` (#1995): Fly-only
+    /// protocols are unavailable because new machines are turned off.
+    pub fly_deploys_disabled: bool,
 }
 
 impl HostedMockCapabilities {
     pub fn from_env() -> Self {
         let fly_usable = fly_usable();
+        let fly_deploys = super::fly_capacity::deploys_enabled();
         let plugins = env_nonempty("MOCKFORGE_CLOUD_PLUGINS_IMAGE");
         Self {
             // Paid HTTP mocks always have the multitenant router as a backend.
             paid: true,
             plugins,
-            protocols_beyond_http: fly_usable,
+            protocols_beyond_http: fly_usable && fly_deploys,
+            fly_deploys_disabled: fly_usable && !fly_deploys,
         }
     }
 }
 
 #[cfg(test)]
-mod hosted_mock_capability_tests {
+pub(crate) mod hosted_mock_capability_tests {
     use super::*;
     use std::sync::{Mutex, OnceLock};
 
-    static ENV_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+    /// Held by every unit test that changes the Fly or Cloudflare env vars.
+    pub(crate) static ENV_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
 
-    struct EnvGuard(Vec<(&'static str, Option<String>)>);
+    pub(crate) struct EnvGuard(Vec<(&'static str, Option<String>)>);
     impl EnvGuard {
-        fn new(names: &[&'static str]) -> Self {
+        pub(crate) fn new(names: &[&'static str]) -> Self {
             Self(names.iter().map(|name| (*name, std::env::var(name).ok())).collect())
         }
     }
@@ -70,13 +76,17 @@ mod hosted_mock_capability_tests {
 
     #[test]
     fn capabilities_require_complete_nonempty_backend_configuration() {
-        let _lock = ENV_LOCK.get_or_init(|| Mutex::new(())).lock().unwrap();
+        let _lock = ENV_LOCK
+            .get_or_init(|| Mutex::new(()))
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let _guard = EnvGuard::new(&[
             "FLYIO_API_TOKEN",
             "FLYIO_ORG_SLUG",
             "MOCKFORGE_CF_MOCKS_URL",
             "MOCKFORGE_CF_MOCKS_EDGE_TOKEN",
             "MOCKFORGE_CLOUD_PLUGINS_IMAGE",
+            super::super::fly_capacity::DEPLOYS_ENV,
         ]);
         for name in [
             "FLYIO_API_TOKEN",
@@ -84,6 +94,7 @@ mod hosted_mock_capability_tests {
             "MOCKFORGE_CF_MOCKS_URL",
             "MOCKFORGE_CF_MOCKS_EDGE_TOKEN",
             "MOCKFORGE_CLOUD_PLUGINS_IMAGE",
+            super::super::fly_capacity::DEPLOYS_ENV,
         ] {
             std::env::remove_var(name);
         }
@@ -92,7 +103,8 @@ mod hosted_mock_capability_tests {
             HostedMockCapabilities {
                 paid: true,
                 plugins: false,
-                protocols_beyond_http: false
+                protocols_beyond_http: false,
+                fly_deploys_disabled: false,
             }
         );
         std::env::set_var("FLYIO_API_TOKEN", "token");
@@ -107,8 +119,69 @@ mod hosted_mock_capability_tests {
     }
 
     #[test]
+    fn fly_deploys_disabled_reports_fly_only_protocols_unavailable() {
+        use crate::deployment::fly_capacity::{will_run_on_fly, DEPLOYS_ENV};
+        use crate::models::{Plan, Protocol};
+        let _lock = ENV_LOCK
+            .get_or_init(|| Mutex::new(()))
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let _guard = EnvGuard::new(&[
+            "FLYIO_API_TOKEN",
+            "FLYIO_ORG_SLUG",
+            "MOCKFORGE_CF_MOCKS_URL",
+            "MOCKFORGE_CF_MOCKS_EDGE_TOKEN",
+            DEPLOYS_ENV,
+        ]);
+        std::env::remove_var("MOCKFORGE_CF_MOCKS_URL");
+        std::env::remove_var("MOCKFORGE_CF_MOCKS_EDGE_TOKEN");
+        std::env::set_var("FLYIO_API_TOKEN", "token");
+        std::env::set_var("FLYIO_ORG_SLUG", "org");
+        let grpc = [Protocol::Http, Protocol::Grpc];
+        let http = [Protocol::Http];
+
+        for enabled in ["enabled", " Enabled "] {
+            std::env::set_var(DEPLOYS_ENV, enabled);
+            let capabilities = HostedMockCapabilities::from_env();
+            assert!(capabilities.protocols_beyond_http);
+            assert!(!capabilities.fly_deploys_disabled);
+            assert!(will_run_on_fly(Plan::Pro, &grpc));
+        }
+        std::env::remove_var(DEPLOYS_ENV);
+        assert!(HostedMockCapabilities::from_env().protocols_beyond_http, "default is enabled");
+
+        // Unknown values fail closed.
+        for disabled in ["disabled", "DISABLED", "off", "false", "0", "enable"] {
+            std::env::set_var(DEPLOYS_ENV, disabled);
+            let capabilities = HostedMockCapabilities::from_env();
+            assert!(!capabilities.protocols_beyond_http, "{disabled}");
+            assert!(capabilities.fly_deploys_disabled, "{disabled}");
+            // No new mock is placed on Fly; HTTP-only goes to the shared
+            // runtime exactly as it does without a token.
+            assert!(!will_run_on_fly(Plan::Pro, &grpc), "{disabled}");
+            assert!(!will_run_on_fly(Plan::Pro, &http), "{disabled}");
+        }
+
+        // The deployer and its cleanup loop keep their Fly client.
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let _runtime = runtime.enter();
+        let pool = sqlx::PgPool::connect_lazy("postgres://nobody@127.0.0.1:1/none").unwrap();
+        assert!(DeploymentOrchestrator::from_env(Arc::new(pool)).flyio_client.is_some());
+
+        // Without a token the switch is moot: Fly is simply absent.
+        std::env::remove_var("FLYIO_API_TOKEN");
+        std::env::set_var(DEPLOYS_ENV, "disabled");
+        let capabilities = HostedMockCapabilities::from_env();
+        assert!(!capabilities.protocols_beyond_http);
+        assert!(!capabilities.fly_deploys_disabled);
+    }
+
+    #[test]
     fn multitenant_url_base_defaults_and_trims_override() {
-        let _lock = ENV_LOCK.get_or_init(|| Mutex::new(())).lock().unwrap();
+        let _lock = ENV_LOCK
+            .get_or_init(|| Mutex::new(()))
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let _guard = EnvGuard::new(&["MOCKFORGE_MULTITENANT_BASE_URL"]);
         std::env::remove_var("MOCKFORGE_MULTITENANT_BASE_URL");
         assert_eq!(multitenant_base_url(), "https://api.mockforge.dev");
@@ -503,7 +576,11 @@ impl DeploymentOrchestrator {
         } else {
             self.cloudflare_for(deployment).await
         };
-        let fly = self.flyio_client.as_ref().filter(|_| plan != crate::models::Plan::Free);
+        // With Fly deploys disabled (#1995) a new mock is placed as if Fly were
+        // not configured; the client stays for managing existing machines.
+        let fly = self.flyio_client.as_ref().filter(|_| {
+            plan != crate::models::Plan::Free && super::fly_capacity::deploys_enabled()
+        });
         let backend = if cf.is_some() {
             "cloudflare"
         } else {

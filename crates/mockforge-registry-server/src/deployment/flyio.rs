@@ -207,12 +207,33 @@ pub struct FlyioCheck {
     pub path: Option<String>,
 }
 
+/// Test-only: where [`FlyioClient::new`] points when set, so tests of the
+/// handlers and workers that build their own client reach a local fake of
+/// the Fly Machines API.
+#[cfg(test)]
+pub(crate) static TEST_ENDPOINT: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
 impl FlyioClient {
     pub fn new(api_token: String) -> Self {
+        #[cfg(test)]
+        if let Some(base_url) = TEST_ENDPOINT.lock().ok().and_then(|endpoint| endpoint.clone()) {
+            return Self {
+                api_token,
+                base_url,
+            };
+        }
         Self {
             api_token,
             base_url: "https://api.machines.dev".to_string(),
         }
+    }
+
+    /// Client from `FLYIO_API_TOKEN`, for managing existing machines (stop,
+    /// start, delete, cleanup). It does not depend on `MOCKFORGE_FLY_DEPLOYS`
+    /// (#1995): turning new deploys off must leave existing machines
+    /// manageable.
+    pub fn from_env() -> Option<Self> {
+        std::env::var("FLYIO_API_TOKEN").ok().map(Self::new)
     }
 
     #[cfg(test)]
