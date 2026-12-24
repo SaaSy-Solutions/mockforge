@@ -55,6 +55,8 @@ jobs:
       scope: ${{ steps.filter.outputs.scope }}
       cargo_args: ${{ steps.filter.outputs.cargo_args }}
       runners: ${{ steps.runners.outputs.runners }}
+    env:
+      CARGO_INCREMENTAL: "0"
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
@@ -588,6 +590,8 @@ jobs:
     # pool, and the toolchain and tools it lacks are installed in minutes.
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    env:
+      CARGO_INCREMENTAL: "0"
     steps:
     - name: Checkout repository
       uses: actions/checkout@v7

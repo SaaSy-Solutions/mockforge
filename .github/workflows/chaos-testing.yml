@@ -40,6 +40,8 @@ jobs:
     outputs:
       binary_path: ${{ steps.build.outputs.binary_path }}
 
+    env:
+      CARGO_INCREMENTAL: "0"
     steps:
       - name: Checkout code
         uses: actions/checkout@v7

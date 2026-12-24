@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # Remove an oversized runner-persistent release target after a release job.
 set -euo pipefail
+# shellcheck source=scripts/ci/runner-target-namespace.sh
+. "$(dirname -- "${BASH_SOURCE[0]}")/runner-target-namespace.sh"
 
 valid_name() {
   case "$1" in
@@ -14,8 +16,10 @@ if ! valid_name "$runner"; then
   exit 2
 fi
 
-root="${MOCKFORGE_RUNNER_TARGET_ROOT:-/tmp}"
-expected="$root/cargo-mockforge-target-$runner/release"
+resolve_runner_target_namespace "$runner" 0
+root="$RUNNER_TARGET_ROOT"
+namespace="$RUNNER_TARGET_NS"
+expected="$namespace/release"
 target="${CARGO_TARGET_DIR:-}"
 if [ -z "$target" ]; then
   echo "::error::CARGO_TARGET_DIR is empty; refusing to trim" >&2
@@ -30,14 +34,14 @@ if [ -L "$target" ] || [ ! -d "$target" ]; then
   exit 1
 fi
 # A symlinked parent would redirect the delete into another directory tree.
-for parent in "$root" "$root/cargo-mockforge-target-$runner"; do
+for parent in "$root" "$namespace"; do
   if [ -L "$parent" ]; then
     echo "::error::$parent is a symlink; refusing to trim" >&2
     exit 1
   fi
 done
 
-max_gb="${MOCKFORGE_RELEASE_TARGET_MAX_GB:-40}"
+max_gb="${MOCKFORGE_RELEASE_TARGET_MAX_GB:-25}"
 case "$max_gb" in
   '' | *[!0-9]*) echo "::error::MOCKFORGE_RELEASE_TARGET_MAX_GB must be a non-negative integer" >&2; exit 2 ;;
 esac

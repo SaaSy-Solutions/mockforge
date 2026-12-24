@@ -50,6 +50,8 @@ jobs:
       contents: write
       pull-requests: write
 
+    env:
+      CARGO_INCREMENTAL: "0"
     steps:
       - name: Set per-runner CARGO_HOME on Hetzner
         # Keep rustup/cargo state off the shared `actions` user's ~/.cargo (#1191).

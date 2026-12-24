@@ -47,6 +47,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 120
     env:
+      CARGO_INCREMENTAL: "0"
       # The glibc the Linux binaries are linked for. The check after the
       # build fails if a binary needs a newer one.
       GLIBC: "2.17"

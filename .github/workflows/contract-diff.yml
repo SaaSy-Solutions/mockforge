@@ -63,6 +63,8 @@ jobs:
       contents: read
       pull-requests: write
 
+    env:
+      CARGO_INCREMENTAL: "0"
     steps:
       - name: Set per-runner CARGO_HOME
         # `runner.name` is unavailable in workflow- or job-level `env:` blocks

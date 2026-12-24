@@ -125,13 +125,15 @@ jobs:
       if: always() && runner.environment == 'self-hosted'
       continue-on-error: true
       env:
-        MOCKFORGE_RELEASE_TARGET_MAX_GB: ${{ vars.MOCKFORGE_RELEASE_TARGET_MAX_GB || '40' }}
+        MOCKFORGE_RELEASE_TARGET_MAX_GB: ${{ vars.MOCKFORGE_RELEASE_TARGET_MAX_GB || '25' }}
       run: bash scripts/ci/trim-runner-cargo-target.sh
 
   release-windows:
     name: Windows binaries (#884)
     runs-on: windows-latest
     needs: release
+    env:
+      CARGO_INCREMENTAL: "0"
     steps:
     - name: Checkout repository
       uses: actions/checkout@v7
@@ -205,6 +207,8 @@ jobs:
     # with broken tests yanks our reputation, not just our deploy.
     needs: release
     if: '!contains(github.ref_name, ''rc'') && !contains(github.ref_name, ''alpha'') && !contains(github.ref_name, ''beta'')'
+    env:
+      CARGO_INCREMENTAL: "0"
     steps:
     - name: Set per-runner CARGO_HOME on Hetzner
       # Keep rustup/cargo state off the shared `actions` user's ~/.cargo (#1191).

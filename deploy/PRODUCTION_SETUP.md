@@ -17,6 +17,15 @@ slashes are removed. Paid hosted mocks require either a usable Fly setup
 Requests that need an unavailable backend, protocol, or plugin image return
 HTTP 503 before reserving deployment capacity.
 
+To stop new Fly machines, set `MOCKFORGE_FLY_DEPLOYS=disabled` and keep
+`FLYIO_API_TOKEN` and `FLYIO_ORG_SLUG` set (#1995). New Fly machines are
+refused with HTTP 503 and HTTP-only mocks go to the shared runtime, while
+existing Fly mocks can still be stopped, started and deleted and the cleanup
+workers keep removing deleted ones. Do not remove the token as a kill switch:
+the machines already on Fly keep billing and MockForge can no longer stop or
+delete them. The registry logs an `OPS ALERT:` error at boot when the token or
+org slug is missing while hosted mocks are still on Fly.
+
 > **Launch block (#1975): do not set `FLYIO_API_TOKEN` on the production
 > registry yet.** A Fly-hosted mock runs the full `mockforge serve`, whose
 > request-chains API lets the mock's owner run their own JavaScript chain

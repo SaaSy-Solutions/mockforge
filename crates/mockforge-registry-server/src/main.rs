@@ -254,6 +254,17 @@ async fn main() -> Result<()> {
         state.storage.clone(),
     );
 
+    // Fly machines the registry cannot manage keep billing (#1995).
+    if let Err(error) = deployment::fly_capacity::warn_if_fly_unmanageable(db.pool()).await {
+        tracing::warn!(%error, "could not check for Fly machines left without a token");
+    }
+    if deployment::fly_capacity::deploys_paused() {
+        tracing::warn!(
+            "{} is disabled: no new Fly machines; existing ones can still be stopped, started and deleted",
+            deployment::fly_capacity::DEPLOYS_ENV
+        );
+    }
+
     // Start deployment orchestrator for hosted mocks
     let orchestrator = Arc::new(
         deployment::orchestrator::DeploymentOrchestrator::from_env(Arc::new(db.pool().clone()))
@@ -278,8 +289,8 @@ async fn main() -> Result<()> {
     tracing::info!("Metrics collector started");
 
     // Start deployment cleanup worker
-    let cleanup_flyio_client =
-        std::env::var("FLYIO_API_TOKEN").ok().map(deployment::flyio::FlyioClient::new);
+    // Management only needs the token, whatever MOCKFORGE_FLY_DEPLOYS says.
+    let cleanup_flyio_client = deployment::flyio::FlyioClient::from_env();
     let cleanup_worker = Arc::new(deployment::cleanup::DeploymentCleanup::new(
         Arc::new(db.pool().clone()),
         cleanup_flyio_client,

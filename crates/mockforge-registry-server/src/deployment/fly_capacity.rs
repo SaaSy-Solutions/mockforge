@@ -14,6 +14,11 @@
 //!
 //! Both refusals surface as HTTP 503 and raise an ops alert.
 //!
+//! Separately, `MOCKFORGE_FLY_DEPLOYS=disabled` turns new Fly machines off
+//! while keeping the Fly token, so stop, start, delete and the cleanup worker
+//! still manage the machines that exist (#1995). It is the kill switch for
+//! hosted Fly; removing the token instead strands billing machines.
+//!
 //! The decision itself lives in the `fly_machine_admission` SQL function
 //! (migration `20261223000002`), which runs as the owner so it can count
 //! machines across tenants while returning only a verdict.
@@ -73,6 +78,39 @@ fn parse_max_live_machines(raw: Option<&str>) -> i32 {
     }
 }
 
+/// Env var that turns new Fly machines on (`enabled`, the default) or off
+/// (`disabled`) without removing the Fly token (#1995).
+pub const DEPLOYS_ENV: &str = "MOCKFORGE_FLY_DEPLOYS";
+
+/// Whether new Fly machines may be created. Read on every call, like the
+/// ceiling. Management of existing machines does not depend on it.
+pub fn deploys_enabled() -> bool {
+    parse_deploys_enabled(std::env::var(DEPLOYS_ENV).ok().as_deref())
+}
+
+fn parse_deploys_enabled(raw: Option<&str>) -> bool {
+    let Some(raw) = raw.map(str::trim).filter(|value| !value.is_empty()) else {
+        return true;
+    };
+    if raw.eq_ignore_ascii_case("enabled") {
+        true
+    } else if raw.eq_ignore_ascii_case("disabled") {
+        false
+    } else {
+        // A typo must not turn deploys back on during an incident.
+        tracing::warn!(
+            value = raw,
+            "{DEPLOYS_ENV} is neither `enabled` nor `disabled`; treating it as `disabled`"
+        );
+        false
+    }
+}
+
+/// Fly is configured (token and org slug) but new machines are turned off.
+pub fn deploys_paused() -> bool {
+    super::orchestrator::fly_usable() && !deploys_enabled()
+}
+
 fn env_nonempty(name: &str) -> bool {
     std::env::var(name).is_ok_and(|value| !value.trim().is_empty())
 }
@@ -80,12 +118,14 @@ fn env_nonempty(name: &str) -> bool {
 /// Whether a new deployment with these protocols will be provisioned on Fly.
 /// Mirrors the deployer's choice: Free never reaches a provider; Cloudflare
 /// takes HTTP-only mocks when configured; otherwise Fly when configured.
-/// Plugins are attached after creation, so a new mock has none.
+/// Plugins are attached after creation, so a new mock has none. With Fly
+/// deploys disabled the deployer treats Fly as absent, as it does without a
+/// token, so HTTP-only mocks go to the shared runtime.
 pub fn will_run_on_fly(plan: Plan, protocols: &[Protocol]) -> bool {
     placed_on_fly(
         plan,
         protocols,
-        super::orchestrator::fly_usable(),
+        super::orchestrator::fly_usable() && deploys_enabled(),
         env_nonempty("MOCKFORGE_CF_MOCKS_URL") && env_nonempty("MOCKFORGE_CF_MOCKS_EDGE_TOKEN"),
     )
 }
@@ -130,6 +170,18 @@ pub async fn admit(
 /// it creates a machine, so a row placed on Fly by a path that did not pass
 /// creation-time admission (or after the spend stop was set) is still bounded.
 pub async fn admit_provision(pool: &PgPool, deployment: &HostedMock) -> anyhow::Result<()> {
+    if !deploys_enabled() {
+        // Same cleanup as a refusal below: the row stops holding a slot for
+        // a machine that will not be created, unless it is already on Fly.
+        sqlx::query("UPDATE hosted_mocks SET metadata_json = metadata_json - $3::text WHERE id = $1 AND org_id = $2")
+            .bind(deployment.id)
+            .bind(deployment.org_id)
+            .bind(ADMITTED_KEY)
+            .execute(pool)
+            .await?;
+        deploys_disabled_log(deployment.org_id, "provision");
+        anyhow::bail!("{}", DEPLOYS_DISABLED_MESSAGE)
+    }
     let mut tx = pool.begin().await?;
     sqlx::query("SELECT set_config('app.current_org_id', $1, true)")
         .bind(deployment.org_id.to_string())
@@ -198,6 +250,55 @@ const REFUSAL_MESSAGE: &str = "Hosted capacity is full: new hosted mocks cannot 
 /// out of capacity, not because the caller did anything wrong.
 pub fn refusal_error() -> ApiError {
     ApiError::ServiceUnavailable(REFUSAL_MESSAGE.into())
+}
+
+const DEPLOYS_DISABLED_MESSAGE: &str = "Hosted capacity is paused: new hosted mocks that need a dedicated machine cannot be started right now. Existing mocks keep running and can still be stopped, started and deleted. Try again later.";
+
+/// The client-facing error while `MOCKFORGE_FLY_DEPLOYS=disabled`: 503, the
+/// same family as the capacity refusal.
+pub fn deploys_disabled_error() -> ApiError {
+    ApiError::ServiceUnavailable(DEPLOYS_DISABLED_MESSAGE.into())
+}
+
+/// Record a refusal caused by the operator switch. Not an ops alert: an
+/// operator turned deploys off on purpose.
+pub fn deploys_disabled_log(org_id: Uuid, operation: &'static str) {
+    tracing::warn!(
+        %org_id,
+        operation,
+        "new Fly machine refused: {DEPLOYS_ENV} is disabled"
+    );
+}
+
+/// Hosted mocks placed on Fly whose machine is not confirmed gone: not yet
+/// deleted, or deleted with cleanup still pending. Stopped ones count, since
+/// only the token can delete them. A row merely admitted for Fly has no
+/// machine yet and does not count. Owner pool: this spans tenants.
+pub async fn live_fly_mocks(pool: &PgPool) -> sqlx::Result<i64> {
+    sqlx::query_scalar(
+        "SELECT COUNT(*) FROM hosted_mocks WHERE (deleted_at IS NULL OR capacity_reserved) AND (metadata_json ? 'flyio_machine_id' OR metadata_json->>'hosting_backend' = 'flyio' OR metadata_json->>'backend' = 'flyio')",
+    )
+    .fetch_one(pool)
+    .await
+}
+
+/// Boot check (#1995): without the Fly token or org slug the registry cannot
+/// stop, start or delete Fly machines, and those machines keep billing. Logs
+/// at error level when any are live. Read-only. Returns the count it found
+/// when Fly is not configured, `None` when it is.
+pub async fn warn_if_fly_unmanageable(pool: &PgPool) -> sqlx::Result<Option<i64>> {
+    if super::orchestrator::fly_usable() {
+        return Ok(None);
+    }
+    let live = live_fly_mocks(pool).await?;
+    if live > 0 {
+        tracing::error!(
+            alert = "fly_machines_unmanageable",
+            live,
+            "OPS ALERT: {live} hosted mocks are live on Fly but FLYIO_API_TOKEN or FLYIO_ORG_SLUG is not set: they keep billing and cannot be stopped, started or deleted from MockForge. Restore both and use {DEPLOYS_ENV}=disabled to stop new deploys."
+        );
+    }
+    Ok(Some(live))
 }
 
 /// Minimum time between two ops alerts of the same kind from one process.

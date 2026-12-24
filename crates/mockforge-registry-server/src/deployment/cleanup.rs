@@ -38,7 +38,7 @@ impl DeploymentCleanup {
     }
 
     /// Run all cleanup tasks
-    async fn run_cleanup(&self) -> Result<()> {
+    pub(crate) async fn run_cleanup(&self) -> Result<()> {
         self.hard_delete_old_records().await?;
         self.mark_stuck_deployments().await?;
         self.retry_stuck_deletions().await?;

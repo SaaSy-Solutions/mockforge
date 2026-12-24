@@ -221,6 +221,7 @@ class GuardRunnerCargoTargetsTest(unittest.TestCase):
             "PATH": os.environ["PATH"],
             "MOCKFORGE_RUNNER_TARGET_ROOT": str(target),
             "MOCKFORGE_RUNNER_FREE_KB_OVERRIDE": str(1024 ** 3),
+            "MOCKFORGE_RUNNER_USED_PCT_OVERRIDE": "10",
         }
         if runner is not None:
             full["RUNNER_NAME"] = runner
@@ -272,7 +273,7 @@ class GuardRunnerCargoTargetsTest(unittest.TestCase):
             MOCKFORGE_RUNNER_FREE_KB_OVERRIDE=str(20 * 1024 * 1024),
         )
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("above the floor", result.stdout)
+        self.assertIn("under its limits", result.stdout)
         self.assertTrue((own / "blob").exists())
 
     def test_unknown_free_space_never_triggers_reclamation(self):
@@ -280,8 +281,72 @@ class GuardRunnerCargoTargetsTest(unittest.TestCase):
         self.fill(own)
         result = self.run_guard(MOCKFORGE_RUNNER_FREE_KB_OVERRIDE="unknown")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("ignoring the disk-pressure floor", result.stderr)
+        self.assertIn("ignoring the free-space floor", result.stderr)
         self.assertTrue((own / "blob").exists())
+
+    def test_default_cap_is_25_gib(self):
+        self.fill(self.namespace() / "ci-test")
+        result = self.run_guard()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("(cap: 25 GiB)", result.stdout)
+        self.assertIn("(limit: 88%)", result.stdout)
+
+    def test_usage_above_the_limit_reclaims_own_namespace_under_the_cap(self):
+        # saasy-ci-fsn-01, 2026-12-24: ENOSPC with every namespace under the
+        # cap and 20G+ nominally free on a 301G disk shared by three products.
+        own = self.namespace() / "ci-coverage"
+        other_runner = self.namespace("runner-b") / "ci-coverage"
+        for path in (own, other_runner):
+            self.fill(path)
+        result = self.run_guard(MOCKFORGE_RUNNER_USED_PCT_OVERRIDE="89")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("89% used, above the 88% limit", result.stdout)
+        self.assertFalse(own.exists())
+        self.assertTrue(self.namespace().is_dir())
+        self.assertTrue((other_runner / "blob").exists())
+
+    def test_usage_at_the_limit_keeps_the_warm_cache(self):
+        own = self.namespace() / "ci-coverage"
+        self.fill(own)
+        result = self.run_guard(MOCKFORGE_RUNNER_USED_PCT_OVERRIDE="88")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue((own / "blob").exists())
+
+    def test_usage_limit_is_configurable(self):
+        own = self.namespace() / "ci-coverage"
+        self.fill(own)
+        result = self.run_guard(MOCKFORGE_RUNNER_MAX_USED_PCT="50",
+                                MOCKFORGE_RUNNER_USED_PCT_OVERRIDE="51")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(own.exists())
+
+    def test_unknown_usage_never_triggers_reclamation(self):
+        own = self.namespace() / "integration"
+        self.fill(own)
+        result = self.run_guard(MOCKFORGE_RUNNER_USED_PCT_OVERRIDE="unknown")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("ignoring the usage limit", result.stderr)
+        self.assertTrue((own / "blob").exists())
+
+    def test_real_df_measurement_runs_without_overrides(self):
+        own = self.namespace() / "integration"
+        self.fill(own)
+        result = self.run_guard(MOCKFORGE_RUNNER_FREE_KB_OVERRIDE="",
+                                MOCKFORGE_RUNNER_USED_PCT_OVERRIDE="",
+                                MOCKFORGE_RUNNER_MAX_USED_PCT="100",
+                                MOCKFORGE_RUNNER_MIN_FREE_GB="0")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertRegex(result.stdout, r"used: \d+% \(limit: 100%\)")
+        self.assertTrue((own / "blob").exists())
+
+    def test_invalid_usage_limit_is_an_error(self):
+        self.fill(self.namespace() / "integration")
+        for value in ("", "abc", "-1", "101"):
+            with self.subTest(value=value):
+                result = self.run_guard(MOCKFORGE_RUNNER_MAX_USED_PCT=value)
+                self.assertEqual(result.returncode, 2)
+                self.assertIn("MOCKFORGE_RUNNER_MAX_USED_PCT", result.stderr)
+                self.assertTrue((self.namespace() / "integration/blob").exists())
 
     def test_invalid_floor_is_an_error(self):
         self.fill(self.namespace() / "integration")
@@ -391,6 +456,125 @@ class GuardRunnerCargoTargetsTest(unittest.TestCase):
         self.assertGreaterEqual(seen, 17)
 
 
+class ManagedTargetRootTest(unittest.TestCase):
+    """CI_STABLE_TARGET_ROOT, the saas-platform resolve-cargo-target-dir.sh contract."""
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        base = Path(self.temp.name)
+        self.tmp_root = base / "tmp"
+        self.managed = base / "ci-target"
+        self.tmp_root.mkdir()
+        self.managed.mkdir()
+
+    def fill(self, path, size=4096):
+        path.mkdir(parents=True, exist_ok=True)
+        (path / "blob").write_bytes(b"x" * size)
+
+    def env(self, runner="runner-a", **extra):
+        full = {"PATH": os.environ["PATH"], "RUNNER_NAME": runner,
+                "MOCKFORGE_RUNNER_TARGET_ROOT": str(self.tmp_root),
+                "CI_STABLE_TARGET_ROOT": str(self.managed),
+                "MOCKFORGE_RUNNER_FREE_KB_OVERRIDE": str(1024 ** 3),
+                "MOCKFORGE_RUNNER_USED_PCT_OVERRIDE": "10"}
+        full.update(extra)
+        return full
+
+    def select(self, cls="ci-test", **env):
+        return subprocess.run(["bash", str(SCRIPT), cls], env=self.env(**env), text=True, capture_output=True)
+
+    def guard(self, **env):
+        return subprocess.run(["bash", str(GUARD_SCRIPT)], env=self.env(**env), text=True, capture_output=True)
+
+    def test_selects_the_same_path_on_every_runner_and_claims_it(self):
+        result = self.select()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        expected = self.managed / "mockforge/ci-test"
+        self.assertEqual(result.stdout, f"CARGO_TARGET_DIR={expected}\n")
+        self.assertTrue(expected.is_dir())
+        self.assertEqual((self.managed / "mockforge/.owner-runner").read_text(), "runner-a\n")
+        self.assertEqual(list(self.tmp_root.iterdir()), [])
+
+    def test_unset_missing_or_unwritable_root_falls_back_to_tmp(self):
+        fallback = self.tmp_root / "cargo-mockforge-target-runner-a/ci-test"
+        for value in ("", str(self.managed / "missing")):
+            with self.subTest(value=value):
+                result = self.select(CI_STABLE_TARGET_ROOT=value)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout, f"CARGO_TARGET_DIR={fallback}\n")
+        self.assertIn("not a writable plain directory", result.stderr)
+        self.assertEqual(list(self.managed.iterdir()), [])
+
+    def test_symlinked_root_falls_back_and_is_left_alone(self):
+        link = self.managed.parent / "ci-link"
+        link.symlink_to(self.managed)
+        result = self.select(CI_STABLE_TARGET_ROOT=str(link))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(str(self.tmp_root), result.stdout)
+        self.assertEqual(list(self.managed.iterdir()), [])
+
+    def test_shared_storage_owned_by_another_runner_is_never_used_or_reclaimed(self):
+        # Two runners presented the same storage: the second must neither
+        # build in nor delete the first runner's live target dirs.
+        self.assertEqual(self.select(runner="runner-a").returncode, 0)
+        busy = self.managed / "mockforge/ci-test"
+        self.fill(busy)
+        result = self.select(runner="runner-b")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("belongs to runner 'runner-a'", result.stderr)
+        self.assertIn(str(self.tmp_root / "cargo-mockforge-target-runner-b/ci-test"), result.stdout)
+        guard = self.guard(runner="runner-b", MOCKFORGE_RUNNER_TARGET_MAX_GB="0")
+        self.assertEqual(guard.returncode, 0, guard.stderr)
+        self.assertTrue((busy / "blob").exists())
+
+    def test_guard_skips_an_unclaimed_managed_namespace(self):
+        stray = self.managed / "mockforge/ci-test"
+        self.fill(stray)
+        result = self.guard(MOCKFORGE_RUNNER_TARGET_MAX_GB="0")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("no owner marker", result.stderr)
+        self.assertTrue((stray / "blob").exists())
+
+    def test_guard_reclaims_the_owned_namespace_and_keeps_marker_and_other_products(self):
+        self.assertEqual(self.select().returncode, 0)
+        own = self.managed / "mockforge/ci-test"
+        saas_gate = self.managed / "rust-compile-gate"
+        for path in (own, saas_gate):
+            self.fill(path)
+        result = self.guard(MOCKFORGE_RUNNER_USED_PCT_OVERRIDE="95")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(own.exists())
+        self.assertTrue((self.managed / "mockforge/.owner-runner").is_file())
+        self.assertTrue((saas_gate / "blob").exists())
+
+    def test_guard_reclaims_this_runners_unused_tmp_namespace_only(self):
+        legacy = self.tmp_root / "cargo-mockforge-target-runner-a/ci-coverage"
+        other = self.tmp_root / "cargo-mockforge-target-runner-b/ci-coverage"
+        for path in (legacy, other):
+            self.fill(path)
+        result = self.guard()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(legacy.exists())
+        self.assertTrue((other / "blob").exists())
+
+    def test_guard_keeps_the_tmp_namespace_when_falling_back(self):
+        legacy = self.tmp_root / "cargo-mockforge-target-runner-a/ci-coverage"
+        self.fill(legacy)
+        result = self.guard(CI_STABLE_TARGET_ROOT="")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue((legacy / "blob").exists())
+
+    def test_trim_accepts_the_managed_release_target(self):
+        selected = self.select("release")
+        target = selected.stdout.strip().split("=", 1)[1]
+        self.fill(Path(target))
+        env = self.env(CARGO_TARGET_DIR=target, MOCKFORGE_RELEASE_TARGET_MAX_GB="0")
+        result = subprocess.run(["bash", str(TRIM_SCRIPT)], env=env, text=True, capture_output=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(Path(target).exists())
+
+
 def text_files():
     for path in sorted(WORKFLOWS.glob("*.yml")) + sorted(ACTIONS.glob("*/action.yml")):
         yield path, path.read_text()
@@ -442,6 +626,27 @@ class NoGitHubCacheStorageTest(unittest.TestCase):
                         match = re.search(r"(?m)^\s+retention-days: (\d+)\s*$", step)
                         self.assertIsNotNone(match, "upload-artifact needs retention-days")
                         self.assertLessEqual(int(match.group(1)), 7)
+
+    def test_every_job_that_runs_cargo_disables_incremental(self):
+        # Incremental builds defeat sccache (saas-platform#15669), and their
+        # artifacts bloat the runner-persistent target dirs.
+        cargo = re.compile(r"(?m)^(?!\s*#).*(?:(?:^|[\s;&|(`'\"])cargo\s|uses: \./\.github/actions/rust-toolchain)")
+        workflow_level = re.compile(r'(?m)^  CARGO_INCREMENTAL: "?0"?\s*$')
+        job_level = re.compile(r'(?m)^      CARGO_INCREMENTAL: "?0"?\s*$')
+        seen = 0
+        for path in sorted(WORKFLOWS.glob("*.yml")):
+            text = path.read_text()
+            head, _, body = text.partition("\njobs:\n")
+            matches = list(re.finditer(r"(?m)^  ([\w-]+):\n", body))
+            for i, match in enumerate(matches):
+                block = body[match.end():matches[i + 1].start() if i + 1 < len(matches) else len(body)]
+                if not cargo.search(block):
+                    continue
+                seen += 1
+                with self.subTest(file=path.name, job=match.group(1)):
+                    self.assertTrue(workflow_level.search(head) or job_level.search(block),
+                                    "set CARGO_INCREMENTAL: \"0\" at workflow or job env")
+        self.assertGreaterEqual(seen, 30)
 
     def test_rust_jobs_use_the_runner_target_script_with_a_valid_class(self):
         pattern = re.compile(r'bash scripts/ci/runner-cargo-target\.sh ([^ ]+) >> "\$GITHUB_ENV"')
