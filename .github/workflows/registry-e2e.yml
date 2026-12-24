@@ -100,6 +100,7 @@ jobs:
       actions: read
 
     env:
+      CARGO_INCREMENTAL: "0"
       # Per-job endpoints are exported after Docker allocates free loopback ports.
       JWT_SECRET: "e2e-jwt-secret-do-not-use-in-prod"
       S3_BUCKET: "mockforge-plugins"
@@ -528,6 +529,7 @@ jobs:
     # after it. The pool's warm directory needed 45 minutes.
     timeout-minutes: 120
     env:
+      CARGO_INCREMENTAL: "0"
       RUSTUP_TOOLCHAIN: "1.96.0"
     steps:
       - name: Checkout
