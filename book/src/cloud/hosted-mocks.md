@@ -82,7 +82,7 @@ Some features depend on where a mock runs. Its URL tells you:
 | Feature | Shared runtime | Isolated runtime |
 |---------|----------------|------------------|
 | Stateful mode | Yes | No |
-| Override rules | Saved, not applied | Yes |
+| Override rules | Yes | Yes |
 | Management API and its docs page | No | Yes |
 
 ## Stateful mode
@@ -109,9 +109,9 @@ A mock stores up to 100 items on Free, 1,000 on Pro and 10,000 on Team. To clear
 
 ## Override rules
 
-Override rules change parts of a generated response without editing the spec. In Cloud, open **Overrides**, choose the hosted mock, edit the rules and press **Save changes**. The switch beside each rule shows whether it is enabled.
+Override rules change parts of a generated response without editing the spec. In Cloud, open **Overrides**, choose the hosted mock, edit the rules and press **Save changes**. The switch beside each rule, and the one in its Edit view, shows whether it is enabled; a disabled rule is kept but not applied. A token such as `{{uuid}}` in a patch value gets a fresh value on every response.
 
-Rules are applied on the isolated runtime. A running mock normally uses them at once. If it cannot be reached, the page says so, and the rules apply when the mock restarts. On the shared runtime, rules are saved but do not change responses.
+On the shared runtime, the next request after a save uses the new rules. On the isolated runtime, a running mock normally uses them at once. If it cannot be reached, the page says so, and the rules apply when the mock restarts.
 
 For the rule format, see [Response Override Rules](../user-guide/http-mocking/custom-responses.md#response-override-rules).
 

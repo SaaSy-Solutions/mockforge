@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -70,6 +70,41 @@ describe('OverridesPage', () => {
     expect(screen.getByRole('switch', { name: 'Rule enabled: VIP tier' })).not.toBeChecked();
     expect(screen.getByText('Disabled')).toBeVisible();
     expect(screen.queryByText('Enabled')).not.toBeInTheDocument();
+  });
+
+  it('reports the real state to assistive tech: aria-checked follows enabled, the name never says the action', async () => {
+    vi.mocked(overridesApi.list).mockResolvedValue([vip, { ...vip, name: 'Off rule', enabled: false }]);
+    renderPage();
+    const on = await screen.findByRole('switch', { name: 'Rule enabled: VIP tier' });
+    const off = screen.getByRole('switch', { name: 'Rule enabled: Off rule' });
+    expect(on).toHaveAttribute('aria-checked', 'true');
+    expect(on).toHaveAttribute('data-state', 'checked');
+    expect(off).toHaveAttribute('aria-checked', 'false');
+    expect(off).toHaveAttribute('data-state', 'unchecked');
+    expect(screen.queryByRole('switch', { name: /^(Disable|Enable)\b/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole('checkbox')).not.toBeInTheDocument();
+  });
+
+  it('shows and changes whether a rule is enabled in the Edit view', async () => {
+    renderPage();
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit VIP tier' }));
+
+    const dialog = await screen.findByRole('dialog');
+    const editToggle = within(dialog).getByRole('switch', { name: 'Rule enabled: VIP tier' });
+    expect(editToggle).toHaveAttribute('aria-checked', 'true');
+    expect(within(dialog).getByText('Enabled')).toBeVisible();
+
+    fireEvent.click(editToggle);
+    expect(editToggle).toHaveAttribute('aria-checked', 'false');
+    expect(within(dialog).getByText('Disabled')).toBeVisible();
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Done' }));
+
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    expect(screen.getByRole('switch', { name: 'Rule enabled: VIP tier' })).toHaveAttribute('aria-checked', 'false');
+    fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+    await waitFor(() =>
+      expect(overridesApi.save).toHaveBeenCalledWith(null, [{ ...vip, enabled: false }]),
+    );
   });
 
   it('adds a rule through the editor and blocks invalid input', async () => {

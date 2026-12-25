@@ -60,6 +60,8 @@ vi.mock('../../hooks/useApi', () => ({
 // LogsPage filters by `logPrefs.defaultTimeRange` (default 24h). The fixture
 // timestamps above sit in 2024, so the real store would silently drop every
 // log — pin the time-range filter off for tests so fixtures render.
+const prefs = vi.hoisted(() => ({ defaultTimeRange: 0 }));
+
 vi.mock('../../stores/usePreferencesStore', () => ({
   usePreferencesStore: (selector: any) =>
     selector({
@@ -67,7 +69,7 @@ vi.mock('../../stores/usePreferencesStore', () => ({
         logs: {
           autoScroll: true,
           pauseOnError: false,
-          defaultTimeRange: 0,
+          defaultTimeRange: prefs.defaultTimeRange,
           itemsPerPage: 100,
           showTimestamps: true,
           compactView: false,
@@ -88,6 +90,7 @@ describe('LogsPage', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    prefs.defaultTimeRange = 0;
     vi.mocked(apiHooks.useLogs).mockReturnValue({
       data: mockLogs,
       isLoading: false,
@@ -310,5 +313,48 @@ describe('LogsPage', () => {
 
     // Display limit should reset when filters change
     expect(screen.queryByText(/Show more logs/)).not.toBeInTheDocument();
+  });
+  it('heads the list with the total loaded, not the number on screen', () => {
+    // Dana's day 7: 18 loaded, 7 within the 24h preference. The header said 7.
+    const now = Date.now();
+    const recent = Array.from({ length: 7 }, (_, i) => ({
+      ...mockLogs[0],
+      id: `r${i}`,
+      path: `/claims/recent-${i}`,
+      timestamp: new Date(now - (i + 1) * 60_000).toISOString(),
+    }));
+    const old = Array.from({ length: 11 }, (_, i) => ({
+      ...mockLogs[0],
+      id: `o${i}`,
+      path: `/claims/old-${i}`,
+      timestamp: new Date(now - (72 + i) * 3600_000).toISOString(),
+    }));
+    prefs.defaultTimeRange = 24;
+    vi.mocked(apiHooks.useLogs).mockReturnValue({
+      data: [...recent, ...old],
+      isLoading: false,
+      error: null,
+      refetch: vi.fn(),
+    } as any);
+
+    render(<LogsPage />, { wrapper: createWrapper() });
+
+    expect(screen.getByText('Request Logs (18)')).toBeInTheDocument();
+    expect(screen.queryByText('Request Logs (7)')).not.toBeInTheDocument();
+    expect(
+      screen.getByText(
+        'Showing 7 of 18 loaded requests • 11 older than 24h hidden by your time-range preference',
+      ),
+    ).toBeInTheDocument();
+  });
+
+  it('keeps the total in the header and names the status filter when it hides requests', () => {
+    render(<LogsPage />, { wrapper: createWrapper() });
+    fireEvent.change(screen.getAllByRole('combobox')[1], { target: { value: '2xx' } });
+
+    expect(screen.getByText('Request Logs (3)')).toBeInTheDocument();
+    expect(
+      screen.getByText('Showing 1 of 3 loaded requests • 2 hidden by the status filter'),
+    ).toBeInTheDocument();
   });
 });

@@ -183,7 +183,11 @@ fn deep_object_references_work_in_registry_and_enhanced_error_paths() {
             &Map::new(),
             &[],
         );
-        assert_eq!(detailed["details"].as_array().unwrap().is_empty(), valid, "{detailed}");
+        assert_eq!(
+            detailed["detail"]["details"].as_array().unwrap().is_empty(),
+            valid,
+            "{detailed}"
+        );
     }
 }
 

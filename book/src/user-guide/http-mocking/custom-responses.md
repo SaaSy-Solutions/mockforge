@@ -88,7 +88,7 @@ overrides:
 
 ### Templating
 
-Token values such as `{{uuid}}` in rule files are expanded once, when the file loads. Set `post_templating: true` to expand tokens in the patched body on every response instead.
+Token values such as `{{uuid}}` in rule files are expanded once, when the file loads. Rules saved through the admin API, the Overrides page or a hosted mock's dashboard are stored as written, and the tokens in their patch values get a fresh value on every response, so `"dana-qa-{{uuid}}"` answers each request with a new id. Hosted mocks expand only the tokens that generate a value. Set `post_templating: true` to also expand tokens in the rest of the patched body on every response.
 
 ### Turning rules off
 

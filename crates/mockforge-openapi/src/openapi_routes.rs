@@ -3866,13 +3866,12 @@ fn generate_enhanced_422_response(
         }
     }
     field_errors = client_validation_details(&field_errors);
-    let detail_entries = Value::Array(field_errors);
 
-    // Return the detailed 422 error format
+    // The same `detail.details` shape a 400 has, once: the array is not
+    // repeated at the top level.
     json!({
         "error": "Schema validation failed",
-        "detail": {"details": detail_entries.clone()},
-        "details": detail_entries,
+        "detail": {"details": field_errors},
         "method": method,
         "path": path_template,
         "timestamp": Utc::now().to_rfc3339(),
@@ -6439,6 +6438,8 @@ mod tests {
         let (status, payload) = hosted_validation_response(422).await;
         assert_eq!(status, axum::http::StatusCode::UNPROCESSABLE_ENTITY);
         assert_structured_validation_detail(&payload);
+        // The entries are given once, under `detail`, as a 400 gives them.
+        assert!(payload.get("details").is_none(), "details repeated at the top: {payload}");
     }
 
     #[tokio::test]
