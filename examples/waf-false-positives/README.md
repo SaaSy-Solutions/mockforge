@@ -113,6 +113,10 @@ on all three, 11 only on the 3.3 line, 37 only on 4.31.0, and 110 on neither.
 The two 3.3 releases agree on every case; the rules they list for a blocked
 request are not always the same.
 
+[`crs-outcomes.md`](crs-outcomes.md) lists every case that stock 3.3.10 or 4.31.0
+blocks, with the rules each version matched and why the request is legitimate.
+Regenerate it with `python3 tools/outcome_tables.py` after `tools/crs_verify.py --record`.
+
 ```bash
 python3 tools/crs_verify.py --mockforge mockforge --start-crs --crs all --k6   # start stock CRS in Docker, run every file
 python3 tools/crs_verify.py --mockforge mockforge --target https://your-waf.example.com
