@@ -52,6 +52,13 @@ function createCloudStubResponse(url: string): Response {
       { status: 200, headers: { 'Content-Type': 'application/json' } });
   }
 
+  // Response-generation traces are not recorded for hosted mocks. Answer
+  // "no trace" rather than the generic `{}`, which reads as an empty trace.
+  if (path.startsWith('/__mockforge/api/reality/response-trace/')) {
+    return new Response(JSON.stringify({ success: true, data: null }),
+      { status: 200, headers: { 'Content-Type': 'application/json' } });
+  }
+
   // Generic fallback for any other /__mockforge/ paths
   return new Response(JSON.stringify({ success: true, data: {} }),
     { status: 200, headers: { 'Content-Type': 'application/json' } });
