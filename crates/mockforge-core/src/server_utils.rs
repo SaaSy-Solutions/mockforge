@@ -33,25 +33,31 @@ pub fn wildcard_socket_addr(port: u16) -> SocketAddr {
     SocketAddr::from(([0, 0, 0, 0], port))
 }
 
-/// The address a server binds for the `host` of its configuration
+/// The IP address a `host` of the configuration names, when it is one
 ///
 /// An IP address, an IPv6 one bare or in brackets, is used as it is given
-/// and `localhost` means `127.0.0.1`. Anything else, a hostname, becomes
-/// `0.0.0.0` with a warning that names the `server`, which is what every
-/// host meant before a server honoured the setting. `mockforge serve` uses
-/// this for its HTTP server and for its gRPC server alike.
-pub fn resolve_bind_ip(server: &str, host: &str) -> std::net::IpAddr {
+/// and `localhost` means `127.0.0.1`. Anything else, a hostname, is `None`:
+/// it is not looked up.
+pub fn parse_bind_ip(host: &str) -> Option<std::net::IpAddr> {
     let trimmed = host.trim().trim_start_matches('[').trim_end_matches(']');
     if trimmed.eq_ignore_ascii_case("localhost") {
-        return std::net::Ipv4Addr::LOCALHOST.into();
+        return Some(std::net::Ipv4Addr::LOCALHOST.into());
     }
-    match trimmed.parse::<std::net::IpAddr>() {
-        Ok(ip) => ip,
-        Err(_) => {
-            tracing::warn!("{} host '{}' is not an IP address; binding 0.0.0.0", server, host);
-            std::net::Ipv4Addr::UNSPECIFIED.into()
-        }
-    }
+    trimmed.parse().ok()
+}
+
+/// The address a server binds for the `host` of its configuration
+///
+/// An IP address and `localhost` are what [`parse_bind_ip`] gives. Anything
+/// else, a hostname, becomes `0.0.0.0` with a warning that names the
+/// `server`, which is what every host meant before a server honoured the
+/// setting. `mockforge serve` uses this for its HTTP, WebSocket and gRPC
+/// servers alike.
+pub fn resolve_bind_ip(server: &str, host: &str) -> std::net::IpAddr {
+    parse_bind_ip(host).unwrap_or_else(|| {
+        tracing::warn!("{} host '{}' is not an IP address; binding 0.0.0.0", server, host);
+        std::net::Ipv4Addr::UNSPECIFIED.into()
+    })
 }
 
 /// Server startup configuration for binding and listening
@@ -290,5 +296,17 @@ mod tests {
         assert_eq!(resolve_bind_ip("gRPC", " LocalHost "), IpAddr::from(Ipv4Addr::LOCALHOST));
         // A hostname is not looked up: the server listens on every interface, as it did before.
         assert_eq!(resolve_bind_ip("gRPC", "mock.internal"), IpAddr::from(Ipv4Addr::UNSPECIFIED));
+    }
+
+    #[test]
+    fn a_name_that_is_no_address_is_no_address() {
+        use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+
+        assert_eq!(parse_bind_ip("127.0.0.1"), Some(IpAddr::from(Ipv4Addr::LOCALHOST)));
+        assert_eq!(parse_bind_ip("[::1]"), Some(IpAddr::from(Ipv6Addr::LOCALHOST)));
+        assert_eq!(parse_bind_ip("LocalHost"), Some(IpAddr::from(Ipv4Addr::LOCALHOST)));
+        // Not looked up, and not guessed.
+        assert_eq!(parse_bind_ip("mock.internal"), None);
+        assert_eq!(parse_bind_ip(""), None);
     }
 }

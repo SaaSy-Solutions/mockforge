@@ -233,6 +233,10 @@ pub async fn start_with_latency(
 }
 
 /// Start WebSocket server with latency simulation and custom host
+///
+/// The `host` is worked out as every server of `mockforge serve` works out its
+/// own: an IP address as it is, `localhost` as `127.0.0.1`, and `0.0.0.0` for
+/// anything else.
 pub async fn start_with_latency_and_host(
     port: u16,
     host: &str,
@@ -245,7 +249,7 @@ pub async fn start_with_latency_and_host(
         router()
     };
 
-    let addr: std::net::SocketAddr = format!("{}:{}", host, port).parse()?;
+    let addr = bind_address(host, port);
     info!("WebSocket server listening on {}", addr);
 
     let listener = tokio::net::TcpListener::bind(addr).await.map_err(|e| {
@@ -258,6 +262,14 @@ pub async fn start_with_latency_and_host(
 
     axum::serve(listener, router).await?;
     Ok(())
+}
+
+/// The address the WebSocket server binds for a `host` and a `port`
+fn bind_address(host: &str, port: u16) -> std::net::SocketAddr {
+    std::net::SocketAddr::new(
+        mockforge_core::server_utils::resolve_bind_ip("WebSocket", host),
+        port,
+    )
 }
 
 // WebSocket handlers
@@ -630,6 +642,16 @@ async fn handle_socket_with_handlers(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `localhost` is `127.0.0.1` and a bare IPv6 address is one address, where
+    /// `host:port` read as a socket address refused both.
+    #[test]
+    fn the_address_of_a_host_is_the_one_every_server_binds() {
+        assert_eq!(bind_address("localhost", 3001).to_string(), "127.0.0.1:3001");
+        assert_eq!(bind_address("::", 3001).to_string(), "[::]:3001");
+        // A name that is no address is every interface, as for the other servers.
+        assert_eq!(bind_address("mock.internal", 3001).to_string(), "0.0.0.0:3001");
+    }
 
     // ==================== Router Tests ====================
 

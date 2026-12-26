@@ -3085,7 +3085,12 @@ pub async fn handle_serve(
                 std::env::set_var("MOCKFORGE_WS_REPLAY_FILE", path);
             }
             tokio::spawn(async move {
-                println!("🔌 WebSocket server listening on ws://{}:{}", ws_host, ws_port);
+                // The host as it was set, an IPv6 one in brackets. The ws crate logs
+                // the address it binds.
+                println!(
+                    "🔌 WebSocket server listening on ws://{}",
+                    crate::progress::format_bind_address(&ws_host, ws_port)
+                );
                 tokio::select! {
                     result = mockforge_ws::start_with_latency_and_host(ws_port, &ws_host, None) => {
                         result.map_err(|e| format!("WebSocket server error: {}", e))
@@ -3630,12 +3635,21 @@ pub async fn handle_serve(
                 }
             });
             Some(tokio::spawn(async move {
-                // Parse addresses with proper error handling. `format_bind_address`
-                // wraps bare IPv6 literals (e.g. `::`) in brackets so SocketAddr
-                // parses cleanly — without it, `format!("{host}:{port}")` with
-                // host=`::` produces the ambiguous `":::9080"` and fails (this is
-                // what blocked Fly 6PN reachability for #468 Phase 3).
+                // Each server's address is worked out as the server itself works it
+                // out: an IP address as it is, and `localhost` as `127.0.0.1`, which
+                // stopped `serve` here before. `format_bind_address` wraps bare IPv6
+                // literals (e.g. `::`) in brackets so SocketAddr parses cleanly —
+                // without it, `format!("{host}:{port}")` with host=`::` produces the
+                // ambiguous `":::9080"` and fails (this is what blocked Fly 6PN
+                // reachability for #468 Phase 3).
                 use crate::progress::{format_bind_address, parse_address};
+                use mockforge_core::server_utils::{parse_bind_ip, resolve_bind_ip};
+                // The admin UI binds an IP address and nothing else: `localhost` is read
+                // as `127.0.0.1`, and any other name is refused by the parse below.
+                let admin_host = match parse_bind_ip(&admin_host) {
+                    Some(ip) => ip.to_string(),
+                    None => admin_host.clone(),
+                };
                 let addr = match parse_address(
                     &format_bind_address(&admin_host, admin_port),
                     "admin UI",
@@ -3649,34 +3663,14 @@ pub async fn handle_serve(
                     }
                 };
 
+                // The addresses the data servers bind. They were read from the host as
+                // a socket address, which stopped `serve` for `localhost`.
                 let http_addr =
-                    match parse_address(&format_bind_address(&http_host, http_port), "HTTP server")
-                    {
-                        Ok(addr) => Some(addr),
-                        Err(e) => {
-                            return Err(format!(
-                                "Failed to parse HTTP server address {}:{}: {}",
-                                http_host, http_port, e.message
-                            ))
-                        }
-                    };
-                let ws_addr = match parse_address(
-                    &format_bind_address(&ws_host, ws_port),
-                    "WebSocket server",
-                ) {
-                    Ok(addr) => Some(addr),
-                    Err(e) => {
-                        return Err(format!(
-                            "Failed to parse WebSocket server address {}:{}: {}",
-                            ws_host, ws_port, e.message
-                        ))
-                    }
-                };
-                // The address the gRPC server binds, worked out as the server itself does.
-                let grpc_addr = Some(SocketAddr::new(
-                    mockforge_core::server_utils::resolve_bind_ip("gRPC", &grpc_host),
-                    grpc_port,
-                ));
+                    Some(SocketAddr::new(resolve_bind_ip("HTTP", &http_host), http_port));
+                let ws_addr =
+                    Some(SocketAddr::new(resolve_bind_ip("WebSocket", &ws_host), ws_port));
+                let grpc_addr =
+                    Some(SocketAddr::new(resolve_bind_ip("gRPC", &grpc_host), grpc_port));
 
                 // Initialize continuum engine from config
                 let continuum_config = Some(continuum_config);
