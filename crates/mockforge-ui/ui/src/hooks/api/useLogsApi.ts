@@ -3,6 +3,7 @@ import { logsApi } from '../../services/api';
 import { cloudLogsApi } from '../../services/api/cloudLogs';
 import { isCloudMode } from '../../utils/cloudMode';
 import { useWorkspaceStore } from '../../stores/useWorkspaceStore';
+import { authenticatedFetch } from '../../utils/apiClient';
 import { queryKeys } from './queryKeys';
 
 /**
@@ -37,6 +38,30 @@ export function useLogs(params?: {
     refetchInterval: refetchInterval, // Optional auto-refetch interval
     enabled: cloudMode ? !!workspaceId : true,
   });
+}
+
+/**
+ * How many days the cloud keeps request logs for the org's plan
+ * (`limits.log_retention_days` on GET /api/v1/billing/subscription), or
+ * `undefined` when it is unknown or in local mode. The registry prunes
+ * captured requests older than this, while billing keeps counting them, so
+ * the Logs page has to say the list stops there.
+ */
+export function useLogRetentionDays(): number | undefined {
+  const cloudMode = isCloudMode();
+  const { data } = useQuery({
+    queryKey: ['subscription', 'log-retention-days'],
+    queryFn: async (): Promise<number | null> => {
+      const response = await authenticatedFetch('/api/v1/billing/subscription');
+      if (!response.ok) return null;
+      const body = (await response.json()) as { limits?: { log_retention_days?: unknown } };
+      const days = body?.limits?.log_retention_days;
+      return typeof days === 'number' && days > 0 ? days : null;
+    },
+    staleTime: 5 * 60_000,
+    enabled: cloudMode,
+  });
+  return data ?? undefined;
 }
 
 export function useClearLogs() {
