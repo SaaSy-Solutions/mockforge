@@ -1,6 +1,7 @@
 import { render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { ResponseTraceModal, normalizeTrace } from '../ResponseTraceModal';
+import { ResponseTraceModal } from '../ResponseTraceModal';
+import { normalizeTrace } from '../normalizeTrace';
 
 const cloud = vi.hoisted(() => ({ on: true }));
 vi.mock('../../../utils/cloudMode', () => ({ isCloudMode: () => cloud.on }));
