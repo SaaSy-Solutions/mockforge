@@ -12,7 +12,7 @@ export { useServerInfo, useRestartStatus, useRestartServers } from './useServerA
 export { useRoutes } from './useRoutesApi';
 
 // Logs
-export { useLogs, useClearLogs } from './useLogsApi';
+export { useLogs, useClearLogs, useLogRetentionDays } from './useLogsApi';
 
 // Metrics
 export { useMetrics } from './useMetricsApi';

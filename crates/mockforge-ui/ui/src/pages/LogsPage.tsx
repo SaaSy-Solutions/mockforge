@@ -1,7 +1,7 @@
 import { logger } from '@/utils/logger';
 import React, { useState, useMemo } from 'react';
 import { FileText, Search, Download, RefreshCw, ChevronDown, Eye } from 'lucide-react';
-import { useLogs } from '../hooks/useApi';
+import { useLogs, useLogRetentionDays } from '../hooks/useApi';
 import { usePreferencesStore } from '../stores/usePreferencesStore';
 import type { RequestLog } from '../types';
 import {
@@ -15,6 +15,9 @@ import {
 import { Input } from '../components/ui/input';
 import { Button } from '../components/ui/button';
 import { ResponseTraceModal } from '../components/reality/ResponseTraceModal';
+
+/** The fetch-limit choices, smallest first. "Load older requests" steps through them. */
+const FETCH_LIMITS = [50, 100, 250, 500, 1000] as const;
 
 type StatusFilter = 'all' | '2xx' | '4xx' | '5xx';
 type MethodFilter = 'ALL' | 'GET' | 'POST' | 'PUT' | 'DELETE' | 'PATCH' | 'HEAD' | 'OPTIONS';
@@ -61,6 +64,7 @@ export function LogsPage() {
   const [displayLimit, setDisplayLimit] = useState(logPrefs.itemsPerPage);
   const [selectedTraceRequestId, setSelectedTraceRequestId] = useState<string | null>(null);
 
+  const retentionDays = useLogRetentionDays();
   const { data: logs, isLoading, error, refetch } = useLogs({
     method: methodFilter === 'ALL' ? undefined : methodFilter,
     path: searchTerm || undefined,
@@ -106,8 +110,13 @@ export function LogsPage() {
   const hasMoreToShow = filteredLogs.length < matchingLogs.length;
 
   const loadedCount = logs?.length ?? 0;
+  // A full page means the server may hold more than it sent: the count is
+  // "at least", and older requests can be fetched by raising the limit.
+  const atFetchLimit = loadedCount > 0 && loadedCount >= limit;
+  const nextLimit = FETCH_LIMITS.find((option) => option > limit);
   const subtitle = [
     `Showing ${filteredLogs.length} of ${loadedCount} loaded requests`,
+    atFetchLimit ? `only the newest ${limit} were fetched` : null,
     hiddenByStatus > 0 ? `${hiddenByStatus} hidden by the status filter` : null,
     hiddenByTime > 0
       ? `${hiddenByTime} older than ${logPrefs.defaultTimeRange}h hidden by your time-range preference`
@@ -294,10 +303,16 @@ export function LogsPage() {
       </Section>
 
       <Section
-        title={`Request Logs (${loadedCount})`}
+        title={`Request Logs (${loadedCount}${atFetchLimit ? '+' : ''})`}
         subtitle={subtitle}
       >
         <ModernCard>
+          {retentionDays !== undefined && (
+            <p className="mb-4 text-sm text-muted-foreground" data-testid="log-retention-notice">
+              Your plan keeps request logs for {retentionDays === 1 ? '1 day' : `${retentionDays} days`}.
+              Older requests still count toward your usage and billing, but are no longer listed here.
+            </p>
+          )}
           {filteredLogs.length === 0 ? (
             <EmptyState
               icon={<FileText className="h-12 w-12" />}
@@ -384,6 +399,20 @@ export function LogsPage() {
                 </div>
               ))}
               </div>
+
+              {/* The server sent a full page: fetch the next, larger one. */}
+              {!hasMoreToShow && atFetchLimit && nextLimit !== undefined && (
+                <div className="flex justify-center pt-4 border-t border-border">
+                  <Button
+                    variant="outline"
+                    onClick={() => setLimit(nextLimit)}
+                    className="flex items-center gap-2"
+                  >
+                    <ChevronDown className="h-4 w-4" />
+                    Load older requests (up to {nextLimit})
+                  </Button>
+                </div>
+              )}
 
               {/* Load More Button */}
               {hasMoreToShow && (

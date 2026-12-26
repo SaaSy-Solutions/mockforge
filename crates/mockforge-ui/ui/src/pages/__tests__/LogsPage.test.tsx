@@ -55,6 +55,7 @@ vi.mock('../../hooks/useApi', () => ({
     error: null,
     refetch: vi.fn(),
   })),
+  useLogRetentionDays: vi.fn(() => undefined),
 }));
 
 // LogsPage filters by `logPrefs.defaultTimeRange` (default 24h). The fixture
@@ -91,6 +92,7 @@ describe('LogsPage', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     prefs.defaultTimeRange = 0;
+    vi.mocked(apiHooks.useLogRetentionDays).mockReturnValue(undefined);
     vi.mocked(apiHooks.useLogs).mockReturnValue({
       data: mockLogs,
       isLoading: false,
@@ -356,5 +358,47 @@ describe('LogsPage', () => {
     expect(
       screen.getByText('Showing 1 of 3 loaded requests • 2 hidden by the status filter'),
     ).toBeInTheDocument();
+  });
+
+  // Dana's day 9: Dashboard and Billing counted 30 requests, Logs listed 12.
+  // The registry prunes captured requests past the plan's log retention
+  // window while billing keeps counting them; the page did not say so.
+  it('says how long the plan keeps request logs and that billing still counts older ones', () => {
+    vi.mocked(apiHooks.useLogRetentionDays).mockReturnValue(1);
+    render(<LogsPage />, { wrapper: createWrapper() });
+
+    expect(screen.getByTestId('log-retention-notice')).toHaveTextContent(
+      'Your plan keeps request logs for 1 day. Older requests still count toward your usage and billing, but are no longer listed here.',
+    );
+  });
+
+  it('says nothing about retention when the plan window is unknown', () => {
+    render(<LogsPage />, { wrapper: createWrapper() });
+    expect(screen.queryByTestId('log-retention-notice')).not.toBeInTheDocument();
+  });
+
+  it('marks a full page as a lower bound and fetches older requests on request', () => {
+    const fullPage = Array.from({ length: 100 }, (_, i) => ({ ...mockLogs[0], id: `p${i}` }));
+    vi.mocked(apiHooks.useLogs).mockReturnValue({
+      data: fullPage,
+      isLoading: false,
+      error: null,
+      refetch: vi.fn(),
+    } as any);
+
+    render(<LogsPage />, { wrapper: createWrapper() });
+
+    expect(screen.getByText('Request Logs (100+)')).toBeInTheDocument();
+    expect(
+      screen.getByText('Showing 100 of 100 loaded requests • only the newest 100 were fetched'),
+    ).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /Load older requests \(up to 250\)/ }));
+    expect(apiHooks.useLogs).toHaveBeenLastCalledWith(expect.objectContaining({ limit: 250 }));
+  });
+
+  it('does not offer older requests when the server sent less than a full page', () => {
+    render(<LogsPage />, { wrapper: createWrapper() });
+    expect(screen.getByText('Request Logs (3)')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Load older requests/ })).not.toBeInTheDocument();
   });
 });
