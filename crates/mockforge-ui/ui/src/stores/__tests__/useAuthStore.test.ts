@@ -8,6 +8,7 @@ import { logger } from '@/utils/logger';
 import { useAuthStore } from '../useAuthStore';
 import { authApi } from '../../services/authApi';
 import type { User } from '../../types';
+import { AuthRequestError, SESSION_EXPIRED_MESSAGE, SESSION_UNREACHABLE_MESSAGE } from '../../services/authSession';
 
 vi.mock('../../services/authApi', () => ({
   authApi: {
@@ -44,6 +45,7 @@ describe('useAuthStore', () => {
       isLoading: false,
       token: null,
       refreshToken: null,
+      sessionEndedReason: null,
     });
 
     // Clear localStorage
@@ -498,4 +500,72 @@ describe('useAuthStore', () => {
     expect(authApi.logout).not.toHaveBeenCalled();
   });
 
+  it('refreshes a cloud session with the shared cookie, not this tab\'s token copy', async () => {
+    vi.mocked(authApi.isCloud).mockReturnValue(true);
+    await useAuthStore.getState().login('admin', 'admin123');
+    expect(useAuthStore.getState().refreshToken).toBeTruthy();
+    await useAuthStore.getState().refreshTokenAction();
+    expect(authApi.refreshToken).toHaveBeenLastCalledWith(undefined);
+  });
+
+  it('still sends the stored refresh token outside cloud mode', async () => {
+    await useAuthStore.getState().login('admin', 'admin123');
+    const stored = useAuthStore.getState().refreshToken;
+    await useAuthStore.getState().refreshTokenAction();
+    expect(authApi.refreshToken).toHaveBeenLastCalledWith(stored);
+  });
+
+  it('tells a signed-in user their session expired when the refresh is rejected', async () => {
+    await useAuthStore.getState().login('admin', 'admin123');
+    vi.mocked(authApi.refreshToken).mockRejectedValueOnce(
+      new AuthRequestError('Refresh token has been revoked', 400));
+    await expect(useAuthStore.getState().refreshTokenAction()).rejects.toThrow();
+    expect(useAuthStore.getState()).toMatchObject({
+      isAuthenticated: false, token: null, sessionEndedReason: SESSION_EXPIRED_MESSAGE,
+    });
+  });
+
+  it('keeps an active session when the refresh only fails to reach the server', async () => {
+    await useAuthStore.getState().login('admin', 'admin123');
+    const token = useAuthStore.getState().token;
+    vi.mocked(authApi.refreshToken).mockRejectedValueOnce(new TypeError('Failed to fetch'));
+    await expect(useAuthStore.getState().refreshTokenAction()).rejects.toThrow();
+    vi.mocked(authApi.refreshToken).mockRejectedValueOnce(new AuthRequestError('Bad gateway', 502));
+    await expect(useAuthStore.getState().refreshTokenAction()).rejects.toThrow();
+    expect(useAuthStore.getState()).toMatchObject({ isAuthenticated: true, token, sessionEndedReason: null });
+    expect(authApi.logout).not.toHaveBeenCalled();
+  });
+
+  it('explains a reload that cannot reach the server to restore the session', async () => {
+    vi.mocked(authApi.isCloud).mockReturnValue(true);
+    vi.mocked(fetch).mockResolvedValueOnce(new Response('{}', { status: 401 }));
+    useAuthStore.setState({ user: { id: 'admin-001', username: 'admin', email: 'a@x', role: 'admin' } });
+    vi.mocked(authApi.refreshToken).mockRejectedValueOnce(new TypeError('Failed to fetch'));
+    await useAuthStore.getState().checkAuth();
+    expect(useAuthStore.getState()).toMatchObject({
+      isAuthenticated: false, sessionEndedReason: SESSION_UNREACHABLE_MESSAGE,
+    });
+  });
+
+  it('says the session expired when a remembered user has no refresh cookie left', async () => {
+    vi.mocked(authApi.isCloud).mockReturnValue(true);
+    vi.mocked(fetch).mockResolvedValueOnce(new Response('{}', { status: 401 }));
+    useAuthStore.setState({ user: { id: 'admin-001', username: 'admin', email: 'a@x', role: 'admin' } });
+    vi.mocked(authApi.refreshToken).mockRejectedValueOnce(
+      new AuthRequestError('Missing refresh token', 400));
+    await useAuthStore.getState().checkAuth();
+    expect(useAuthStore.getState()).toMatchObject({
+      user: null, isAuthenticated: false, sessionEndedReason: SESSION_EXPIRED_MESSAGE,
+    });
+    expect(authApi.logout).not.toHaveBeenCalled();
+  });
+
+  it('clears the notice on an explicit sign-out and on the next sign-in', async () => {
+    useAuthStore.setState({ sessionEndedReason: SESSION_EXPIRED_MESSAGE });
+    await useAuthStore.getState().login('admin', 'admin123');
+    expect(useAuthStore.getState().sessionEndedReason).toBeNull();
+    useAuthStore.setState({ sessionEndedReason: SESSION_EXPIRED_MESSAGE });
+    await useAuthStore.getState().logout();
+    expect(useAuthStore.getState().sessionEndedReason).toBeNull();
+  });
 });

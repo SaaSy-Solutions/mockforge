@@ -479,13 +479,19 @@ pub async fn refresh_token(
             ApiError::InvalidRequest("Invalid or expired refresh token".to_string())
         })?;
 
-    // Check if the JTI has been revoked in the database
-    let is_revoked = state.db.is_token_revoked(&old_jti).await.map_err(|e| {
-        tracing::warn!("Failed to check token revocation status: {}", e);
-        ApiError::Internal(e)
-    })?;
+    // A token revoked by its own rotation a moment ago is still accepted, so
+    // a reload or a second tab that raced the rotation keeps the session
+    // instead of signing the user out (see `refresh_token_usable`).
+    let usable = state
+        .db
+        .refresh_token_usable(&old_jti, crate::database::REFRESH_REUSE_GRACE_SECS)
+        .await
+        .map_err(|e| {
+            tracing::warn!("Failed to check token revocation status: {}", e);
+            ApiError::Internal(e)
+        })?;
 
-    if is_revoked {
+    if !usable {
         tracing::warn!("Attempt to use revoked refresh token: jti={}", old_jti);
         return Err(ApiError::InvalidRequest("Refresh token has been revoked".to_string()));
     }
@@ -551,9 +557,16 @@ pub async fn logout(
 ) -> ApiResult<impl axum::response::IntoResponse> {
     if let Some(refresh_token) = cookie_value(&headers, REFRESH_COOKIE) {
         match verify_refresh_token(&refresh_token, &state.config.jwt_secret) {
-            Ok((_, jti)) => {
+            Ok((claims, jti)) => {
                 if let Err(e) = state.db.revoke_token(&jti, "logout").await {
                     tracing::warn!("Failed to revoke refresh token on logout: {}", e);
+                }
+                // The token this one replaced is still in its reuse grace
+                // window; a logout ends that too.
+                if let Ok(user_id) = Uuid::parse_str(&claims.sub) {
+                    if let Err(e) = state.db.close_refresh_grace(user_id, "logout").await {
+                        tracing::warn!("Failed to close refresh grace on logout: {}", e);
+                    }
                 }
             }
             Err(e) => {

@@ -10,3 +10,25 @@ export function isMissingRefreshCookie(state: AuthState, error: unknown): boolea
 export function resolveRefreshedUser(serverUser: User | undefined, currentUser: User | null, tokenUser: User | null): User | null {
   return serverUser ?? (currentUser?.id === tokenUser?.id ? currentUser : tokenUser);
 }
+
+/** An auth request the server answered with an error status. */
+export class AuthRequestError extends Error {
+  constructor(message: string, readonly status: number) {
+    super(message);
+    this.name = 'AuthRequestError';
+  }
+}
+
+export const SESSION_EXPIRED_MESSAGE = 'Your session expired. Please sign in again.';
+export const SESSION_UNREACHABLE_MESSAGE =
+  "We couldn't reach MockForge to restore your session. Please sign in again.";
+
+/**
+ * Whether a failed refresh means the session is over. The server rejecting the
+ * refresh token ends it; a network failure or a 5xx says nothing about the
+ * session, so an active user must not be signed out for one.
+ */
+export function isRejectedRefresh(error: unknown): boolean {
+  if (error instanceof AuthRequestError) return error.status < 500;
+  return !(error instanceof TypeError);
+}
