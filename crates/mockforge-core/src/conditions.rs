@@ -3,12 +3,10 @@
 //! This module provides support for conditional application of overrides based on
 //! JSONPath and XPath queries, as well as other conditional expressions.
 
-use jsonpath::Selector;
+use jsonpath_rust::JsonPath;
 use roxmltree::{Document, Node};
 use serde_json::Value;
-use std::cell::Cell;
 use std::collections::HashMap;
-use std::sync::Once;
 use std::time::{Duration, Instant};
 use thiserror::Error;
 use tracing::debug;
@@ -317,54 +315,38 @@ fn evaluate_not_condition(
     Ok(!evaluate_condition_within(condition, context, budget)?)
 }
 
-/// Run a JSONPath query over a value and return everything it finds, the way
-/// the `jsonpath` crate finds it, or an error when the query cannot be run.
+/// Run a JSONPath query over a value and return everything it finds, or an
+/// error when the query is not one `jsonpath-rust` can parse.
 ///
-/// The crate, 0.1.1, gives up on some queries that parse by panicking: a
-/// filter that compares from the root, `$.items[?($.price < 10)]`, reaches a
-/// comparison it never wrote (#1833). The query is the user's, and a panic
-/// would end the thread that runs it, so a panic is read as a query that
-/// cannot be run. Every query the workspace runs goes through here.
+/// Every query the workspace runs goes through here: in conditions, in the
+/// mutation rules of VBR and in the WebSocket handlers. The query is the
+/// user's and the crate is not ours, so a panic in it is read as a query that
+/// cannot be run, which leaves the thread that runs it alive (#1972). Nothing
+/// is known to make this crate panic: the query that made the one before it
+/// panic, a filter compared from the root, is answered now (#1833). The
+/// fuzzers are not shielded from a panic, though: under them it is left to be
+/// found (`fuzz_conditions`).
 pub fn find_jsonpath<'a>(query: &str, value: &'a Value) -> Result<Vec<&'a Value>, ConditionError> {
     // The parser follows every bracket of a nested filter with a frame of the stack.
     if nesting(query) > MAX_NESTING {
         return Err(ConditionError::NestedTooDeeply);
     }
-    let find =
-        || Selector::new(query).map(|selector| selector.find(value).collect::<Vec<&Value>>());
-    quiet_jsonpath_panics();
-    RUNNING_JSONPATH.with(|running| running.set(true));
-    let answered = std::panic::catch_unwind(std::panic::AssertUnwindSafe(find));
-    RUNNING_JSONPATH.with(|running| running.set(false));
-    match answered {
-        Ok(Ok(found)) => Ok(found),
-        _ => Err(ConditionError::InvalidJsonPath(query.to_string())),
+    let find = || {
+        value
+            .query(query)
+            .map_err(|_| ConditionError::InvalidJsonPath(query.to_string()))
+    };
+    // Under the fuzzers a panic is left to be found.
+    #[cfg(fuzzing)]
+    {
+        find()
     }
-}
-
-thread_local! {
-    /// Whether this thread is running a JSONPath query in `find_jsonpath`
-    static RUNNING_JSONPATH: Cell<bool> = const { Cell::new(false) };
-}
-
-/// Keep the message of a panic `find_jsonpath` catches from being printed:
-/// the error says it instead.
-///
-/// The panic hook is process-wide, so it is wrapped once, never swapped per
-/// query. Swapping it per query raced: two threads evaluating at once could
-/// leave the silent hook installed, and every later panic in the process
-/// went unreported (#1972). The wrapper stays quiet only on a thread that is
-/// running a query, and passes every other panic to the hook it wrapped.
-fn quiet_jsonpath_panics() {
-    static WRAPPED: Once = Once::new();
-    WRAPPED.call_once(|| {
-        let previous = std::panic::take_hook();
-        std::panic::set_hook(Box::new(move |info| {
-            if !RUNNING_JSONPATH.with(Cell::get) {
-                previous(info);
-            }
-        }));
-    });
+    // Anywhere else the thread survives it, and the panic is reported like any other.
+    #[cfg(not(fuzzing))]
+    {
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(find))
+            .unwrap_or_else(|_| Err(ConditionError::InvalidJsonPath(query.to_string())))
+    }
 }
 
 /// Evaluate JSONPath query
@@ -682,26 +664,82 @@ mod tests {
     }
 
     #[test]
-    fn a_filter_compared_from_the_root_is_an_error_and_not_a_panic() {
-        // Found by fuzz_conditions on 2026-12-11 (#1833): the library parses
-        // the query and gives up on the comparison by panicking.
+    fn a_filter_compared_from_the_root_is_answered() {
+        // Found by fuzz_conditions on 2026-12-11 (#1833): the crate in use then
+        // parsed the query and gave up on the comparison by panicking. The one
+        // in use now compares the root with the number and finds nothing.
         let context = ConditionContext::new().with_request_body(json!({
             "items": [{"price": 5}, {"price": 15}]
         }));
-
-        let refused = evaluate_condition("$[?($>116)]", &context).unwrap_err();
-        assert!(matches!(refused, ConditionError::InvalidJsonPath(_)), "{refused:?}");
-
-        // A filter that compares each element still runs.
-        assert!(evaluate_condition("$.items[?(@.price < 10)]", &context).unwrap());
         let body = context.request_body.as_ref().unwrap();
-        assert_eq!(find_jsonpath("$.items.*.price", body).unwrap().len(), 2);
-        for query in ["$[?($>116)]", "$.items[?($.price < 10)]"] {
-            assert!(matches!(
-                find_jsonpath(query, body),
-                Err(ConditionError::InvalidJsonPath(refused)) if refused == query
-            ));
+
+        assert!(!evaluate_condition("$[?($ > 116)]", &context).unwrap());
+        for query in ["$[?($ > 116)]", "$[?($>116)]", "$.items[?($.price < 10)]"] {
+            assert!(
+                matches!(find_jsonpath(query, body), Ok(ref found) if found.is_empty()),
+                "{query}"
+            );
         }
+
+        // A filter that compares each element runs.
+        assert!(evaluate_condition("$.items[?(@.price < 10)]", &context).unwrap());
+        assert_eq!(find_jsonpath("$.items.*.price", body).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn a_query_that_is_not_jsonpath_is_refused() {
+        let body = json!({"items": [{"price": 5}]});
+        for query in ["$.items[?(@.price >)]", "$[", "$.items[*] ", "items", ""] {
+            assert!(
+                matches!(
+                    find_jsonpath(query, &body),
+                    Err(ConditionError::InvalidJsonPath(ref refused)) if refused == query
+                ),
+                "{query}"
+            );
+        }
+    }
+
+    #[test]
+    fn wildcards_descent_and_filters_find_what_they_should() {
+        // The crate that ran these before, jsonpath 0.1.1, refused most of them
+        // as invalid and found nothing for the rest.
+        let body = json!({
+            "items": [
+                {"name": "a", "price": 5, "stock": 0},
+                {"name": "b", "price": 25, "stock": 4}
+            ]
+        });
+        let names = |query: &str| {
+            find_jsonpath(query, &body)
+                .unwrap()
+                .iter()
+                .map(|found| found.as_str().unwrap().to_string())
+                .collect::<Vec<_>>()
+        };
+        let numbers = |query: &str| {
+            find_jsonpath(query, &body)
+                .unwrap()
+                .iter()
+                .map(|found| found.as_u64().unwrap())
+                .collect::<Vec<_>>()
+        };
+
+        assert_eq!(numbers("$.items[*].price"), [5, 25]);
+        assert_eq!(numbers("$..price"), [5, 25]);
+        assert_eq!(numbers("$['items'][*]['price']"), [5, 25]);
+        assert_eq!(names("$.items[-1].name"), ["b"]);
+        // One element, where the crate before gave two.
+        assert_eq!(names("$.items[0:1].name"), ["a"]);
+        assert_eq!(names("$.items[?(@.price == 5)].name"), ["a"]);
+        assert_eq!(names("$.items[?(@.price > 20 && @.stock > 0)].name"), ["b"]);
+        assert_eq!(names("$.items[?(@.price)].name"), ["a", "b"]);
+
+        let array = json!([1, 5, 10, 20]);
+        let found = find_jsonpath("$[?(@ > 10)]", &array).unwrap();
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0], &json!(20));
+        assert_eq!(find_jsonpath("$[0:2]", &array).unwrap(), [&json!(1), &json!(5)]);
     }
 
     #[test]
@@ -855,10 +893,10 @@ mod tests {
         assert_eq!(evaluate_condition_within("  ", &context, Some(&mut empty)), Ok(true));
     }
 
-    /// The query that panics runs on many threads at once, as it does when
-    /// tenants' rules are evaluated for concurrent responses. However the
-    /// threads interleave, the process's panic hook is left as it was: a
-    /// panic anywhere else still reaches it, and is not swallowed (#1972).
+    /// The query that made the crate before `jsonpath-rust` panic runs on many
+    /// threads at once, as tenants' rules are evaluated for concurrent
+    /// responses. It is answered, and the process's panic hook is left as it
+    /// was: a panic anywhere else still reaches it, and is not swallowed (#1972).
     #[test]
     fn concurrent_evaluations_leave_the_panic_hook_installed() {
         use std::sync::atomic::{AtomicBool, Ordering};
@@ -883,7 +921,15 @@ mod tests {
             for _ in 0..16 {
                 scope.spawn(|| {
                     for _ in 0..200 {
-                        assert!(find_jsonpath("$.items[?($.price < 10)]", &body).is_err());
+                        // A filter compared from the root finds nothing here:
+                        // the root is the body, not one of its items.
+                        assert!(find_jsonpath("$.items[?($.price < 10)]", &body)
+                            .unwrap()
+                            .is_empty());
+                        assert_eq!(
+                            find_jsonpath("$.items[?(@.price < 10)].price", &body).unwrap().len(),
+                            1
+                        );
                     }
                 });
             }

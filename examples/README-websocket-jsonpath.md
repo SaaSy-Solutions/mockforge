@@ -62,9 +62,14 @@ JSONPath supports the following syntax:
 
 - `$.property` - Access object property
 - `$.property.subproperty` - Access nested property
-- `$.array[index]` - Access array element by index
+- `$.array[index]` - Access array element by index; a negative index counts from the end
 - `$.array[*]` - Access all array elements
+- `$..property` - Access a property wherever it is, at any depth
+- `$.array[start:end]` - Access the elements of a slice, `end` not included
 - `$.array[?(@.property == 'value')]` - Filter array elements by condition
+- `$.array[?(@.number > 10 && @.other == 'x')]` - Filter array elements by more than one condition
+
+The queries are run by the `jsonpath-rust` crate. It refuses a regular-expression match (`=~`) and functions such as `.length()`: a `waitFor` with either never matches.
 
 ## Error Handling
 

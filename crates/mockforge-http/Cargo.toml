@@ -43,7 +43,6 @@ sha2 = { workspace = true }
 hex = { workspace = true }
 rand = { workspace = true }
 json-patch = { workspace = true }
-jsonpath = "0.1"
 roxmltree = "0.21"
 anyhow = { workspace = true }
 thiserror = { workspace = true }
