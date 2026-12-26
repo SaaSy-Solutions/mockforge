@@ -1371,9 +1371,10 @@ def main():
         stream("stream-chunked-html-article", "/waf-fp/stream/chunked-html", "text/html",
                "a 200 KB article of keyword prose, sent in 4096-byte chunks"),
         stream("stream-video-segment", "/waf-fp/stream/video-segment", "video/mp4",
-               "a 1.2 MB video segment (72 chunks of 16 KB of compressed-video-like bytes)"),
+               "a 1.2 MB video segment (72 chunks of 16 KB of compressed-video-like bytes, with no\n"
+               "\"<?\" in them: 30-streaming-php-tag-bytes has the version that has one)"),
         stream("stream-progressive-download", "/waf-fp/stream/progressive-download", "video/mp4",
-               "a 1.3 MB progressive download in 8 KB pieces, 2 ms apart"),
+               "a 1.3 MB progressive download in 8 KB pieces, 2 ms apart (no \"<?\" either)"),
         stream("stream-long-poll", "/waf-fp/stream/long-poll", "application/json",
                "a long-polling request: the answer comes after 2.5 s"),
         stream("stream-range-middle", "/waf-fp/stream/range", "video/mp4",
@@ -1591,6 +1592,34 @@ def main():
     write(f, "High-entropy request targets with benign content that stock CRS signatures match.\n"
              "The 20-uri-entropy file remains the pass-through control.\n"
              "Groups 943 and 944 have no benign paranoia-level-1 trigger in this pack's reference set.\n\n" + note(K6_NOTE, f), checks)
+
+    # ------------------------------------------- 30 streaming, PHP-tag bytes
+    f = "30-streaming-php-tag-bytes.k6.yaml"
+    checks = [
+        stream("stream-php-tag-progressive-download", "/waf-fp/stream/php-tag/progressive-download",
+               "video/mp4", "the 1.3 MB progressive download of file 25, with \"<?php \" at byte 1024"),
+        stream("stream-php-tag-video-segment", "/waf-fp/stream/php-tag/video-segment", "video/mp4",
+               "the 1.2 MB video segment of file 25, with \"<?php \" at byte 1024"),
+        stream("stream-php-tag-head-video-segment", "/waf-fp/stream/php-tag/video-segment", "video/mp4",
+               "HEAD of that segment. The origin sends no body for a HEAD, so a WAF that flags it\n"
+               "fetched or inspected the GET body: a proxy that turns HEAD into GET upstream does\n"
+               "that.", method="HEAD"),
+    ]
+    write(f, "Streaming responses whose binary bytes hold a PHP open tag (#79): known response-rule hits.\n\n"
+             "Compressed video is random-looking bytes, and random bytes hold \"<?\" about once in\n"
+             "every 64 KB. CRS rule 953120 (\"PHP source code leakage\") matches \"<?\" in any\n"
+             "response body the WAF inspects: \"<\\?(?!xml)\" in CRS 3.3, \"<\\?(?:=|php)?\\s+\"\n"
+             "in 4.x. A WAF that inspects video/mp4 flagged the video cases of file 25 for it on\n"
+             "CRS 3.3.10 in #79. File 25 now sends bytes with no \"?\" in them; these cases keep\n"
+             "the hit, on purpose and at a fixed place: \"<?php \" at byte 1024 of the first\n"
+             "chunk, which both patterns match, and none of the media signatures (GIF, FWS, ...)\n"
+             "that stop the 3.3 rule. Use them to test what the WAF does with a response-rule\n"
+             "hit on a stream: an exclusion for video/mp4, logging, or cutting the stream.\n\n"
+             "Stock CRS inspects text/plain, text/html and text/xml responses only\n"
+             "(SecResponseBodyMimeType), so on the stock image these pass with no rule at all.\n"
+             "With video/mp4 added to that list (MODSEC_RESP_BODY_MIMETYPE in the image), both GET\n"
+             "cases fire 953120 and 959100 on 3.3.10 and 4.31.0.\n\n" +
+          origin_note(f, why=" (k6 adds --use-k6)"), checks)
 
     # The pack is what this script writes: a renamed case must not leave its old file behind.
     for directory in (CHECKS, PARTS):

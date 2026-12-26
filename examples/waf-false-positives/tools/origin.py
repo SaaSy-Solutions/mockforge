@@ -3,8 +3,8 @@
 
 Usage: python3 tools/origin.py [--port 8000] [--host 127.0.0.1]
 
-Serves the responses that 24-response-rules.native.yaml and
-25-streaming.native.yaml need: ordinary pages whose content trips WAF rules
+Serves the responses that 24-response-rules.k6.yaml, 25-streaming.k6.yaml and
+30-streaming-php-tag-bytes.k6.yaml need: ordinary pages whose content trips WAF rules
 that inspect RESPONSES (a Java tutorial, a page that quotes error messages, a
 directory listing, a feed that streams...). Every path is answered with what
 a real backend would send, so a WAF block on one of them is a false positive.
@@ -12,7 +12,7 @@ a real backend would send, so a WAF block on one of them is a false positive.
 Start it behind the WAF you test:
 
     python3 tools/origin.py --port 8000
-    mockforge bench --conformance --conformance-custom checks/24-response-rules.native.yaml \\
+    mockforge bench --conformance --conformance-custom checks/24-response-rules.k6.yaml \\
       --target https://your-waf.example.com --output results/24
 
 Any other path answers 200 with an empty body, so the origin can also stand in
@@ -22,6 +22,7 @@ way). Only the Python standard library is needed.
 
 import argparse
 import hashlib
+import re
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -220,8 +221,59 @@ NOTES = [
 
 
 def segment(seed, size):
-    """Deterministic high-entropy bytes: what a compressed video frame looks like."""
-    return hashlib.shake_256(seed.encode()).digest(size)
+    """Deterministic high-entropy bytes: what a compressed video frame looks like.
+
+    No byte is "?", so no "<?" can appear anywhere in a body built from these
+    pieces, even across a chunk boundary. Random bytes carry "<?" about once in
+    every 64 KB, and CRS rule 953120 ("PHP source code leakage") matches it in any
+    response body a WAF inspects: a WAF that inspects video/mp4 flagged the 1.2 MB
+    segment for it (#79). The bytes that do trip it are served on purpose under
+    /waf-fp/stream/php-tag/ (php_tag_segment, file 30)."""
+    return hashlib.shake_256(seed.encode()).digest(size).replace(b"?", b"\xbf")
+
+
+# What CRS 953120 looks for, as a PHP open tag ("<?php " matches both the 3.3 and
+# the 4.x pattern), and where the php-tag bodies carry it.
+PHP_TAG = b"<?php "
+PHP_TAG_AT = 1024
+
+
+def php_tag_segment(seed, size):
+    """segment(), with PHP_TAG at PHP_TAG_AT: compressed-video-like bytes that CRS
+    953120 matches, early enough for a WAF that inspects only the start of a body."""
+    data = segment(seed, size)
+    return data[:PHP_TAG_AT] + PHP_TAG + data[PHP_TAG_AT + len(PHP_TAG):]
+
+
+# CRS 3.3's 953120 does not fire when the body also holds one of these media or
+# archive signatures (the second half of its chain). Random bytes hold one now
+# and then ("fws" in the progressive download), so the php-tag bodies drop them.
+MEDIA_SIGNATURES = re.compile(rb"(?:\x1f\x8b\x08|\b(?:(?:i(?:nterplay|hdr|d3)|m(?:ovi|thd)|r(?:ar!|iff)|"
+                              rb"(?:ex|jf)if|f(?:lv|ws)|varg|cws)\b|gif)|B(?:%pdf|\.ra)\b|^wOF[F2])")
+
+
+def _pieces(seed, size, count, php_tag):
+    pieces = [segment("%s-%d" % (seed, i), size) for i in range(count)]
+    if not php_tag:
+        return pieces
+    pieces[0] = php_tag_segment("%s-0" % seed, size)
+    body = b"".join(pieces)
+    while True:
+        hit = MEDIA_SIGNATURES.search(body)
+        if not hit:
+            break
+        body = body[:hit.start()] + b"\xbf" + body[hit.start() + 1:]
+    return [body[i:i + size] for i in range(0, len(body), size)]
+
+
+def video_segment_pieces(php_tag=False):
+    """The 1.2 MB video segment: 72 chunks of 16 KB."""
+    return _pieces("waf-fp-video", 16384, 72, php_tag)
+
+
+def progressive_download_pieces(php_tag=False):
+    """The 1.3 MB progressive download: 160 pieces of 8 KB."""
+    return _pieces("waf-fp-progressive", 8192, 160, php_tag)
 
 
 def json_event(seq, text):
@@ -367,11 +419,11 @@ class Handler(BaseHTTPRequestHandler):
                          number("gap_ms", 20), [("Cache-Control", "no-cache")], send_body)
         elif path == "/waf-fp/stream/chunked-html":
             self._stream(html, pieces_of(html_article(), 4096), number("gap_ms", 1), send_body=send_body)
-        elif path == "/waf-fp/stream/video-segment":
-            self._stream("video/mp4", [segment("waf-fp-video-%d" % i, 16384) for i in range(72)],
+        elif path in ("/waf-fp/stream/video-segment", "/waf-fp/stream/php-tag/video-segment"):
+            self._stream("video/mp4", video_segment_pieces(php_tag="/php-tag/" in path),
                          number("gap_ms", 0), send_body=send_body)
-        elif path == "/waf-fp/stream/progressive-download":
-            self._stream("video/mp4", [segment("waf-fp-progressive-%d" % i, 8192) for i in range(160)],
+        elif path in ("/waf-fp/stream/progressive-download", "/waf-fp/stream/php-tag/progressive-download"):
+            self._stream("video/mp4", progressive_download_pieces(php_tag="/php-tag/" in path),
                          number("gap_ms", 2), send_body=send_body)
         elif path == "/waf-fp/stream/long-poll":
             time.sleep(number("wait_ms", 2500) / 1000.0)
