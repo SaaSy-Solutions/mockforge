@@ -456,6 +456,11 @@ export interface RouteInfo {
   description?: string;
   statusCode: number;
   responseBody?: unknown;
+  /**
+   * The nested `response` object an imported route was stored with. Written
+   * back on every save, with `statusCode` and `responseBody` applied to it.
+   */
+  storedResponse?: Record<string, unknown>;
   responseHeaders?: Record<string, string>;
   delay?: number;
   tags?: string[];

@@ -247,6 +247,81 @@ describe('useServiceStore (cloud)', () => {
     });
   });
 
+  // What `POST /workspaces/{id}/import` stores for an OpenAPI POST that
+  // declares only a 201 response: the status and body are nested under
+  // `response`, not at the top level.
+  const importedPost = {
+    id: 'imp-1',
+    method: 'POST',
+    path: '/claims',
+    enabled: true,
+    response: {
+      status: 201,
+      headers: { 'Content-Type': 'application/json' },
+      body: '{"id":"c-1"}',
+    },
+  };
+
+  it('shows an imported POST with the 201 its spec declares, not 200', async () => {
+    listMock.mockResolvedValue([
+      cloudService({
+        id: 'svc-a',
+        routes: [
+          importedPost,
+          { id: 'imp-2', method: 'GET', path: '/claims', enabled: true, response: { status: 200, headers: {}, body: '[]' } },
+        ],
+      }),
+    ]);
+    const { result } = renderHook(() => useServiceStore());
+    await act(async () => {
+      await result.current.fetchServices();
+    });
+
+    const routes = result.current.services[0].routes;
+    expect(routes.map((r) => [r.method, r.statusCode, r.responseBody])).toEqual([
+      ['POST', 201, '{"id":"c-1"}'],
+      ['GET', 200, '[]'],
+    ]);
+  });
+
+  it('saving another route keeps the imported POST at 201 with its nested response', async () => {
+    listMock.mockResolvedValue([
+      cloudService({
+        id: 'svc-a',
+        routes: [
+          importedPost,
+          { id: 'r2', method: 'GET', path: '/claims', enabled: true, status_code: 200, tags: [] },
+        ],
+      }),
+    ]);
+    const { result } = renderHook(() => useServiceStore());
+    await act(async () => {
+      await result.current.fetchServices();
+    });
+
+    updateMock.mockResolvedValueOnce(cloudService({ id: 'svc-a' }));
+    await act(async () => {
+      await result.current.toggleRoute('svc-a', 'GET-/claims', false);
+    });
+
+    const [, patch] = updateMock.mock.calls[0];
+    const [post, get] = (patch as { routes: Record<string, unknown>[] }).routes;
+    expect(post).toMatchObject({
+      method: 'POST',
+      path: '/claims',
+      status_code: 201,
+      response_body: '{"id":"c-1"}',
+      response: {
+        status: 201,
+        headers: { 'Content-Type': 'application/json' },
+        body: '{"id":"c-1"}',
+      },
+    });
+    // A hand-added route stays in the flat shape it was stored in.
+    expect(get).not.toHaveProperty('response');
+    expect(get).toMatchObject({ status_code: 200, enabled: false });
+  });
+
   it('addRoute saves the new route next to the existing ones', async () => {
     listMock.mockResolvedValue([
       cloudService({

@@ -228,6 +228,18 @@ const withResponseBody = (
   responseBody: unknown,
 ): RouteInfo => (responseBody === undefined ? route : { ...route, responseBody });
 
+const asObject = (value: unknown): Record<string, unknown> | undefined =>
+  value && typeof value === 'object' && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : undefined;
+
+/**
+ * Routes are stored in two shapes. One added on the Services page carries
+ * `status_code` and `response_body` at the top level. One created by an
+ * import carries them nested, as `response.status` and `response.body`, and
+ * the hosted runtime serves the nested response whenever it is present.
+ * Reading only the top level showed every imported route as 200 with no body.
+ */
 const coerceRoutes = (value: unknown): RouteInfo[] => {
   if (!Array.isArray(value)) return [];
   return value
@@ -237,11 +249,19 @@ const coerceRoutes = (value: unknown): RouteInfo[] => {
       const path = typeof r.path === 'string' ? r.path : '';
       if (!path) return null;
       const method = typeof r.method === 'string' ? r.method : 'ANY';
+      const storedResponse = asObject(r.response);
+      const statusCode = typeof r.status_code === 'number'
+        ? r.status_code
+        : typeof storedResponse?.status === 'number'
+          ? storedResponse.status
+          : 200;
+      const responseBody = r.response_body !== undefined ? r.response_body : storedResponse?.body;
       return withResponseBody({
         id: typeof r.id === 'string' ? r.id : `${method}-${path}`,
         method,
         path,
-        statusCode: typeof r.status_code === 'number' ? r.status_code : 200,
+        statusCode,
+        ...(storedResponse ? { storedResponse } : {}),
         priority: typeof r.priority === 'number' ? r.priority : 1,
         has_fixtures: typeof r.has_fixtures === 'boolean' ? r.has_fixtures : false,
         request_count: typeof r.request_count === 'number' ? r.request_count : 0,
@@ -249,7 +269,7 @@ const coerceRoutes = (value: unknown): RouteInfo[] => {
         latency_ms: typeof r.latency_ms === 'number' ? r.latency_ms : 0,
         enabled: r.enabled !== false,
         tags: Array.isArray(r.tags) ? (r.tags.filter((t) => typeof t === 'string') as string[]) : [],
-      } as RouteInfo, r.response_body);
+      } as RouteInfo, responseBody);
     })
     .filter((r): r is RouteInfo => r !== null);
 };
@@ -269,6 +289,17 @@ const toStoredRoute = (route: RouteInfo) => ({
   has_fixtures: route.has_fixtures,
   tags: route.tags ?? [],
   ...(route.responseBody === undefined ? {} : { response_body: route.responseBody }),
+  // An imported route keeps its nested response (and the headers in it), so
+  // saving another route on the service cannot reset it to a bare 200.
+  ...(route.storedResponse === undefined
+    ? {}
+    : {
+        response: {
+          ...route.storedResponse,
+          status: route.statusCode,
+          ...(route.responseBody === undefined ? {} : { body: route.responseBody }),
+        },
+      }),
 });
 
 const newRouteId = (route: Pick<RouteInfo, 'method' | 'path'>): string =>
