@@ -1397,7 +1397,7 @@ dependencies = [
 
 [[package]]
 name = "mockforge-plugin-core"
-version = "0.3.257"
+version = "0.3.258"
 dependencies = [
  "anyhow",
  "async-trait",
