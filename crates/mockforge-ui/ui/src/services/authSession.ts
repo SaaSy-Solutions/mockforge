@@ -13,9 +13,12 @@ export function resolveRefreshedUser(serverUser: User | undefined, currentUser: 
 
 /** An auth request the server answered with an error status. */
 export class AuthRequestError extends Error {
-  constructor(message: string, readonly status: number) {
+  readonly status: number;
+
+  constructor(message: string, status: number) {
     super(message);
     this.name = 'AuthRequestError';
+    this.status = status;
   }
 }
 
