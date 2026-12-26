@@ -26,6 +26,7 @@ import {
 } from '@/hooks/useDeploymentTraces';
 import { useDeploymentStateMachines } from '@/hooks/useDeploymentStateMachines';
 import { AuthNotEnforcedNotice } from '@/components/hosted/AuthNotEnforcedNotice';
+import { StatefulSetting } from '@/components/hosted/StatefulSetting';
 import { ManagementTokenField } from '@/components/hosted/ManagementTokenField';
 import { CopyButton } from '@/components/ui/CopyButton';
 import { DeploymentWorkspaceEditor, DeploymentWorkspaceSelect } from '@/components/hosted/DeploymentWorkspaceField';
@@ -2155,6 +2156,14 @@ export const HostedMocksPage: React.FC = () => {
                       const id = selectedDeployment.id;
                       setSelectedDeployment(previous => previous?.id === id
                         ? { ...previous, enforce_auth: true, status } : previous);
+                      void loadDeployments();
+                    }} />
+
+                  <StatefulSetting deployment={selectedDeployment}
+                    onChanged={(stateful, status) => {
+                      const id = selectedDeployment.id;
+                      setSelectedDeployment(previous => previous?.id === id
+                        ? { ...previous, stateful, status } : previous);
                       void loadDeployments();
                     }} />
 
