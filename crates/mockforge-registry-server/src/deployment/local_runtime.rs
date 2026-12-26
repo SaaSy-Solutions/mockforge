@@ -624,12 +624,46 @@ pub(crate) async fn probe(
 }
 
 /// A request the stateful CRUD layer answers: the collection, the item id from
-/// the path (if any), the lowercase method, and the spec route it matched.
+/// the path (if any), the body field that holds an item's id, the lowercase
+/// method, and the spec route it matched.
 struct StatefulTarget {
     collection: String,
     item_id: Option<String>,
+    id_key: String,
     method: String,
     route: mockforge_openapi::OpenApiRoute,
+}
+
+/// The body field that identifies an item of `collection`: the name of the
+/// path parameter the spec puts after the collection (`/claims/{claimId}` or
+/// `/claims/{claimId}/status` give `claimId`), else `id`. A spec whose items
+/// are keyed by `claimId` gets its duplicate check on `claimId` (#1971).
+fn item_id_key<'a>(templates: impl IntoIterator<Item = &'a String>, collection: &str) -> String {
+    templates
+        .into_iter()
+        .filter_map(|template| {
+            let mut parts = template.trim_matches('/').split('/');
+            (parts.next() == Some(collection)).then_some(())?;
+            let param = parts.next()?.strip_prefix('{')?.strip_suffix('}')?;
+            (!param.is_empty()).then(|| param.to_string())
+        })
+        .min()
+        .unwrap_or_else(|| "id".to_string())
+}
+
+/// The id a write names: the path's, else the body's id field (a string or
+/// a number), else the body's `id`, else a new UUID.
+fn requested_item_id(path_id: Option<&str>, body: &serde_json::Value, id_key: &str) -> String {
+    let from_body = |key: &str| match body.get(key) {
+        Some(serde_json::Value::String(id)) if !id.is_empty() => Some(id.clone()),
+        Some(serde_json::Value::Number(id)) => Some(id.to_string()),
+        _ => None,
+    };
+    path_id
+        .map(str::to_owned)
+        .or_else(|| from_body(id_key))
+        .or_else(|| from_body("id"))
+        .unwrap_or_else(|| Uuid::new_v4().to_string())
 }
 
 fn infer_stateful_target(
@@ -647,6 +681,7 @@ fn infer_stateful_target(
         return None;
     }
     let paths = spec.all_paths_and_operations();
+    let id_key = item_id_key(paths.keys(), &collection);
     let (template, operation) = paths.into_iter().find_map(|(template, mut ops)| {
         let template_parts: Vec<_> = template.trim_matches('/').split('/').collect();
         let fits = template_parts.len() == parts.len()
@@ -661,6 +696,7 @@ fn infer_stateful_target(
     Some(StatefulTarget {
         collection,
         item_id: parts.get(1).map(|id| id.to_string()),
+        id_key,
         route: mockforge_openapi::OpenApiRoute::new(
             operation_method.to_ascii_uppercase(),
             template,
@@ -703,6 +739,7 @@ async fn stateful_or_unauthorized(
         deployment,
         &target.collection,
         target.item_id.as_deref(),
+        &target.id_key,
         target.method,
         payload,
     )
@@ -722,18 +759,20 @@ async fn stateful_response(
     deployment: &HostedMock,
     collection: &str,
     path_id: Option<&str>,
+    id_key: &str,
     method: String,
     mut body: serde_json::Value,
 ) -> Result<Response, StatusCode> {
     let org_id = deployment.org_id;
     let deployment_id = deployment.id;
+    let id_key = id_key.to_string();
     let result = crate::store::with_org_context(pool, org_id, move |tx| Box::pin(async move {
         let plan: String = sqlx::query_scalar("SELECT plan FROM organizations WHERE id=$1")
             .bind(org_id).fetch_one(&mut **tx).await?;
         let limit = match plan.as_str() { "team" => 10_000_i64, "pro" => 1_000_i64, _ => 100_i64 };
         sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1))").bind(deployment_id.to_string()).execute(&mut **tx).await?;
         let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM hosted_mock_state WHERE deployment_id=$1").bind(deployment_id).fetch_one(&mut **tx).await?;
-        let id = path_id.map(str::to_owned).or_else(|| body.get("id").and_then(serde_json::Value::as_str).map(str::to_owned)).unwrap_or_else(|| Uuid::new_v4().to_string());
+        let id = requested_item_id(path_id, &body, &id_key);
         match method.as_str() {
             "get" if path_id.is_none() => {
                 let rows: Vec<serde_json::Value> = sqlx::query_scalar("SELECT body FROM hosted_mock_state WHERE deployment_id=$1 AND collection=$2 ORDER BY created_at").bind(deployment_id).bind(collection).fetch_all(&mut **tx).await?;
@@ -747,7 +786,7 @@ async fn stateful_response(
                 if count >= limit { return Ok((507, serde_json::json!({"error":"state row limit exceeded"}))); }
                 let exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM hosted_mock_state WHERE deployment_id=$1 AND collection=$2 AND item_id=$3)").bind(deployment_id).bind(collection).bind(&id).fetch_one(&mut **tx).await?;
                 if exists { return Ok((409, serde_json::json!({"error":"duplicate id"}))); }
-                if let Some(object) = body.as_object_mut() { object.insert("id".to_string(), id.clone().into()); }
+                if let Some(object) = body.as_object_mut() { object.insert(id_key.clone(), id.clone().into()); }
                 sqlx::query("INSERT INTO hosted_mock_state(deployment_id,org_id,collection,item_id,body) VALUES($1,$2,$3,$4,$5)").bind(deployment_id).bind(org_id).bind(collection).bind(&id).bind(&body).execute(&mut **tx).await?;
                 Ok((201, body))
             }
@@ -755,7 +794,7 @@ async fn stateful_response(
                 let existing: Option<serde_json::Value> = sqlx::query_scalar("SELECT body FROM hosted_mock_state WHERE deployment_id=$1 AND collection=$2 AND item_id=$3 FOR UPDATE").bind(deployment_id).bind(collection).bind(&id).fetch_optional(&mut **tx).await?;
                 let Some(mut stored) = existing else { return Ok((404, serde_json::json!({"error":"not found"}))); };
                 if method == "patch" { merge_patch(&mut stored, &body); } else { stored = body; }
-                if let Some(object) = stored.as_object_mut() { object.insert("id".to_string(), id.clone().into()); }
+                if let Some(object) = stored.as_object_mut() { object.insert(id_key.clone(), id.clone().into()); }
                 sqlx::query("UPDATE hosted_mock_state SET body=$4, updated_at=NOW() WHERE deployment_id=$1 AND collection=$2 AND item_id=$3").bind(deployment_id).bind(collection).bind(&id).bind(&stored).execute(&mut **tx).await?;
                 Ok((200, stored))
             }
@@ -1033,6 +1072,48 @@ mod stateful_tests {
         assert!(infer_stateful_target(&spec, &Method::GET, "/other").is_none());
     }
 
+    /// Dana's claims spec (#1971): items keyed by `claimId`, with only a
+    /// deeper `/claims/{claimId}/status` path naming the key.
+    fn keyed_claims_spec() -> std::sync::Arc<mockforge_openapi::OpenApiSpec> {
+        std::sync::Arc::new(mockforge_openapi::OpenApiSpec::from_json(serde_json::json!({
+            "openapi":"3.1.0", "info":{"title":"claims","version":"1"}, "paths":{
+                "/claims":{"get":{"responses":{"200":{"description":"ok"}}},"post":{"responses":{"201":{"description":"created"}}}},
+                "/claims/{claimId}/status":{"get":{"responses":{"200":{"description":"ok"}}}}
+            }
+        })).unwrap())
+    }
+
+    #[test]
+    fn the_item_key_is_the_path_parameter_after_the_collection() {
+        let spec = keyed_claims_spec();
+        let create = infer_stateful_target(&spec, &Method::POST, "/claims").unwrap();
+        assert_eq!(create.id_key, "claimId");
+        let list = infer_stateful_target(&spec, &Method::GET, "/claims").unwrap();
+        assert_eq!(list.id_key, "claimId");
+
+        let templates = ["/orders/{id}".to_string(), "/claims".to_string()];
+        assert_eq!(item_id_key(&templates, "orders"), "id");
+        assert_eq!(item_id_key(&templates, "claims"), "id", "no item path falls back to id");
+        let mixed = [
+            "/claims/{claimId}".to_string(),
+            "/claims/{other}/x".to_string(),
+        ];
+        assert_eq!(item_id_key(&mixed, "claims"), "claimId", "the choice is deterministic");
+        assert_eq!(item_id_key(&["/claims/static".to_string()], "claims"), "id");
+    }
+
+    #[test]
+    fn a_write_takes_its_id_from_the_path_then_the_key_then_id() {
+        let body = serde_json::json!({"claimId":"CLM-1001","id":"other"});
+        assert_eq!(requested_item_id(Some("p-1"), &body, "claimId"), "p-1");
+        assert_eq!(requested_item_id(None, &body, "claimId"), "CLM-1001");
+        assert_eq!(requested_item_id(None, &body, "id"), "other");
+        assert_eq!(requested_item_id(None, &serde_json::json!({"claimId":42}), "claimId"), "42");
+        assert_eq!(requested_item_id(None, &serde_json::json!({"id":"x"}), "claimId"), "x");
+        let generated = requested_item_id(None, &serde_json::json!({"claimId":""}), "claimId");
+        assert!(Uuid::parse_str(&generated).is_ok(), "{generated}");
+    }
+
     fn secured_claims_spec() -> std::sync::Arc<mockforge_openapi::OpenApiSpec> {
         std::sync::Arc::new(
             mockforge_openapi::OpenApiSpec::from_json(serde_json::json!({
@@ -1117,7 +1198,7 @@ mod stateful_tests {
             .bind(deployment.id).bind(org).bind(&tag).execute(db.pool()).await.unwrap();
         let pool = db.runtime_pool();
         let call = |method: &str, id: Option<&'static str>, body: serde_json::Value| {
-            stateful_response(pool, &deployment, "claims", id, method.to_string(), body)
+            stateful_response(pool, &deployment, "claims", id, "id", method.to_string(), body)
         };
         let status = |r: Response| r.status().as_u16();
 
@@ -1141,6 +1222,31 @@ mod stateful_tests {
         assert_eq!(stored, serde_json::json!({"id":"c1","title":"b"}));
         assert_eq!(status(call("delete", Some("c1"), serde_json::Value::Null).await.unwrap()), 204);
         assert_eq!(status(call("get", Some("c1"), serde_json::Value::Null).await.unwrap()), 404);
+
+        // A spec keyed by `{claimId}` collides on the body's claimId (#1971).
+        let by_claim_id = |body: serde_json::Value| {
+            stateful_response(pool, &deployment, "claims", None, "claimId", "post".into(), body)
+        };
+        let created = by_claim_id(serde_json::json!({"claimId":"CLM-1001"})).await.unwrap();
+        assert_eq!(status(created), 201);
+        let duplicate = by_claim_id(serde_json::json!({"claimId":"CLM-1001"})).await.unwrap();
+        assert_eq!(status(duplicate), 409);
+        let stored: serde_json::Value = sqlx::query_scalar(
+            "SELECT body FROM hosted_mock_state WHERE deployment_id=$1 AND item_id='CLM-1001'",
+        )
+        .bind(deployment.id)
+        .fetch_one(db.pool())
+        .await
+        .unwrap();
+        assert_eq!(stored, serde_json::json!({"claimId":"CLM-1001"}), "no id field is added");
+        assert_eq!(
+            status(call("get", Some("CLM-1001"), serde_json::Value::Null).await.unwrap()),
+            200
+        );
+        assert_eq!(
+            status(call("delete", Some("CLM-1001"), serde_json::Value::Null).await.unwrap()),
+            204
+        );
 
         for i in 0..100 {
             sqlx::query("INSERT INTO hosted_mock_state(deployment_id,org_id,collection,item_id,body) VALUES($1,$2,'claims',$3,'{}')")
