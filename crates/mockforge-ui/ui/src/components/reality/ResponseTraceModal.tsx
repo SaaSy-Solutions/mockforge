@@ -7,68 +7,8 @@ import {
   DialogHeader,
   DialogTitle,
 } from '../ui/Dialog';
-
-/**
- * Response Generation Trace
- */
-interface ResponseGenerationTrace {
-  template_path?: string;
-  fixture_path?: string;
-  response_selection_mode: string;
-  selected_example?: string;
-  persona_graph_nodes: Array<{
-    persona_id: string;
-    entity_type: string;
-    usage_type: string;
-    relationship_path?: string[];
-  }>;
-  rules_executed: Array<{
-    name: string;
-    rule_type: string;
-    condition_matched: boolean;
-    actions_executed: string[];
-    execution_time_ms?: number;
-    error?: string;
-  }>;
-  template_expansions: Array<{
-    template: string;
-    value: unknown;
-    source: string;
-    step: number;
-  }>;
-  blending_decision?: {
-    blend_ratio: number;
-    ratio_source: string;
-    blended: boolean;
-    merge_strategy?: string;
-    field_decisions: Array<{
-      field_path: string;
-      field_ratio: number;
-      value_source: string;
-    }>;
-  };
-  final_payload?: unknown;
-  schema_validation_diff?: Array<{
-    path: string;
-    expected: string;
-    found: string;
-    message?: string;
-    error_type: string;
-    schema_info?: {
-      data_type: string;
-      required?: boolean;
-      format?: string;
-      minimum?: number;
-      maximum?: number;
-      min_length?: number;
-      max_length?: number;
-      pattern?: string;
-      enum_values?: unknown[];
-      additional_properties?: boolean;
-    };
-  }>;
-  metadata: Record<string, unknown>;
-}
+import { isCloudMode } from '../../utils/cloudMode';
+import { normalizeTrace, type ResponseGenerationTrace } from './normalizeTrace';
 
 interface ResponseTraceModalProps {
   requestId?: string;
@@ -107,15 +47,7 @@ export function ResponseTraceModal({ requestId, open, onOpenChange }: ResponseTr
           throw new Error('Failed to fetch response trace');
         }
         const data = await response.json();
-        if (data.success && data.data) {
-          // Parse JSON string if needed
-          const trace = typeof data.data === 'string'
-            ? JSON.parse(data.data)
-            : data.data;
-          setTraceData(trace);
-        } else {
-          setTraceData(null);
-        }
+        setTraceData(data?.success ? normalizeTrace(data.data) : null);
       } catch (err) {
         setError(err instanceof Error ? err.message : 'Failed to load response trace');
         setTraceData(null);
@@ -404,8 +336,8 @@ export function ResponseTraceModal({ requestId, open, onOpenChange }: ResponseTr
                               </code>
                               <Badge
                                 variant={
-                                  error.error_type.includes('required') ||
-                                  error.error_type.includes('type_mismatch')
+                                  String(error.error_type ?? '').includes('required') ||
+                                  String(error.error_type ?? '').includes('type_mismatch')
                                     ? 'destructive'
                                     : 'secondary'
                                 }
@@ -493,7 +425,12 @@ export function ResponseTraceModal({ requestId, open, onOpenChange }: ResponseTr
 
         {!loading && !error && !traceData && (
           <div className="p-4 text-center text-sm text-muted-foreground">
-            No trace data available for this request. Response generation trace may not be enabled.
+            <p className="font-medium text-foreground">No trace recorded for this request.</p>
+            <p className="mt-1">
+              {isCloudMode()
+                ? 'Hosted mocks log each request but do not record how its response was generated.'
+                : 'Response generation tracing may not be enabled on this server.'}
+            </p>
           </div>
         )}
       </DialogContent>
