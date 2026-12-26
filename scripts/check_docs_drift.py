@@ -114,7 +114,6 @@ DOC_ONLY_ENV_ALLOWLIST: dict[str, str] = {
     "MOCKFORGE_MQTT_FIXTURES_DIR": "mqtt/configuration.md notes this is YAML-only",
     "MOCKFORGE_MQTT_FIXTURES": "mqtt/examples.md typo / variant; not a real var",
     "MOCKFORGE_MQTT_TLS_ENABLED": "mqtt/configuration.md notes this is roadmap, not yet implemented",
-    "MOCKFORGE_GRPC_HOST": "grpc-mocking.md notes this is YAML-only (grpc.host)",
     "MOCKFORGE_GRPC_REFLECTION_ENABLED": "grpc-mocking troubleshooting notes this isn't an env var",
     "MOCKFORGE_CONFIG_FILE": "faq.md / files.md document fallback discovery behavior; not a real var",
     "MOCKFORGE_CORS_ENABLED": "documented as not implemented; users redirect to YAML",

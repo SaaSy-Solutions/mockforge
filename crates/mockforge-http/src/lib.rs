@@ -1457,17 +1457,7 @@ pub async fn serve_router_with_tls_notify_chaos_shutdown(
 /// `0.0.0.0` with a warning, which is what every host meant before the
 /// data port honoured this setting.
 pub fn resolve_bind_ip(host: &str) -> std::net::IpAddr {
-    let trimmed = host.trim().trim_start_matches('[').trim_end_matches(']');
-    if trimmed.eq_ignore_ascii_case("localhost") {
-        return std::net::Ipv4Addr::LOCALHOST.into();
-    }
-    match trimmed.parse::<std::net::IpAddr>() {
-        Ok(ip) => ip,
-        Err(_) => {
-            warn!("HTTP host '{}' is not an IP address; binding 0.0.0.0", host);
-            std::net::Ipv4Addr::UNSPECIFIED.into()
-        }
-    }
+    mockforge_core::server_utils::resolve_bind_ip("HTTP", host)
 }
 
 /// [`serve_router_with_tls_notify_chaos_shutdown`] on a specific address

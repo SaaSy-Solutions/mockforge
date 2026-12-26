@@ -761,10 +761,24 @@ pub(crate) fn get_env_var_definitions() -> Vec<EnvVarDef> {
             required: false,
         },
         EnvVarDef {
+            name: "MOCKFORGE_GRPC_HOST",
+            category: "server",
+            default: "0.0.0.0",
+            description: "gRPC server bind address, such as 127.0.0.1 or 0.0.0.0",
+            required: false,
+        },
+        EnvVarDef {
             name: "MOCKFORGE_GRPC_PASSTHROUGH",
             category: "server",
             default: "",
             description: "The real gRPC service that calls to methods which are not mocked are sent to, such as http://localhost:50052",
+            required: false,
+        },
+        EnvVarDef {
+            name: "MOCKFORGE_PROTO_DIR",
+            category: "server",
+            default: "",
+            description: "Directory with the .proto files the gRPC server reads when it starts, such as my-protos",
             required: false,
         },
         EnvVarDef {

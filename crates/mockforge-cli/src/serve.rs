@@ -3114,17 +3114,24 @@ pub async fn handle_serve(
             let grpc_enabled = config.grpc.enabled;
             let grpc_shutdown = shutdown_token.clone();
             if grpc_enabled && grpc_port != 0 {
-                let grpc_config = mockforge_grpc::DynamicGrpcConfig {
-                    passthrough: config.grpc.passthrough.clone(),
-                    ..Default::default()
-                };
+                // What the `grpc` section of the file says, and the address it names.
+                // The server used to take the default configuration and to
+                // listen on every interface whatever the host was.
+                let grpc_config = mockforge_grpc::DynamicGrpcConfig::from_config(&config.grpc);
+                let grpc_bind_addr = SocketAddr::new(
+                    mockforge_core::server_utils::resolve_bind_ip("gRPC", &config.grpc.host),
+                    grpc_port,
+                );
                 tokio::spawn(async move {
-                    println!("⚡ gRPC server listening on localhost:{}", grpc_port);
+                    println!("⚡ gRPC server listening on {}", grpc_bind_addr);
                     if let Some(ref target) = grpc_config.passthrough {
                         println!("⚡ gRPC calls to methods that are not mocked go to {}", target);
                     }
+                    let listener = TcpListener::bind(grpc_bind_addr).await.map_err(|e| {
+                        format!("Failed to bind gRPC server to {}: {}", grpc_bind_addr, e)
+                    })?;
                     tokio::select! {
-                        result = mockforge_grpc::start_with_config(grpc_port, None, grpc_config) => {
+                        result = mockforge_grpc::start_with_listener(listener, None, grpc_config) => {
                             result.map_err(|e| format!("gRPC server error: {}", e))
                         }
                         _ = grpc_shutdown.cancelled() => {
@@ -3665,17 +3672,11 @@ pub async fn handle_serve(
                         ))
                     }
                 };
-                let grpc_addr =
-                    match parse_address(&format_bind_address(&grpc_host, grpc_port), "gRPC server")
-                    {
-                        Ok(addr) => Some(addr),
-                        Err(e) => {
-                            return Err(format!(
-                                "Failed to parse gRPC server address {}:{}: {}",
-                                grpc_host, grpc_port, e.message
-                            ))
-                        }
-                    };
+                // The address the gRPC server binds, worked out as the server itself does.
+                let grpc_addr = Some(SocketAddr::new(
+                    mockforge_core::server_utils::resolve_bind_ip("gRPC", &grpc_host),
+                    grpc_port,
+                ));
 
                 // Initialize continuum engine from config
                 let continuum_config = Some(continuum_config);

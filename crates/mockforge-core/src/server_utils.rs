@@ -33,6 +33,27 @@ pub fn wildcard_socket_addr(port: u16) -> SocketAddr {
     SocketAddr::from(([0, 0, 0, 0], port))
 }
 
+/// The address a server binds for the `host` of its configuration
+///
+/// An IP address, an IPv6 one bare or in brackets, is used as it is given
+/// and `localhost` means `127.0.0.1`. Anything else, a hostname, becomes
+/// `0.0.0.0` with a warning that names the `server`, which is what every
+/// host meant before a server honoured the setting. `mockforge serve` uses
+/// this for its HTTP server and for its gRPC server alike.
+pub fn resolve_bind_ip(server: &str, host: &str) -> std::net::IpAddr {
+    let trimmed = host.trim().trim_start_matches('[').trim_end_matches(']');
+    if trimmed.eq_ignore_ascii_case("localhost") {
+        return std::net::Ipv4Addr::LOCALHOST.into();
+    }
+    match trimmed.parse::<std::net::IpAddr>() {
+        Ok(ip) => ip,
+        Err(_) => {
+            tracing::warn!("{} host '{}' is not an IP address; binding 0.0.0.0", server, host);
+            std::net::Ipv4Addr::UNSPECIFIED.into()
+        }
+    }
+}
+
 /// Server startup configuration for binding and listening
 #[derive(Debug, Clone)]
 pub struct ServerConfig {
@@ -249,5 +270,25 @@ mod tests {
     fn test_wildcard_socket_addr() {
         let addr = wildcard_socket_addr(9080);
         assert_eq!(addr.to_string(), "0.0.0.0:9080");
+    }
+
+    #[test]
+    fn a_host_that_is_an_ip_address_is_bound_as_it_is() {
+        use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+
+        assert_eq!(resolve_bind_ip("gRPC", "0.0.0.0"), IpAddr::from(Ipv4Addr::UNSPECIFIED));
+        assert_eq!(resolve_bind_ip("gRPC", "127.0.0.1"), IpAddr::from(Ipv4Addr::LOCALHOST));
+        assert_eq!(resolve_bind_ip("gRPC", "::1"), IpAddr::from(Ipv6Addr::LOCALHOST));
+        assert_eq!(resolve_bind_ip("gRPC", "[::]"), IpAddr::from(Ipv6Addr::UNSPECIFIED));
+    }
+
+    #[test]
+    fn localhost_is_the_loopback_address_and_a_name_is_every_interface() {
+        use std::net::{IpAddr, Ipv4Addr};
+
+        assert_eq!(resolve_bind_ip("gRPC", "localhost"), IpAddr::from(Ipv4Addr::LOCALHOST));
+        assert_eq!(resolve_bind_ip("gRPC", " LocalHost "), IpAddr::from(Ipv4Addr::LOCALHOST));
+        // A hostname is not looked up: the server listens on every interface, as it did before.
+        assert_eq!(resolve_bind_ip("gRPC", "mock.internal"), IpAddr::from(Ipv4Addr::UNSPECIFIED));
     }
 }
