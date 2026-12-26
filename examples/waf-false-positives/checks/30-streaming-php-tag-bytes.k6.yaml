@@ -1,0 +1,63 @@
+# Streaming responses whose binary bytes hold a PHP open tag (#79): known response-rule hits.
+#
+# Compressed video is random-looking bytes, and random bytes hold "<?" about once in
+# every 64 KB. CRS rule 953120 ("PHP source code leakage") matches "<?" in any
+# response body the WAF inspects: "<\?(?!xml)" in CRS 3.3, "<\?(?:=|php)?\s+"
+# in 4.x. A WAF that inspects video/mp4 flagged the video cases of file 25 for it on
+# CRS 3.3.10 in #79. File 25 now sends bytes with no "?" in them; these cases keep
+# the hit, on purpose and at a fixed place: "<?php " at byte 1024 of the first
+# chunk, which both patterns match, and none of the media signatures (GIF, FWS, ...)
+# that stop the 3.3 rule. Use them to test what the WAF does with a response-rule
+# hit on a stream: an exclusion for video/mp4, logging, or cutting the stream.
+#
+# Stock CRS inspects text/plain, text/html and text/xml responses only
+# (SecResponseBodyMimeType), so on the stock image these pass with no rule at all.
+# With video/mp4 added to that list (MODSEC_RESP_BODY_MIMETYPE in the image), both GET
+# cases fire 953120 and 959100 on 3.3.10 and 4.31.0.
+#
+# These checks need the pack's origin BEHIND the WAF, because what is tested
+# here is the RESPONSE. Start it on the host the WAF forwards to:
+#   python3 tools/origin.py --port 8000
+# point the WAF at it, then run with either executor (k6 adds --use-k6):
+#   mockforge bench --conformance --conformance-custom checks/30-streaming-php-tag-bytes.k6.yaml \
+#     --target https://your-waf.example.com --export-requests --output results/30-streaming-php-tag-bytes
+# expected_status 200 and expected_headers mean "the WAF passed the response through
+# unchanged". A WAF that inspects responses may block the page (403) or cut it off.
+#
+# A 200 is not proof that the WAF passed the page. A WAF judges a response after the
+# proxy has started sending it, so its block often cannot reach the client: against
+# nginx and the stock CRS image the page arrives complete with a 200 and only the
+# WAF's own log shows the block. The proxy then closes the connection, and a request
+# that reuses it gets no answer at all. For these checks the WAF's log is the
+# authority: look each resp-* or stream-* path up in it.
+
+custom_checks:
+  # the 1.3 MB progressive download of file 25, with "<?php " at byte 1024
+  - name: 'custom:stream-php-tag-progressive-download'
+    method: GET
+    path: '/waf-fp/stream/php-tag/progressive-download'
+    expected_status: 200
+    headers:
+      X-Waf-Fp-Case: 'stream-php-tag-progressive-download'
+    expected_headers:
+      Content-Type: 'video/mp4'
+  # the 1.2 MB video segment of file 25, with "<?php " at byte 1024
+  - name: 'custom:stream-php-tag-video-segment'
+    method: GET
+    path: '/waf-fp/stream/php-tag/video-segment'
+    expected_status: 200
+    headers:
+      X-Waf-Fp-Case: 'stream-php-tag-video-segment'
+    expected_headers:
+      Content-Type: 'video/mp4'
+  # HEAD of that segment. The origin sends no body for a HEAD, so a WAF that flags it
+  # fetched or inspected the GET body: a proxy that turns HEAD into GET upstream does
+  # that.
+  - name: 'custom:stream-php-tag-head-video-segment'
+    method: HEAD
+    path: '/waf-fp/stream/php-tag/video-segment'
+    expected_status: 200
+    headers:
+      X-Waf-Fp-Case: 'stream-php-tag-head-video-segment'
+    expected_headers:
+      Content-Type: 'video/mp4'

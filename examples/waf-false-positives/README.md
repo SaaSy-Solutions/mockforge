@@ -9,7 +9,7 @@ judge differently. Every payload here is benign and well-formed. Use them to
 find and tune rules that block real users.
 
 Asked for in [#79](https://github.com/SaaSy-Solutions/mockforge/issues/79).
-381 checks in 30 files.
+384 checks in 31 files.
 
 ## How to run
 
@@ -108,10 +108,14 @@ and the rule IDs that fired. It has four columns.
 
 All four run at paranoia level 1 with the stock thresholds: a request is
 blocked at an inbound anomaly score of 5, a response at an outbound score of 4.
-Of the 381 cases, CRS 3.3.5 and 3.3.10 each block 237 and 4.31.0 blocks 263: 226
-on all three, 11 only on the 3.3 line, 37 only on 4.31.0, and 107 on neither.
+Of the 384 cases, CRS 3.3.5 and 3.3.10 each block 237 and 4.31.0 blocks 263: 226
+on all three, 11 only on the 3.3 line, 37 only on 4.31.0, and 110 on neither.
 The two 3.3 releases agree on every case; the rules they list for a blocked
 request are not always the same.
+
+[`crs-outcomes.md`](crs-outcomes.md) lists every case that stock 3.3.10 or 4.31.0
+blocks, with the rules each version matched and why the request is legitimate.
+Regenerate it with `python3 tools/outcome_tables.py` after `tools/crs_verify.py --record`.
 
 ```bash
 python3 tools/crs_verify.py --mockforge mockforge --start-crs --crs all --k6   # start stock CRS in Docker, run every file
@@ -195,7 +199,7 @@ match as SQLi. The target needs to accept POSTs on `/waf-fp/uri<N>`.
 
 ### Response and streaming backends
 
-These two files test responses, so point the WAF's `/waf-fp/` upstream at the
+These three files (24, 25 and 30) test responses, so point the WAF's `/waf-fp/` upstream at the
 pack origin. For a WAF outside the local host, start the origin on a reachable
 interface:
 
@@ -203,13 +207,15 @@ interface:
 python3 tools/origin.py --host 0.0.0.0 --port 8000
 ```
 
-Then run either file through the WAF:
+Then run the files through the WAF:
 
 ```bash
 mockforge bench --conformance --conformance-custom checks/24-response-rules.k6.yaml \
   --target https://your-waf.example.com --export-requests --output results/24-response-rules
 mockforge bench --conformance --conformance-custom checks/25-streaming.k6.yaml \
   --target https://your-waf.example.com --export-requests --output results/25-streaming
+mockforge bench --conformance --conformance-custom checks/30-streaming-php-tag-bytes.k6.yaml \
+  --target https://your-waf.example.com --export-requests --output results/30-streaming-php-tag-bytes
 ```
 
 For example, configure the WAF's backend as `http://<origin-host>:8000` for
@@ -390,7 +396,8 @@ threshold.
 | `22-chunked-requests.native.yaml` | keyword bodies sent with `Transfer-Encoding: chunked`, including six clean/keyword pairs over 32 KB for URL-encoded, JSON, XML, multipart, YAML-in-JSON and GraphQL-over-JSON request bodies | CRS 3.3.10 and 4.31.0 pass the four clean form/JSON/XML/multipart requests and block the keyword twins by 942270. The JSON envelopes containing YAML and GraphQL also pass clean and block keyword values by 942270. CRS requires an allowed media type; raw `text/yaml` and `application/graphql` bodies are blocked on their content type alone (920420), as shown by `00` | The bodies are larger than 32 KB, below the stock CRS 128 KB request body limit, and chunked in 8 KB pieces. |
 | `23-payload-size-and-regex-load.k6.yaml` | 32 `regex-*` bodies without a keyword that make regular expressions read a lot, including under-32-KB versions of the escaped JSON and XML cases, plus 9 `limit-*` requests past stock image limits | raw YAML and GraphQL types by Content-Type (920420); `regex-json-brackets-and-parens` on the 3.3 releases only (933210); `limit-*` requests by ModSecurity or nginx limits (400, 414); all five under-32-KB counterparts pass on both requested CRS versions | The original large bodies remain unchanged. Use the smaller counterparts when a WAF stops body inspection at 32 KB, so parser truncation does not hide the regex-load behavior. |
 | `24-response-rules.k6.yaml` | 12 pages a backend legitimately serves whose text looks like a leak: a doc page with a Java stack trace, a servlet tutorial, a help-center article quoting database errors, a directory listing, a phpinfo-style status page, a PHP tutorial, an IIS runbook, an ASP.NET error page, a PHP web-shell awareness page, a Ruby backtrace, a log tail; plus two controls | stock CRS denies 5 on 3.3.5 and 3.3.10 and 9 on 4.31.0, by its response rules (950 to 956); see "Responses" | Response rules cannot tell a page about errors from a page leaking them. |
-| `25-streaming.k6.yaml` | 10 streaming responses: a 1.2 MB video segment, a progressive download, a 200 KB article in chunks, server-sent events, a 2.5 s long poll, three byte-range requests (206), a POST with a body asking for a range, a HEAD | nothing on stock CRS | A WAF that buffers, cuts or rewrites responses breaks video and feeds. |
+| `25-streaming.k6.yaml` | 10 streaming responses: a 1.2 MB video segment, a progressive download, a 200 KB article in chunks, server-sent events, a 2.5 s long poll, three byte-range requests (206), a POST with a body asking for a range, a HEAD. The media bytes hold no `<?`, so a WAF that inspects video/mp4 has nothing for 953120 to match | nothing on stock CRS | A WAF that buffers, cuts or rewrites responses breaks video and feeds. |
+| `30-streaming-php-tag-bytes.k6.yaml` | the progressive download and video segment of `25` with `<?php ` at byte 1024 (GET of each, and a HEAD of the segment), kept from [#79](https://github.com/SaaSy-Solutions/mockforge/issues/79) where random media bytes tripped 953120 | nothing on stock CRS, which does not inspect video/mp4; with video/mp4 inspected, both GETs fire 953120 on 3.3.10 and 4.31.0 | A known response-rule hit on a binary stream, for testing exclusions, logging, and what the WAF does to the stream. |
 | `26-crs-3-3-vs-4-31.k6.yaml` | four `v33-*` requests that only CRS 3.3.5 and 3.3.10 flag and eighteen `v4-*` that only 4.31.0 flags, each comment naming the rule; one control | one version line each, in both directions | These are the cases where upgrading CRS, or staying on it, turns a false positive on or off. |
 | `27-multipart-file-uploads.k6.yaml` | multipart bodies whose parts are files (`filename=`): the six payloads uploaded one by one and six at a time over POST, PUT, PATCH and DELETE; a keyword text field next to a CSV upload; a 140 KB CSV | on stock CRS only the text field (942270); on 4.x also the uploads named `config.yaml` (932180, by file name) | CRS does not look inside file parts. These are the positive tests for a WAF that does scan uploads. |
 | `28-encoded-payloads.k6.yaml` | keywords inside an encoding: base64 in a query value, a JSON field, a form field, a cookie and a whole body; hex; `\u` escapes; a JWT bearer token; Basic authentication; a gzip-compressed JSON body | nothing for its content on stock CRS; the `text/plain` body by its Content-Type (920420) and the gzip body with a 400 (200002) | A WAF can only judge what it decodes, and stock CRS decodes none of these. |

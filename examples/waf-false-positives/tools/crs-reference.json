@@ -11243,6 +11243,81 @@
     "rules": {}
    }
   },
+  "stream-php-tag-head-video-segment": {
+   "file": "30-streaming-php-tag-bytes.k6",
+   "3.3.5": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   },
+   "3.3.5+utf8": {
+    "blocked": false,
+    "status": 200,
+    "rules": {
+     "920350": 1
+    }
+   },
+   "3.3.10": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   },
+   "4.31.0": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   }
+  },
+  "stream-php-tag-progressive-download": {
+   "file": "30-streaming-php-tag-bytes.k6",
+   "3.3.5": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   },
+   "3.3.5+utf8": {
+    "blocked": false,
+    "status": 200,
+    "rules": {
+     "920350": 1
+    }
+   },
+   "3.3.10": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   },
+   "4.31.0": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   }
+  },
+  "stream-php-tag-video-segment": {
+   "file": "30-streaming-php-tag-bytes.k6",
+   "3.3.5": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   },
+   "3.3.5+utf8": {
+    "blocked": false,
+    "status": 200,
+    "rules": {
+     "920350": 1
+    }
+   },
+   "3.3.10": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   },
+   "4.31.0": {
+    "blocked": false,
+    "status": 200,
+    "rules": {}
+   }
+  },
   "stream-progressive-download": {
    "file": "25-streaming.k6",
    "3.3.5": {

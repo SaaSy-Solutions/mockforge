@@ -52,7 +52,8 @@ custom_checks:
       X-Waf-Fp-Case: 'stream-chunked-html-article'
     expected_headers:
       Content-Type: 'text/html'
-  # a 1.2 MB video segment (72 chunks of 16 KB of compressed-video-like bytes)
+  # a 1.2 MB video segment (72 chunks of 16 KB of compressed-video-like bytes, with no
+  # "<?" in them: 30-streaming-php-tag-bytes has the version that has one)
   - name: 'custom:stream-video-segment'
     method: GET
     path: '/waf-fp/stream/video-segment'
@@ -61,7 +62,7 @@ custom_checks:
       X-Waf-Fp-Case: 'stream-video-segment'
     expected_headers:
       Content-Type: 'video/mp4'
-  # a 1.3 MB progressive download in 8 KB pieces, 2 ms apart
+  # a 1.3 MB progressive download in 8 KB pieces, 2 ms apart (no "<?" either)
   - name: 'custom:stream-progressive-download'
     method: GET
     path: '/waf-fp/stream/progressive-download'
