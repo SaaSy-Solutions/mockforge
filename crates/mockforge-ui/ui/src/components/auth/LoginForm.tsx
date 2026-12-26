@@ -55,7 +55,7 @@ export function LoginForm({ onSuccess }: LoginFormProps) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const { login, setAuthenticated } = useAuthStore();
+  const { login, setAuthenticated, sessionEndedReason } = useAuthStore();
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -219,6 +219,12 @@ export function LoginForm({ onSuccess }: LoginFormProps) {
                 autoComplete={mode === 'register' ? 'new-password' : 'current-password'}
               />
             </div>
+
+            {sessionEndedReason && !error && (
+              <div role="status" className="text-sm text-foreground bg-muted border border-border rounded p-3">
+                {sessionEndedReason}
+              </div>
+            )}
 
             {error && (
               <div role="alert" className="text-sm text-destructive bg-destructive/10 border border-destructive/20 rounded p-3">

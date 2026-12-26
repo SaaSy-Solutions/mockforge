@@ -3,6 +3,11 @@
 use anyhow::Result;
 use sqlx::{postgres::PgPoolOptions, Connection, PgPool};
 
+/// How long a refresh token stays exchangeable after a refresh rotated it.
+/// Long enough for a reload or a second tab that raced the rotation, short
+/// enough that a copied token is of little use. See `refresh_token_usable`.
+pub const REFRESH_REUSE_GRACE_SECS: i64 = 30;
+
 #[derive(Clone, Debug)]
 pub struct Database {
     /// Owner/elevated pool. Runs migrations (only the table owner can
@@ -425,6 +430,50 @@ impl Database {
         }
     }
 
+    /// Whether a refresh token JTI may still be exchanged: active, or rotated
+    /// by a refresh less than `grace_secs` ago.
+    ///
+    /// Rotation is one-time, but a browser can present the token it just
+    /// rotated: a page reloaded while its refresh was in flight never stores
+    /// the new cookie, and two tabs can refresh at the same moment. Without a
+    /// grace window that second request was rejected and signed the user out
+    /// with no warning. Only a refresh rotation gets the window; a token
+    /// revoked by logout, a password change or an admin stays rejected.
+    pub async fn refresh_token_usable(&self, jti: &str, grace_secs: i64) -> Result<bool> {
+        let usable: Option<bool> = sqlx::query_scalar(
+            r#"
+            SELECT revoked_at IS NULL
+                OR (revocation_reason = 'refresh'
+                    AND revoked_at > NOW() - make_interval(secs => $2::double precision))
+            FROM token_revocations WHERE jti = $1
+            "#,
+        )
+        .bind(jti)
+        .bind(grace_secs)
+        .fetch_optional(&self.pool)
+        .await?;
+        // Unknown tokens are rejected.
+        Ok(usable.unwrap_or(false))
+    }
+
+    /// Close the reuse grace window of a user's recently rotated refresh
+    /// tokens, so a logout leaves no predecessor token usable.
+    pub async fn close_refresh_grace(&self, user_id: uuid::Uuid, reason: &str) -> Result<()> {
+        sqlx::query(
+            r#"
+            UPDATE token_revocations SET revocation_reason = $2
+            WHERE user_id = $1 AND revocation_reason = 'refresh'
+              AND revoked_at > NOW() - make_interval(secs => $3::double precision)
+            "#,
+        )
+        .bind(user_id)
+        .bind(reason)
+        .bind(REFRESH_REUSE_GRACE_SECS)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
     /// Revoke a refresh token JTI (called on logout or token refresh)
     pub async fn revoke_token(&self, jti: &str, reason: &str) -> Result<()> {
         sqlx::query(
@@ -448,11 +497,15 @@ impl Database {
             r#"
             UPDATE token_revocations
             SET revoked_at = NOW(), revocation_reason = $2
-            WHERE user_id = $1 AND revoked_at IS NULL
+            WHERE user_id = $1
+              AND (revoked_at IS NULL
+                   OR (revocation_reason = 'refresh'
+                       AND revoked_at > NOW() - make_interval(secs => $3::double precision)))
             "#,
         )
         .bind(user_id)
         .bind(reason)
+        .bind(REFRESH_REUSE_GRACE_SECS)
         .execute(&self.pool)
         .await?;
 
@@ -763,5 +816,52 @@ mod tests {
 
         let result = returns_result();
         assert!(result.is_ok());
+    }
+
+    /// A refresh token its own rotation revoked a moment ago stays usable for
+    /// the grace window, so a reload that raced the rotation keeps the
+    /// session. Logout, password and admin revocations never get the window.
+    #[tokio::test]
+    #[ignore = "requires an isolated PostgreSQL database (TEST_DATABASE_URL)"]
+    async fn a_just_rotated_refresh_token_is_usable_only_within_the_grace_window() {
+        let db = Database::connect(&std::env::var("TEST_DATABASE_URL").expect("owned DB"))
+            .await
+            .unwrap();
+        db.migrate().await.unwrap();
+        let user = uuid::Uuid::new_v4();
+        let tag = user.simple().to_string();
+        sqlx::query("INSERT INTO users(id,username,email,password_hash) VALUES($1,$2,$3,'disabled-test-login')")
+            .bind(user).bind(&tag).bind(format!("{tag}@example.invalid"))
+            .execute(db.pool()).await.unwrap();
+        let expires = chrono::Utc::now() + chrono::Duration::days(7);
+        let jti = || uuid::Uuid::new_v4().to_string();
+        let grace = REFRESH_REUSE_GRACE_SECS;
+
+        let active = jti();
+        db.store_refresh_token_jti(&active, user, expires).await.unwrap();
+        assert!(db.refresh_token_usable(&active, grace).await.unwrap());
+        assert!(!db.refresh_token_usable(&jti(), grace).await.unwrap(), "unknown is rejected");
+
+        db.revoke_token(&active, "refresh").await.unwrap();
+        assert!(db.is_token_revoked(&active).await.unwrap());
+        assert!(db.refresh_token_usable(&active, grace).await.unwrap(), "inside the window");
+        assert!(!db.refresh_token_usable(&active, 0).await.unwrap(), "after the window");
+
+        let logged_out = jti();
+        db.store_refresh_token_jti(&logged_out, user, expires).await.unwrap();
+        db.revoke_token(&logged_out, "logout").await.unwrap();
+        assert!(!db.refresh_token_usable(&logged_out, grace).await.unwrap());
+
+        // A logout closes the window of the token its session replaced.
+        db.close_refresh_grace(user, "logout").await.unwrap();
+        assert!(!db.refresh_token_usable(&active, grace).await.unwrap());
+
+        // So does revoking everything (password change or reset).
+        let rotated = jti();
+        db.store_refresh_token_jti(&rotated, user, expires).await.unwrap();
+        db.revoke_token(&rotated, "refresh").await.unwrap();
+        assert!(db.refresh_token_usable(&rotated, grace).await.unwrap());
+        assert_eq!(db.revoke_all_user_tokens(user, "password_changed").await.unwrap(), 1);
+        assert!(!db.refresh_token_usable(&rotated, grace).await.unwrap());
     }
 }
