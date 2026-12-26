@@ -112,6 +112,30 @@ impl Default for DynamicGrpcConfig {
     }
 }
 
+impl DynamicGrpcConfig {
+    /// The configuration of the server `mockforge serve` starts, from the
+    /// `grpc` section of the configuration file.
+    ///
+    /// The directory of the proto files, the overrides, TLS and the passthrough
+    /// target are the ones of the file. Without `proto_dir` there the directory
+    /// is `proto`, and without `tls` there TLS comes from `GRPC_TLS_CERT`,
+    /// `GRPC_TLS_KEY` and `GRPC_TLS_CLIENT_CA` in the environment, as by
+    /// [`Self::default`].
+    pub fn from_config(grpc: &mockforge_core::config::GrpcConfig) -> Self {
+        Self {
+            proto_dir: grpc.proto_dir.clone().unwrap_or_else(|| Self::default().proto_dir),
+            overrides: grpc.overrides.clone(),
+            passthrough: grpc.passthrough.clone(),
+            tls: grpc
+                .tls
+                .as_ref()
+                .map(|tls| GrpcTlsConfig::new(tls.cert_path.clone(), tls.key_path.clone()))
+                .or_else(GrpcTlsConfig::from_env),
+            ..Self::default()
+        }
+    }
+}
+
 /// A registry of discovered gRPC services
 #[derive(Clone)]
 pub struct ServiceRegistry {
@@ -253,6 +277,10 @@ pub async fn discover_services(
 }
 
 /// Start a dynamic gRPC server on the configured bind port
+///
+/// The listener is bound on every interface (`0.0.0.0`). A caller that binds
+/// its own, on the address of its configuration, hands it to
+/// [`start_dynamic_server_with_listener`], as `mockforge serve` does.
 pub async fn start_dynamic_server(
     port: u16,
     config: DynamicGrpcConfig,
@@ -638,8 +666,80 @@ async fn start_grpc_only_server(
 
 #[cfg(test)]
 mod tests {
+    use super::DynamicGrpcConfig;
+    use mockforge_core::config::{GrpcConfig, GrpcOverride, GrpcOverrideResponse, TlsConfig};
+    use std::collections::HashMap;
+    use std::sync::Mutex;
+
     #[test]
     fn test_module_compiles() {
         // Verify this module's types and imports are valid
+    }
+
+    /// The `grpc` section of the configuration file gives the server its
+    /// directory of proto files, its overrides, its TLS and its passthrough
+    /// target. `mockforge serve` passed none of them before.
+    #[test]
+    fn the_configuration_file_gives_the_directory_the_overrides_tls_and_the_target() {
+        let grpc = GrpcConfig {
+            proto_dir: Some("my-protos".to_string()),
+            overrides: vec![GrpcOverride {
+                service: "Greeter".to_string(),
+                method: "SayHello".to_string(),
+                r#match: HashMap::new(),
+                response: GrpcOverrideResponse::default(),
+            }],
+            tls: Some(TlsConfig {
+                cert_path: "server.crt".to_string(),
+                key_path: "server.key".to_string(),
+            }),
+            passthrough: Some("http://localhost:50052".to_string()),
+            ..Default::default()
+        };
+
+        let config = DynamicGrpcConfig::from_config(&grpc);
+        assert_eq!(config.proto_dir, "my-protos");
+        assert_eq!(config.overrides.len(), 1);
+        assert_eq!(config.passthrough.as_deref(), Some("http://localhost:50052"));
+        let tls = config.tls.expect("the TLS of the file");
+        assert_eq!((tls.cert_path.as_str(), tls.key_path.as_str()), ("server.crt", "server.key"));
+        assert_eq!(tls.client_ca_path, None);
+    }
+
+    /// Without a directory or TLS in the file the defaults hold: `proto`, and
+    /// the `GRPC_TLS_*` variables of the environment. TLS in the file wins
+    /// over them.
+    #[test]
+    fn without_them_in_the_file_the_defaults_hold_and_the_file_wins_over_the_environment() {
+        // Only this test sets GRPC_TLS_CERT and GRPC_TLS_KEY.
+        static ENV: Mutex<()> = Mutex::new(());
+        let _held = ENV.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+
+        let bare = DynamicGrpcConfig::from_config(&GrpcConfig::default());
+        assert_eq!(bare.proto_dir, "proto");
+        assert!(bare.overrides.is_empty());
+        assert_eq!(bare.passthrough, None);
+        assert!(bare.tls.is_none());
+
+        std::env::set_var("GRPC_TLS_CERT", "env.crt");
+        std::env::set_var("GRPC_TLS_KEY", "env.key");
+        let from_env = DynamicGrpcConfig::from_config(&GrpcConfig::default());
+        let tls = from_env.tls.expect("TLS from the environment");
+
+        let grpc = GrpcConfig {
+            tls: Some(TlsConfig {
+                cert_path: "file.crt".to_string(),
+                key_path: "file.key".to_string(),
+            }),
+            ..Default::default()
+        };
+        let from_file = DynamicGrpcConfig::from_config(&grpc);
+        std::env::remove_var("GRPC_TLS_CERT");
+        std::env::remove_var("GRPC_TLS_KEY");
+
+        assert_eq!((tls.cert_path.as_str(), tls.key_path.as_str()), ("env.crt", "env.key"));
+        assert_eq!(tls.client_ca_path, None);
+        let tls = from_file.tls.expect("the TLS of the file");
+        assert_eq!((tls.cert_path.as_str(), tls.key_path.as_str()), ("file.crt", "file.key"));
     }
 }

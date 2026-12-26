@@ -592,6 +592,21 @@ pub fn apply_env_overrides(mut config: ServerConfig) -> ServerConfig {
         config.grpc.passthrough = (!target.is_empty()).then(|| target.to_string());
     }
 
+    // The address the server binds. Empty leaves what the configuration file says.
+    if let Ok(host) = std::env::var("MOCKFORGE_GRPC_HOST") {
+        let host = host.trim();
+        if !host.is_empty() {
+            config.grpc.host = host.to_string();
+        }
+    }
+
+    // The directory of the proto files, read when the server starts.
+    // Empty is none, and empty turns a directory of the configuration file off.
+    if let Ok(dir) = std::env::var("MOCKFORGE_PROTO_DIR") {
+        let dir = dir.trim();
+        config.grpc.proto_dir = (!dir.is_empty()).then(|| dir.to_string());
+    }
+
     // MQTT broker overrides
     if let Ok(port) = std::env::var("MOCKFORGE_MQTT_PORT") {
         if let Ok(port_num) = port.parse() {
@@ -1154,6 +1169,31 @@ mod tests {
         std::env::remove_var("MOCKFORGE_GRPC_PASSTHROUGH");
         let from_file = apply_env_overrides(config);
         assert_eq!(from_file.grpc.passthrough.as_deref(), Some("http://localhost:50052"));
+    }
+
+    #[test]
+    fn grpc_host_and_proto_dir_from_the_env_name_what_the_server_uses() {
+        // Only this test touches MOCKFORGE_GRPC_HOST and MOCKFORGE_PROTO_DIR.
+        let mut config = ServerConfig::default();
+        config.grpc.proto_dir = Some("protos".to_string());
+
+        std::env::set_var("MOCKFORGE_GRPC_HOST", " 127.0.0.1 ");
+        std::env::set_var("MOCKFORGE_PROTO_DIR", " my-protos ");
+        let from_env = apply_env_overrides(config.clone());
+        assert_eq!(from_env.grpc.host, "127.0.0.1");
+        assert_eq!(from_env.grpc.proto_dir.as_deref(), Some("my-protos"));
+
+        // Empty leaves the host of the file and turns its directory off.
+        std::env::set_var("MOCKFORGE_GRPC_HOST", "");
+        std::env::set_var("MOCKFORGE_PROTO_DIR", "");
+        let empty = apply_env_overrides(config.clone());
+        assert_eq!(empty.grpc.host, "0.0.0.0");
+        assert_eq!(empty.grpc.proto_dir, None);
+
+        std::env::remove_var("MOCKFORGE_GRPC_HOST");
+        std::env::remove_var("MOCKFORGE_PROTO_DIR");
+        let from_file = apply_env_overrides(config);
+        assert_eq!(from_file.grpc.proto_dir.as_deref(), Some("protos"));
     }
 
     #[test]

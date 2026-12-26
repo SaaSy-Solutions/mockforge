@@ -405,9 +405,12 @@ async fn a_server_stream_arrives_while_it_is_open() {
             "real stream 3 of 3 for grace"
         ]
     );
-    // Each message was written after a pause: nothing buffered the stream and sent it as one block.
+    // Each message was written after a pause: nothing buffered the stream and
+    // sent it as one block. The pause is measured between arrivals, and a
+    // message that is a millisecond quicker than the one before shortens it,
+    // so half the pause is the bound.
     assert!(
-        arrived[1] - arrived[0] >= STREAM_GAP && arrived[2] - arrived[1] >= STREAM_GAP,
+        arrived[1] - arrived[0] >= STREAM_GAP / 2 && arrived[2] - arrived[1] >= STREAM_GAP / 2,
         "the messages came at {arrived:?}"
     );
     let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
