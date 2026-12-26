@@ -65,3 +65,12 @@ describe('cloud snapshot requests', () => {
     expect(networkFetch.mock.calls[1][1].method).toBe('DELETE');
   });
 });
+
+describe('cloud response-trace stub', () => {
+  it('answers "no trace" for a request trace, not an empty trace object', async () => {
+    networkFetch.mockReset();
+    const response = await authenticatedFetch('/__mockforge/api/reality/response-trace/42');
+    expect(await response.json()).toEqual({ success: true, data: null });
+    expect(networkFetch).not.toHaveBeenCalled();
+  });
+});

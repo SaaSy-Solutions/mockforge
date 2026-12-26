@@ -7,6 +7,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from '../ui/Dialog';
+import { isCloudMode } from '../../utils/cloudMode';
 
 /**
  * Response Generation Trace
@@ -70,6 +71,52 @@ interface ResponseGenerationTrace {
   metadata: Record<string, unknown>;
 }
 
+const asArray = <T,>(value: unknown): T[] => (Array.isArray(value) ? (value as T[]) : []);
+
+/**
+ * Read what the trace endpoint returned as a trace, or `null` when no trace
+ * was recorded. The endpoint answers `data: {}` or `data: null` for a request
+ * it has no trace for (the cloud app answers every `/__mockforge/` call that
+ * way), and the view used to read `{}` as a trace and throw on its missing
+ * fields, which took down the whole Logs page.
+ */
+export function normalizeTrace(data: unknown): ResponseGenerationTrace | null {
+  let value = data;
+  if (typeof value === 'string') {
+    try {
+      value = JSON.parse(value);
+    } catch {
+      return null;
+    }
+  }
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const raw = value as Record<string, unknown>;
+  if (typeof raw.response_selection_mode !== 'string') return null;
+  const metadata = raw.metadata;
+  return {
+    ...(raw as unknown as ResponseGenerationTrace),
+    response_selection_mode: raw.response_selection_mode,
+    persona_graph_nodes: asArray(raw.persona_graph_nodes),
+    rules_executed: asArray<ResponseGenerationTrace['rules_executed'][number]>(raw.rules_executed)
+      .map((rule) => ({ ...rule, actions_executed: asArray<string>(rule?.actions_executed) })),
+    template_expansions: asArray(raw.template_expansions),
+    blending_decision: raw.blending_decision && typeof raw.blending_decision === 'object'
+      ? {
+          ...(raw.blending_decision as NonNullable<ResponseGenerationTrace['blending_decision']>),
+          field_decisions: asArray(
+            (raw.blending_decision as Record<string, unknown>).field_decisions,
+          ),
+        }
+      : undefined,
+    schema_validation_diff: Array.isArray(raw.schema_validation_diff)
+      ? raw.schema_validation_diff
+      : undefined,
+    metadata: metadata && typeof metadata === 'object' && !Array.isArray(metadata)
+      ? (metadata as Record<string, unknown>)
+      : {},
+  };
+}
+
 interface ResponseTraceModalProps {
   requestId?: string;
   open: boolean;
@@ -107,15 +154,7 @@ export function ResponseTraceModal({ requestId, open, onOpenChange }: ResponseTr
           throw new Error('Failed to fetch response trace');
         }
         const data = await response.json();
-        if (data.success && data.data) {
-          // Parse JSON string if needed
-          const trace = typeof data.data === 'string'
-            ? JSON.parse(data.data)
-            : data.data;
-          setTraceData(trace);
-        } else {
-          setTraceData(null);
-        }
+        setTraceData(data?.success ? normalizeTrace(data.data) : null);
       } catch (err) {
         setError(err instanceof Error ? err.message : 'Failed to load response trace');
         setTraceData(null);
@@ -404,8 +443,8 @@ export function ResponseTraceModal({ requestId, open, onOpenChange }: ResponseTr
                               </code>
                               <Badge
                                 variant={
-                                  error.error_type.includes('required') ||
-                                  error.error_type.includes('type_mismatch')
+                                  String(error.error_type ?? '').includes('required') ||
+                                  String(error.error_type ?? '').includes('type_mismatch')
                                     ? 'destructive'
                                     : 'secondary'
                                 }
@@ -493,7 +532,12 @@ export function ResponseTraceModal({ requestId, open, onOpenChange }: ResponseTr
 
         {!loading && !error && !traceData && (
           <div className="p-4 text-center text-sm text-muted-foreground">
-            No trace data available for this request. Response generation trace may not be enabled.
+            <p className="font-medium text-foreground">No trace recorded for this request.</p>
+            <p className="mt-1">
+              {isCloudMode()
+                ? 'Hosted mocks log each request but do not record how its response was generated.'
+                : 'Response generation tracing may not be enabled on this server.'}
+            </p>
           </div>
         )}
       </DialogContent>
