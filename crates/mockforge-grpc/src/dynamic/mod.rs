@@ -5,6 +5,7 @@
 //! for different applications and developers.
 
 pub mod http_bridge;
+pub mod passthrough;
 pub mod proto_parser;
 pub mod router;
 pub mod service_generator;
@@ -87,6 +88,10 @@ pub struct DynamicGrpcConfig {
     /// Per-method response overrides. Populated by callers translating from
     /// `mockforge_core::config::GrpcConfig`.
     pub overrides: Vec<mockforge_core::config::GrpcOverride>,
+    /// The real service that calls to methods which are not mocked are sent
+    /// to, such as `http://localhost:50051`. With none, those calls are
+    /// answered with `UNIMPLEMENTED`.
+    pub passthrough: Option<String>,
 }
 
 impl Default for DynamicGrpcConfig {
@@ -96,6 +101,7 @@ impl Default for DynamicGrpcConfig {
             enable_reflection: false,
             excluded_services: Vec::new(),
             overrides: Vec::new(),
+            passthrough: None,
             http_bridge: Some(http_bridge::HttpBridgeConfig {
                 enabled: true,
                 ..Default::default()
@@ -157,6 +163,14 @@ impl ServiceRegistry {
     /// Get the configured override list.
     pub fn overrides(&self) -> &[mockforge_core::config::GrpcOverride] {
         self.overrides.as_ref()
+    }
+
+    /// Whether the proto files hold this method of this service, so that a
+    /// mock answers it.
+    pub fn is_mocked(&self, service_name: &str, method_name: &str) -> bool {
+        self.get(service_name).is_some_and(|service| {
+            service.service().methods.iter().any(|method| method.name == method_name)
+        })
     }
 
     /// Set the descriptor pool (useful when building registry incrementally)
@@ -273,6 +287,20 @@ pub async fn start_dynamic_server_with_listener(
     let registry = discover_services(&config).await?;
     let registry_arc = Arc::new(registry);
 
+    // Connect, lazily, to the real service that takes what is not mocked
+    let passthrough = match config.passthrough.as_deref().map(str::trim) {
+        Some(target) if !target.is_empty() => {
+            let passthrough = passthrough::Passthrough::new(target)
+                .map_err(Box::<dyn std::error::Error + Send + Sync>::from)?;
+            info!(
+                target = passthrough.target(),
+                "Calls to methods that are not mocked go to this passthrough target"
+            );
+            Some(Arc::new(passthrough))
+        }
+        _ => None,
+    };
+
     // Use shared server utilities for consistent address creation
     let addr = listener.local_addr()?;
     info!(
@@ -296,7 +324,8 @@ pub async fn start_dynamic_server_with_listener(
     // Start HTTP server (bridge) if enabled
     // Currently, just start the gRPC server directly
     // HTTP bridge functionality is disabled
-    start_grpc_only_server(listener, &config, registry_arc.clone(), mock_proxy).await?;
+    start_grpc_only_server(listener, &config, registry_arc.clone(), mock_proxy, passthrough)
+        .await?;
 
     // HTTP bridge is disabled, no server handle to wait for
 
@@ -322,6 +351,7 @@ async fn start_grpc_only_server(
     config: &DynamicGrpcConfig,
     registry_arc: Arc<ServiceRegistry>,
     _mock_proxy: MockReflectionProxy,
+    passthrough: Option<Arc<passthrough::Passthrough>>,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     use tonic::transport::{Certificate, Identity, ServerTlsConfig};
 
@@ -549,37 +579,47 @@ async fn start_grpc_only_server(
 
     // Convert to axum router and add dynamic service fallback
     let registry_for_fallback = registry_arc.clone();
+    let passthrough_for_fallback = passthrough;
     let axum_router =
         routes_builder
             .routes()
             .into_axum_router()
             .fallback(move |req: axum::extract::Request| {
                 let registry = registry_for_fallback.clone();
+                let passthrough = passthrough_for_fallback.clone();
                 async move {
                     let path = req.uri().path().to_string();
-                    match router::parse_grpc_path(&path) {
-                        Some((service_name, method_name)) => {
-                            // Collect the request body (limit to 4MB)
-                            let body = axum::body::to_bytes(req.into_body(), 4 * 1024 * 1024)
-                                .await
-                                .unwrap_or_default();
-
-                            match router::handle_dynamic_grpc_request(
-                                &registry,
-                                service_name,
-                                method_name,
-                                body,
-                            )
-                            .await
-                            {
-                                Ok(response) => response,
-                                Err(status) => router::create_grpc_error_response(status),
-                            }
+                    if let Some((service_name, method_name)) = router::parse_grpc_path(&path) {
+                        // A method the proto files do not hold goes to the real service, when one is configured.
+                        if let Some(passthrough) = passthrough
+                            .as_ref()
+                            .filter(|_| !registry.is_mocked(service_name, method_name))
+                        {
+                            debug!(
+                                "gRPC passthrough: {}/{} is not mocked",
+                                service_name, method_name
+                            );
+                            return passthrough.forward(req, service_name, method_name).await;
                         }
-                        None => router::create_grpc_error_response(Status::unimplemented(
-                            "Unknown path",
-                        )),
+
+                        // Collect the request body (limit to 4MB)
+                        let body = axum::body::to_bytes(req.into_body(), 4 * 1024 * 1024)
+                            .await
+                            .unwrap_or_default();
+
+                        return match router::handle_dynamic_grpc_request(
+                            &registry,
+                            service_name,
+                            method_name,
+                            body,
+                        )
+                        .await
+                        {
+                            Ok(response) => response,
+                            Err(status) => router::create_grpc_error_response(status),
+                        };
                     }
+                    router::create_grpc_error_response(Status::unimplemented("Unknown path"))
                 }
             });
 

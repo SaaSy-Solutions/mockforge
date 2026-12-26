@@ -52,6 +52,7 @@ async fn spawn_greeter() -> (String, tokio::task::JoinHandle<()>) {
         http_bridge: None,
         tls: None,
         overrides: vec![],
+        passthrough: None,
     };
     let handle = tokio::spawn(async move {
         mockforge_grpc::start_with_listener(listener, None, config).await.unwrap();

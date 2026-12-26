@@ -102,6 +102,7 @@ grpc:
   # Basic Settings
   port: 50051                             # gRPC server port (default: 50051)
   host: "0.0.0.0"                        # Bind address
+  passthrough: null                      # The real gRPC service for calls to methods that are not mocked, such as "http://localhost:50052"
 
   # Protocol Buffers
   proto_dir: "./proto"                   # Directory containing .proto files

@@ -29,6 +29,7 @@ async fn test_grpc_service_discovery_from_proto_files() {
         http_bridge: None,
         tls: None,
         overrides: vec![],
+        passthrough: None,
     };
 
     let registry = discover_services(&config).await.expect("Service discovery should succeed");
@@ -53,6 +54,7 @@ async fn test_grpc_service_discovery_with_exclusion() {
         http_bridge: None,
         tls: None,
         overrides: vec![],
+        passthrough: None,
     };
 
     let registry = discover_services(&config).await.expect("Service discovery should succeed");
@@ -207,6 +209,7 @@ async fn test_grpc_descriptor_pool_accessible() {
         http_bridge: None,
         tls: None,
         overrides: vec![],
+        passthrough: None,
     };
 
     let registry = discover_services(&config).await.expect("Service discovery should succeed");

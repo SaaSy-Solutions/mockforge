@@ -46,6 +46,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
 
 - `MOCKFORGE_PROTO_DIR`: Directory containing `.proto` files (default: `proto/`)
 - `MOCKFORGE_GRPC_PORT`: gRPC server port (default: `50051`)
+- `MOCKFORGE_GRPC_PASSTHROUGH`: The real gRPC service that calls to methods no proto file holds are sent to, such as `http://localhost:50052`. `mockforge serve` reads it; with none set, those calls are answered with `UNIMPLEMENTED`. When embedding the crate, the same address goes in `DynamicGrpcConfig::passthrough`.
 
 ## Proto File Discovery
 

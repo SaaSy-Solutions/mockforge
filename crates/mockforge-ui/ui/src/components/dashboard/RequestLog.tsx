@@ -11,6 +11,7 @@ import { Badge } from '../ui/DesignSystem';
 import { SkeletonTable } from '../ui/Skeleton';
 import { useApiErrorHandling } from '../../hooks/useErrorHandling';
 import { DataErrorFallback } from '../error/ErrorFallbacks';
+import { callSucceeded, formatStatus, isGrpcCall } from '../../utils/requestLog';
 
 type StatusFamily = 'all' | '2xx' | '4xx' | '5xx';
 
@@ -26,6 +27,12 @@ interface LogEntry {
   error_message?: string;
   fixture_id?: string;
   matched_rule?: string;
+  /** `HTTP`, `WebSocket` or `gRPC`. A gRPC entry carries a gRPC status in `status_code`. */
+  server_type?: string;
+  /** The call was forwarded to a real service instead of being mocked */
+  proxied?: boolean;
+  /** The real service a forwarded call was sent to */
+  passthrough_target?: string;
 }
 
 const methodClass = (m: string) =>
@@ -125,9 +132,16 @@ export function RequestLog() {
       label: 'Path',
       priority: 'high',
       mobileLabel: 'Endpoint',
-      render: (value: unknown) => (
-        <span className="font-mono text-sm text-foreground truncate" title={value as string}>
-          {value as string}
+      render: (value: unknown, row) => (
+        <span className="flex items-center gap-2 min-w-0">
+          <span className="font-mono text-sm text-foreground truncate" title={value as string}>
+            {value as string}
+          </span>
+          {(row as LogEntry).proxied && (
+            <span className="shrink-0" title={(row as LogEntry).passthrough_target}>
+              <Badge variant="info">Proxied</Badge>
+            </span>
+          )}
         </span>
       )
     },
@@ -135,12 +149,16 @@ export function RequestLog() {
       key: 'status_code',
       label: 'Status',
       priority: 'high',
-      render: (value: unknown) => {
+      render: (value: unknown, row) => {
         const statusCode = value as number;
+        const log = row as LogEntry;
+        // A gRPC status is not an HTTP one: OK is 0 and every other code is a failure.
+        const variant = isGrpcCall(log)
+          ? callSucceeded(log) ? 'success' : 'error'
+          : statusCode >= 200 && statusCode < 300 ? 'success' : statusCode >= 400 && statusCode < 500 ? 'warning' : 'error';
         return (
-          <Badge variant={statusCode >= 200 && statusCode < 300 ? 'success' :
-                         statusCode >= 400 && statusCode < 500 ? 'warning' : 'error'}>
-            {statusCode}
+          <Badge variant={variant}>
+            {formatStatus(log)}
           </Badge>
         );
       },

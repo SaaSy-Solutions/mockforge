@@ -731,6 +731,9 @@ impl AdminState {
             headers: HashMap::new(),
             response_size_bytes: 0,
             error_message: error,
+            server_type: None,
+            proxied: false,
+            passthrough_target: None,
         };
 
         logs.push(log_entry);
@@ -1140,7 +1143,7 @@ pub async fn get_dashboard(State(state): State<AdminState>) -> Json<ApiResponse<
                 let endpoint_key = format!("{} {}", log.method, log.path);
                 *requests_by_endpoint.entry(endpoint_key.clone()).or_insert(0) += 1;
 
-                if log.status_code >= 400 {
+                if request_failed(log) {
                     *errors_by_endpoint.entry(endpoint_key.clone()).or_insert(0) += 1;
                 }
 
@@ -1159,22 +1162,7 @@ pub async fn get_dashboard(State(state): State<AdminState>) -> Json<ApiResponse<
             };
 
             // Convert to RequestLog format for admin UI
-            let recent_logs = recent_logs_subset
-                .into_iter()
-                .map(|log| RequestLog {
-                    id: log.id,
-                    timestamp: log.timestamp,
-                    method: log.method,
-                    path: log.path,
-                    status_code: log.status_code,
-                    response_time_ms: log.response_time_ms,
-                    client_ip: log.client_ip,
-                    user_agent: log.user_agent,
-                    headers: redact_sensitive_headers(log.headers),
-                    response_size_bytes: log.response_size_bytes,
-                    error_message: log.error_message,
-                })
-                .collect();
+            let recent_logs = recent_logs_subset.into_iter().map(logged_request).collect();
 
             (recent_logs, calculated_metrics)
         } else {
@@ -1435,6 +1423,38 @@ pub(crate) fn redact_sensitive_headers(
         .collect()
 }
 
+/// A logged request as the admin API shows it: its headers redacted, the
+/// server that took it, and the real service it was forwarded to, if any.
+fn logged_request(log: mockforge_core::request_logger::RequestLogEntry) -> RequestLog {
+    let passthrough_target = log.metadata.get("passthrough_target").cloned();
+    RequestLog {
+        id: log.id,
+        timestamp: log.timestamp,
+        method: log.method,
+        path: log.path,
+        status_code: log.status_code,
+        response_time_ms: log.response_time_ms,
+        client_ip: log.client_ip,
+        user_agent: log.user_agent,
+        headers: redact_sensitive_headers(log.headers),
+        response_size_bytes: log.response_size_bytes,
+        error_message: log.error_message,
+        server_type: Some(log.server_type),
+        proxied: passthrough_target.is_some(),
+        passthrough_target,
+    }
+}
+
+/// Whether a logged request failed. A gRPC status is not an HTTP one: `OK` is
+/// 0 and every other code is a failure.
+fn request_failed(log: &mockforge_core::request_logger::RequestLogEntry) -> bool {
+    if log.server_type == "gRPC" {
+        log.status_code != 0
+    } else {
+        log.status_code >= 400
+    }
+}
+
 /// Mask the `user:password@` part of a URL
 pub(crate) fn redact_url_userinfo(url: &str) -> String {
     let Some(scheme_end) = url.find("://") else {
@@ -1495,19 +1515,7 @@ pub async fn get_logs(
                 }
                 true
             })
-            .map(|log| RequestLog {
-                id: log.id,
-                timestamp: log.timestamp,
-                method: log.method,
-                path: log.path,
-                status_code: log.status_code,
-                response_time_ms: log.response_time_ms,
-                client_ip: log.client_ip,
-                user_agent: log.user_agent,
-                headers: redact_sensitive_headers(log.headers),
-                response_size_bytes: log.response_size_bytes,
-                error_message: log.error_message,
-            })
+            .map(logged_request)
             .collect()
     } else {
         // Fallback to local logs if centralized logger not available
@@ -1593,19 +1601,7 @@ pub async fn logs_sse(
                     // Only include logs from the last X minutes and not yet seen
                     log.timestamp > ttl_cutoff && !seen_ids.contains(&log.id)
                 })
-                .map(|log| RequestLog {
-                    id: log.id,
-                    timestamp: log.timestamp,
-                    method: log.method,
-                    path: log.path,
-                    status_code: log.status_code,
-                    response_time_ms: log.response_time_ms,
-                    client_ip: log.client_ip,
-                    user_agent: log.user_agent,
-                    headers: redact_sensitive_headers(log.headers),
-                    response_size_bytes: log.response_size_bytes,
-                    error_message: log.error_message,
-                })
+                .map(logged_request)
                 .collect();
 
             // Add new log IDs to the seen set
@@ -5314,6 +5310,98 @@ pub async fn clear_import_history(State(state): State<AdminState>) -> Json<ApiRe
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A logged request as a server writes it.
+    fn logged(
+        server_type: &str,
+        status_code: u16,
+        metadata: &[(&str, &str)],
+    ) -> mockforge_core::request_logger::RequestLogEntry {
+        let mut entry = mockforge_core::create_grpc_log_entry(
+            "demo.Service",
+            "Method",
+            status_code,
+            7,
+            None,
+            10,
+            20,
+            None,
+        );
+        entry.server_type = server_type.to_string();
+        for (name, value) in metadata {
+            entry.metadata.insert((*name).to_string(), (*value).to_string());
+        }
+        entry
+    }
+
+    #[test]
+    fn test_a_forwarded_call_is_shown_as_proxied_with_its_target() {
+        let shown =
+            logged_request(logged("gRPC", 0, &[("passthrough_target", "http://localhost:50052")]));
+
+        assert_eq!(shown.server_type.as_deref(), Some("gRPC"));
+        assert!(shown.proxied);
+        assert_eq!(shown.passthrough_target.as_deref(), Some("http://localhost:50052"));
+        assert_eq!(shown.method, "demo.Service/Method");
+        assert_eq!(shown.status_code, 0);
+    }
+
+    #[test]
+    fn test_a_call_that_was_not_forwarded_is_shown_without_the_mark() {
+        let shown = logged_request(logged("HTTP", 200, &[]));
+
+        assert_eq!(shown.server_type.as_deref(), Some("HTTP"));
+        assert!(!shown.proxied);
+        assert_eq!(shown.passthrough_target, None);
+    }
+
+    #[test]
+    fn test_a_grpc_status_fails_unless_it_is_ok() {
+        assert!(!request_failed(&logged("gRPC", 0, &[])));
+        assert!(request_failed(&logged("gRPC", 5, &[])));
+        assert!(request_failed(&logged("gRPC", 14, &[])));
+        // An HTTP status is read by its range, as before.
+        assert!(!request_failed(&logged("HTTP", 302, &[])));
+        assert!(!request_failed(&logged("HTTP", 399, &[])));
+        assert!(request_failed(&logged("HTTP", 400, &[])));
+        assert!(request_failed(&logged("HTTP", 500, &[])));
+    }
+
+    #[tokio::test]
+    async fn test_the_logs_endpoint_answers_with_the_mark_of_a_forwarded_call() {
+        let logger = mockforge_core::init_global_logger(1000);
+        let mut entry = logged("gRPC", 5, &[("passthrough_target", "http://localhost:50052")]);
+        entry.id = "a-forwarded-grpc-call".to_string();
+        logger.log_request(entry).await;
+
+        let http_addr: std::net::SocketAddr = "127.0.0.1:3000".parse().unwrap();
+        let state = AdminState::new(
+            Some(http_addr),
+            None,
+            None,
+            None,
+            true,
+            8080,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+        );
+        let Json(response) = get_logs(State(state), Query(HashMap::new())).await;
+
+        let logs = response.data.expect("the logs");
+        let shown = logs
+            .iter()
+            .find(|log| log.id == "a-forwarded-grpc-call")
+            .expect("the forwarded call is listed");
+        assert_eq!(shown.server_type.as_deref(), Some("gRPC"));
+        assert!(shown.proxied);
+        assert_eq!(shown.passthrough_target.as_deref(), Some("http://localhost:50052"));
+    }
 
     #[test]
     fn test_request_metrics_creation() {

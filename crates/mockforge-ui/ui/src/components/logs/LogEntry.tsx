@@ -1,4 +1,5 @@
 import { cn } from '../../utils/cn';
+import { callSucceeded, formatStatus, isGrpcCall } from '../../utils/requestLog';
 import type { RequestLog } from '../../types';
 
 interface LogEntryProps {
@@ -8,7 +9,12 @@ interface LogEntryProps {
 }
 
 export function LogEntry({ log, isSelected = false, onSelect }: LogEntryProps) {
-  const getStatusColor = (statusCode: number) => {
+  const getStatusColor = (log: RequestLog) => {
+    // A gRPC status is not an HTTP one: OK is 0 and every other code is a failure.
+    if (isGrpcCall(log)) {
+      return callSucceeded(log) ? 'text-success-600 bg-success-50' : 'text-danger-600 bg-danger-50';
+    }
+    const statusCode = log.status_code;
     if (statusCode >= 200 && statusCode < 300) return 'text-success-600 bg-success-50';
     if (statusCode >= 300 && statusCode < 400) return 'text-info-600 bg-info-50';
     if (statusCode >= 400 && statusCode < 500) return 'text-warning-600 bg-warning-50';
@@ -61,14 +67,27 @@ export function LogEntry({ log, isSelected = false, onSelect }: LogEntryProps) {
       </div>
 
       {/* Status Code */}
-      <div className={cn("px-2 py-1 rounded text-xs font-semibold min-w-[50px] text-center", getStatusColor(log.status_code))}>
-        {log.status_code}
+      <div
+        className={cn("px-2 py-1 rounded text-xs font-semibold min-w-[50px] text-center", getStatusColor(log))}
+        title={isGrpcCall(log) ? `gRPC status ${log.status_code}` : undefined}
+      >
+        {formatStatus(log)}
       </div>
 
       {/* Path */}
       <div className="flex-1 truncate text-foreground">
         {log.path}
       </div>
+
+      {/* Forwarded to a real service */}
+      {log.proxied && (
+        <div
+          className="px-2 py-1 rounded text-xs font-semibold whitespace-nowrap text-info-700 bg-info-100"
+          title={log.passthrough_target}
+        >
+          Proxied
+        </div>
+      )}
 
       {/* Response Time */}
       <div className={cn(

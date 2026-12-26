@@ -16,6 +16,9 @@ export const RequestLogSchema = z.object({
   response_size_bytes: z.number(),
   request_size_bytes: z.number().nullable().optional(),
   error_message: z.string().nullable().optional(),
+  server_type: z.string().nullable().optional(),
+  proxied: z.boolean().nullable().optional(),
+  passthrough_target: z.string().nullable().optional(),
 });
 
 export const LogEntrySchema = z.object({

@@ -361,6 +361,14 @@ grpc:
   proto_dir: "my-protos/"
 ```
 
+### `grpc.passthrough` (string, default: none)
+The real gRPC service that calls to methods no proto file holds are sent to, such as `http://localhost:50052`. With none, those calls are answered with `UNIMPLEMENTED`. Methods the proto files hold are mocked either way.
+
+```yaml
+grpc:
+  passthrough: "http://localhost:50052"
+```
+
 ### `grpc.enable_reflection` (boolean, default: true)
 Enable gRPC server reflection for service discovery.
 

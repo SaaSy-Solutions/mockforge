@@ -585,6 +585,13 @@ pub fn apply_env_overrides(mut config: ServerConfig) -> ServerConfig {
         config.grpc.enabled = enabled == "1" || enabled.eq_ignore_ascii_case("true");
     }
 
+    // The real service that takes the calls to methods no proto file holds.
+    // Empty is the default, none, and empty turns a target of the configuration file off.
+    if let Ok(target) = std::env::var("MOCKFORGE_GRPC_PASSTHROUGH") {
+        let target = target.trim();
+        config.grpc.passthrough = (!target.is_empty()).then(|| target.to_string());
+    }
+
     // MQTT broker overrides
     if let Ok(port) = std::env::var("MOCKFORGE_MQTT_PORT") {
         if let Ok(port_num) = port.parse() {
@@ -1128,6 +1135,25 @@ mod tests {
         let cors = config.http.cors.unwrap_or_default();
         assert!(cors.enabled);
         assert_eq!(cors.allowed_origins, vec!["https://a.example", "localhost"]);
+    }
+
+    #[test]
+    fn grpc_passthrough_from_the_env_names_the_target_and_empty_turns_it_off() {
+        // Only this test touches MOCKFORGE_GRPC_PASSTHROUGH.
+        let mut config = ServerConfig::default();
+        config.grpc.passthrough = Some("http://localhost:50052".to_string());
+
+        std::env::set_var("MOCKFORGE_GRPC_PASSTHROUGH", " http://real.example:50051 ");
+        let from_env = apply_env_overrides(config.clone());
+        assert_eq!(from_env.grpc.passthrough.as_deref(), Some("http://real.example:50051"));
+
+        std::env::set_var("MOCKFORGE_GRPC_PASSTHROUGH", "");
+        let turned_off = apply_env_overrides(config.clone());
+        assert_eq!(turned_off.grpc.passthrough, None);
+
+        std::env::remove_var("MOCKFORGE_GRPC_PASSTHROUGH");
+        let from_file = apply_env_overrides(config);
+        assert_eq!(from_file.grpc.passthrough.as_deref(), Some("http://localhost:50052"));
     }
 
     #[test]
