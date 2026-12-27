@@ -448,6 +448,16 @@ jobs:
             fly_limit_tests \
             -- --ignored --nocapture --test-threads=1
 
+      # Capture retention (Dana, day 9): each org's request logs are purged at
+      # its effective log_retention_days, quota overrides included.
+      - name: Verify capture retention follows each org's limit
+        env:
+          TEST_DATABASE_URL: ${{ env.DATABASE_URL }}
+        run: |
+          cargo test --locked -p mockforge-registry-server --lib \
+            runtime_observability_retention::db_tests \
+            -- --ignored --nocapture --test-threads=1
+
       - name: Tear down Postgres + MinIO
         if: always()
         run: |

@@ -225,7 +225,7 @@ async fn main() -> Result<()> {
     workers::osv_sync::start_osv_sync_worker(state.clone());
     workers::runtime_logs_retention::start_runtime_logs_retention_worker(db.pool().clone());
     workers::runtime_observability_retention::start_runtime_observability_retention_worker(
-        db.pool().clone(),
+        state.clone(),
     );
     workers::usage_threshold_checker::start_usage_threshold_checker(state.clone());
     workers::fly_spend_alert::start_fly_spend_alert_worker(state.clone());
