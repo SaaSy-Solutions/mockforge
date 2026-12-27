@@ -167,4 +167,18 @@ ignore = [
     # Retire this once bergshamra-keys and nkeys release on the 3.x line, and
     # the crates here take those releases: the tree above goes empty.
     { id = "RUSTSEC-2026-0620", reason = "curve25519-dalek 4.1.3 AVX-512 scalar-multiplication bug: 4.x has no fix (5.1.0 is, and the 5.0.0 copy is bumped to it); the backend is compiled only by a nightly build, and every build here is the pinned stable toolchain; the copy comes through ed25519-dalek 2.2 and x25519-dalek 2.0.1, which bergshamra-keys 0.12.0 and nkeys 0.4.5 require and no release of theirs is off yet (nkeys through async-nats); the crates of this workspace are on ed25519-dalek 3" },
+
+    # zbus 5.14.0: a message with an unknown header field can cut a program off
+    # from D-Bus (published 2026-12-26, medium; fixed in 6.9.0, and 5.x has no
+    # fix). It reaches only mockforge-desktop, the Tauri app (publish = false,
+    # never shipped to crates.io), through tauri-plugin-notification 2.8.1
+    # (directly and through notify-rust) and tauri-plugin-opener 2.7.3. Those are
+    # the latest 2.x releases, and they ask for zbus ^5; only the 3.0 alphas move to
+    # zbus 6. No published crate and no server or CLI binary links zbus.
+    # Re-verify with:
+    #
+    #   cargo tree -i zbus@5.14.0 -e all --workspace
+    #
+    # Retire this when the desktop app moves to Tauri plugins on zbus 6.
+    { id = "RUSTSEC-2026-0724", reason = "zbus 5.14.0 D-Bus header-field DoS: 5.x has no fix (6.9.0 is); reaches only mockforge-desktop (publish = false) through tauri-plugin-notification 2.8.1, notify-rust and tauri-plugin-opener 2.7.3, the latest 2.x releases, which require zbus ^5; no published crate or server/CLI binary links zbus" },
 ]
