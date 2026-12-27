@@ -622,6 +622,10 @@ pub struct RedeployRequest {
     /// Turn enforcement of the spec's declared credentials on or off. Omitted
     /// keeps the stored choice, which is off for mocks older than the setting.
     pub enforce_auth: Option<bool>,
+    /// Turn stateful CRUD on or off. Omitted keeps the stored choice, which
+    /// is off for mocks older than the setting. Stored rows are kept when it
+    /// is turned off; the state reset endpoint clears them.
+    pub stateful: Option<bool>,
     /// Service route hash written when the redeploy was rebuilt from a
     /// service. Internal only: clients cannot supply it in the request body.
     #[serde(skip)]
@@ -734,14 +738,16 @@ pub async fn redeploy_deployment(
         )));
     }
 
-    // A change that only flips enforce_auth leaves the spec alone, so it must
-    // not load the spec again: an unreachable URL would fail the mock and an
-    // edited document would change its responses without the owner asking.
+    // A change that only flips enforce_auth or stateful leaves the spec
+    // alone, so it must not load the spec again: an unreachable URL would
+    // fail the mock and an edited document would change its responses
+    // without the owner asking.
     let auth_only = is_auth_only(&request);
     let in_place = auth_only && applies_auth_in_place(&deployment);
-    if let (true, Some(enforce)) = (in_place, request.enforce_auth) {
+    if in_place {
         let mut candidate = deployment.clone();
-        candidate.enforce_auth = enforce;
+        candidate.enforce_auth = request.enforce_auth.unwrap_or(candidate.enforce_auth);
+        candidate.stateful = request.stateful.unwrap_or(candidate.stateful);
         crate::deployment::local_runtime::validate(&candidate).map_err(ApiError::InvalidRequest)?;
     }
 
@@ -763,7 +769,8 @@ pub async fn redeploy_deployment(
             "id": deployment_id,
             "status": "active",
             "enforce_auth": request.enforce_auth,
-            "message": "Auth enforcement updated"
+            "stateful": request.stateful,
+            "message": "Settings updated"
         })));
     }
 
@@ -888,9 +895,10 @@ pub async fn redeploy_deployment(
     })))
 }
 
-/// Whether a redeploy request changes only `enforce_auth`.
+/// Whether a redeploy request changes only settings the shared runtime reads
+/// per request (`enforce_auth`, `stateful`).
 fn is_auth_only(request: &RedeployRequest) -> bool {
-    request.enforce_auth.is_some()
+    (request.enforce_auth.is_some() || request.stateful.is_some())
         && request.config_json.is_none()
         && request.openapi_spec_url.is_none()
         && request.service_revision.is_none()
@@ -943,6 +951,7 @@ async fn apply_redeploy_update(
         && request.openapi_spec_url.is_none()
         && request.service_revision.is_none()
         && request.enforce_auth.is_none()
+        && request.stateful.is_none()
     {
         return Ok(());
     }
@@ -972,13 +981,26 @@ async fn apply_redeploy_update(
         param_count += 1;
         query.push_str(&format!(", enforce_auth = ${}", param_count));
     }
+    if request.stateful.is_some() {
+        param_count += 1;
+        query.push_str(&format!(", stateful = ${}", param_count));
+    }
     param_count += 1;
     query.push_str(&format!(" WHERE id = ${} AND deleted_at IS NULL", param_count));
 
-    let change = request
-        .enforce_auth
-        .filter(|new| *new != deployment.enforce_auth)
-        .map(|new| enforce_auth_change(deployment, actor.user_id, new));
+    let changes: Vec<EnforceAuthChange> = [
+        request
+            .enforce_auth
+            .filter(|new| *new != deployment.enforce_auth)
+            .map(|new| enforce_auth_change(deployment, actor.user_id, new)),
+        request
+            .stateful
+            .filter(|new| *new != deployment.stateful)
+            .map(|new| stateful_change(deployment, actor.user_id, new)),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
     let deployment_id = deployment.id;
     let org_id = deployment.org_id;
     let name = deployment.name.clone();
@@ -986,6 +1008,7 @@ async fn apply_redeploy_update(
     let openapi_spec_url = request.openapi_spec_url.clone();
     let service_revision = request.service_revision.clone();
     let enforce_auth = request.enforce_auth;
+    let stateful = request.stateful;
 
     // #832: run under the org GUC so the hosted_mocks RLS policy scopes this
     // UPDATE-by-id to the caller's org even though the WHERE omits org_id.
@@ -1004,11 +1027,14 @@ async fn apply_redeploy_update(
             if let Some(enforce) = enforce_auth {
                 q = q.bind(enforce);
             }
+            if let Some(stateful) = stateful {
+                q = q.bind(stateful);
+            }
             let updated = q.bind(deployment_id).execute(&mut **tx).await?.rows_affected();
             if updated != 1 {
                 return Err(ApiError::InvalidRequest("Deployment not found".to_string()));
             }
-            if let Some(change) = change {
+            for change in changes {
                 crate::models::AuditLog::create(
                     tx,
                     org_id,
@@ -1038,6 +1064,23 @@ async fn apply_redeploy_update(
 struct EnforceAuthChange {
     message: &'static str,
     metadata: serde_json::Value,
+}
+
+fn stateful_change(deployment: &HostedMock, actor: Uuid, new: bool) -> EnforceAuthChange {
+    EnforceAuthChange {
+        message: if new {
+            "Stateful CRUD turned on"
+        } else {
+            "Stateful CRUD turned off"
+        },
+        metadata: serde_json::json!({
+            "deployment_id": deployment.id,
+            "field": "stateful",
+            "old": deployment.stateful,
+            "new": new,
+            "actor_user_id": actor,
+        }),
+    }
 }
 
 fn enforce_auth_change(deployment: &HostedMock, actor: Uuid, new: bool) -> EnforceAuthChange {
@@ -1111,6 +1154,7 @@ pub async fn redeploy_deployment_from_service(
             config_json: Some(config_json),
             openapi_spec_url: None,
             enforce_auth: None,
+            stateful: None,
             service_revision: Some(service_revision),
         })),
     )
@@ -1219,6 +1263,33 @@ mod enforce_auth_change_tests {
         assert!(!is_auth_only(&with_config));
     }
 
+    #[test]
+    fn a_lone_stateful_change_is_applied_in_place_like_auth() {
+        let stateful = RedeployRequest {
+            stateful: Some(true),
+            ..RedeployRequest::default()
+        };
+        assert!(is_auth_only(&stateful));
+        let with_config = RedeployRequest {
+            config_json: Some(serde_json::json!({})),
+            ..stateful
+        };
+        assert!(!is_auth_only(&with_config));
+    }
+
+    #[test]
+    fn stateful_change_records_old_new_and_actor() {
+        let mock = shared_mock_with_snapshot();
+        let actor = Uuid::new_v4();
+        let change = stateful_change(&mock, actor, true);
+        assert_eq!(change.message, "Stateful CRUD turned on");
+        assert_eq!(change.metadata["field"], "stateful");
+        assert_eq!(change.metadata["old"], false);
+        assert_eq!(change.metadata["new"], true);
+        assert_eq!(change.metadata["actor_user_id"], serde_json::json!(actor));
+        assert_eq!(stateful_change(&mock, actor, false).message, "Stateful CRUD turned off");
+    }
+
     #[tokio::test]
     async fn auth_change_applies_to_the_deployed_snapshot_without_fetching() {
         let mock = shared_mock_with_snapshot();
@@ -1316,6 +1387,28 @@ mod enforce_auth_change_tests {
         .await
         .unwrap();
         assert_eq!(events, 1);
+
+        // A mock older than stateful mode can turn it on without a redeploy.
+        let stateful_on = RedeployRequest {
+            stateful: Some(true),
+            ..RedeployRequest::default()
+        };
+        apply_redeploy_update(pool, &mock, &stateful_on, actor()).await.unwrap();
+        let (stored_stateful, stored_auth): (bool, bool) =
+            sqlx::query_as("SELECT stateful, enforce_auth FROM hosted_mocks WHERE id=$1")
+                .bind(mock.id)
+                .fetch_one(db.pool())
+                .await
+                .unwrap();
+        assert!(stored_stateful && stored_auth, "only the named setting changes");
+        let stateful_audits: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM audit_logs WHERE org_id=$1 AND metadata->>'field'='stateful'",
+        )
+        .bind(org)
+        .fetch_one(db.pool())
+        .await
+        .unwrap();
+        assert_eq!(stateful_audits, 1);
 
         // A soft-deleted row is not updated and leaves no audit entry.
         sqlx::query("UPDATE hosted_mocks SET deleted_at=NOW() WHERE id=$1")
