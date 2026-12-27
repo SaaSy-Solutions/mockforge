@@ -29,6 +29,20 @@ let pendingRefresh: { generation: number; promise: Promise<void> } | null = null
 
 let tokenRefreshInterval: ReturnType<typeof setInterval> | null = null;
 
+/** Name of the Web Lock that makes refreshes single-flight across tabs. */
+export const REFRESH_LOCK_NAME = 'mockforge-auth-refresh';
+
+/**
+ * Run a refresh while holding a browser-wide lock, so this origin's tabs never
+ * present the same refresh cookie at the same time. Browsers without the Web
+ * Locks API run it directly.
+ */
+function withCrossTabRefreshLock<T>(refresh: () => Promise<T>): Promise<T> {
+  const locks = typeof navigator !== 'undefined' ? navigator.locks : undefined;
+  if (!locks?.request) return refresh();
+  return locks.request(REFRESH_LOCK_NAME, { mode: 'exclusive' }, () => refresh()) as Promise<T>;
+}
+
 export const useAuthStore = create<AuthStore>()(
   persist(
     (set, get) => ({
@@ -96,8 +110,11 @@ export const useAuthStore = create<AuthStore>()(
             // jar always holds the newest token, while this tab's copy goes
             // stale as soon as another tab rotates it, and presenting a stale
             // token signed every tab out.
-            const response = await authApi.refreshToken(
-              authApi.isCloud() ? undefined : refreshToken ?? undefined);
+            // One refresh at a time across this browser's tabs: concurrent
+            // tabs presenting the same cookie would look like token reuse to
+            // the server and end the session everywhere.
+            const response = await withCrossTabRefreshLock(() => authApi.refreshToken(
+              authApi.isCloud() ? undefined : refreshToken ?? undefined));
             if (generation !== authGeneration) return;
             const parsedUser = parseToken(response.token).user;
             const currentUser = get().user;
@@ -128,12 +145,21 @@ export const useAuthStore = create<AuthStore>()(
               logger.warn('Token refresh failed; keeping the current session', error);
               throw error;
             }
-            logger.error('Token refresh failed', error);
             const hadSession = current.isAuthenticated || !!current.user;
-            const ending = get().logout();
-            if (hadSession) {
-              set({ sessionEndedReason: rejected ? SESSION_EXPIRED_MESSAGE : SESSION_UNREACHABLE_MESSAGE });
+            if (!rejected) {
+              // The server could not be reached (network, 408, 429 or 5xx)
+              // and there is no usable access token, e.g. on a reload. Sign out
+              // here only: a server logout would revoke a cookie that is still
+              // valid, so the next reload can restore the session.
+              logger.warn('Token refresh failed; the session could not be restored', error);
+              get().stopTokenRefresh();
+              set({ user: null, token: null, refreshToken: null, isAuthenticated: false,
+                isLoading: false, sessionEndedReason: hadSession ? SESSION_UNREACHABLE_MESSAGE : null });
+              throw error;
             }
+            logger.error('Token refresh failed', error);
+            const ending = get().logout();
+            if (hadSession) set({ sessionEndedReason: SESSION_EXPIRED_MESSAGE });
             await ending;
             throw error;
           }

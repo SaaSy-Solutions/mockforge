@@ -5,7 +5,7 @@
 import { renderHook, act } from '@testing-library/react';
 import { describe, it, expect, beforeEach, vi, afterEach } from 'vitest';
 import { logger } from '@/utils/logger';
-import { useAuthStore } from '../useAuthStore';
+import { REFRESH_LOCK_NAME, useAuthStore } from '../useAuthStore';
 import { authApi } from '../../services/authApi';
 import type { User } from '../../types';
 import { AuthRequestError, SESSION_EXPIRED_MESSAGE, SESSION_UNREACHABLE_MESSAGE } from '../../services/authSession';
@@ -545,6 +545,8 @@ describe('useAuthStore', () => {
     expect(useAuthStore.getState()).toMatchObject({
       isAuthenticated: false, sessionEndedReason: SESSION_UNREACHABLE_MESSAGE,
     });
+    // The cookie may still be valid: no server logout may revoke it.
+    expect(authApi.logout).not.toHaveBeenCalled();
   });
 
   it('says the session expired when a remembered user has no refresh cookie left', async () => {
@@ -567,5 +569,68 @@ describe('useAuthStore', () => {
     useAuthStore.setState({ sessionEndedReason: SESSION_EXPIRED_MESSAGE });
     await useAuthStore.getState().logout();
     expect(useAuthStore.getState().sessionEndedReason).toBeNull();
+  });
+  it('keeps an active session through a rate limit or a timeout on refresh', async () => {
+    await useAuthStore.getState().login('admin', 'admin123');
+    const token = useAuthStore.getState().token;
+    for (const status of [429, 408]) {
+      vi.mocked(authApi.refreshToken).mockRejectedValueOnce(new AuthRequestError('Too many requests', status));
+      await expect(useAuthStore.getState().refreshTokenAction()).rejects.toThrow();
+    }
+    expect(useAuthStore.getState()).toMatchObject({ isAuthenticated: true, token, sessionEndedReason: null });
+    expect(authApi.logout).not.toHaveBeenCalled();
+  });
+
+  it('does not revoke the cookie when a reload is rate limited or the server errors', async () => {
+    vi.mocked(authApi.isCloud).mockReturnValue(true);
+    for (const status of [429, 503]) {
+      vi.mocked(fetch).mockResolvedValueOnce(new Response('{}', { status: 401 }));
+      useAuthStore.setState({ user: { id: 'admin-001', username: 'admin', email: 'a@x', role: 'admin' } });
+      vi.mocked(authApi.refreshToken).mockRejectedValueOnce(new AuthRequestError('busy', status));
+      await useAuthStore.getState().checkAuth();
+      expect(useAuthStore.getState()).toMatchObject({
+        isAuthenticated: false, sessionEndedReason: SESSION_UNREACHABLE_MESSAGE,
+      });
+    }
+    expect(authApi.logout).not.toHaveBeenCalled();
+  });
+
+  it('refreshes inside a browser-wide lock so tabs never present the cookie together', async () => {
+    vi.mocked(authApi.isCloud).mockReturnValue(true);
+    await useAuthStore.getState().login('admin', 'admin123');
+    let release!: () => void;
+    const held = new Promise<void>(done => { release = done; });
+    const queue: Array<() => Promise<unknown>> = [];
+    let busy = false;
+    const request = vi.fn((name: string, _options: unknown, callback: () => Promise<unknown>) => {
+      expect(name).toBe(REFRESH_LOCK_NAME);
+      return new Promise((resolve, reject) => {
+        const run = async () => {
+          busy = true;
+          try { resolve(await callback()); } catch (e) { reject(e); } finally {
+            busy = false;
+            const next = queue.shift();
+            if (next) void next();
+          }
+        };
+        if (busy) queue.push(run); else void run();
+      });
+    });
+    vi.stubGlobal('navigator', { ...navigator, locks: { request } });
+    try {
+      // Another tab holds the lock for its own refresh.
+      const otherTab = request(REFRESH_LOCK_NAME, {}, () => held);
+      const refresh = useAuthStore.getState().refreshTokenAction();
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(authApi.refreshToken).not.toHaveBeenCalled();
+      release();
+      await otherTab;
+      await refresh;
+      expect(authApi.refreshToken).toHaveBeenCalledTimes(1);
+      expect(request).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

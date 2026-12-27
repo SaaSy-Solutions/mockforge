@@ -1,10 +1,24 @@
--- A refresh token that its own rotation just revoked may be exchanged ONE
--- more time inside the reuse grace window (handlers/auth.rs, refresh_token),
--- so a reload that raced the rotation keeps its session. grace_used_at records
--- that one exchange; a second presentation is treated as token theft and
--- revokes every refresh token of the user.
+-- Refresh-token families and the one grace re-issue (handlers/auth.rs,
+-- refresh_token; database.rs, exchange_refresh_token).
+--
+-- family_id    every token of one sign-in session; a rotation inherits it.
+--              NULL on rows written before this migration, which are read as
+--              COALESCE(family_id, jti), i.e. each its own family.
+-- replaced_by  the successor a rotation created. A just-rotated token replayed
+--              inside the grace window re-issues THIS successor, so a session
+--              never forks into two live chains.
+-- grace_used_at the one grace re-issue a rotated token gets; a second replay
+--              is treated as theft and revokes every token of the user.
+-- reuse_reported_at  rate-limits the security event a reused token records.
 --
 -- token_revocations is user-scoped auth data that pre-auth flows read by
 -- user, and is deliberately left without RLS (see 20250101000087), so the new
--- column needs no policy.
-ALTER TABLE token_revocations ADD COLUMN IF NOT EXISTS grace_used_at TIMESTAMPTZ;
+-- columns need no policy.
+ALTER TABLE token_revocations
+    ADD COLUMN IF NOT EXISTS family_id VARCHAR(36),
+    ADD COLUMN IF NOT EXISTS replaced_by VARCHAR(36),
+    ADD COLUMN IF NOT EXISTS grace_used_at TIMESTAMPTZ,
+    ADD COLUMN IF NOT EXISTS reuse_reported_at TIMESTAMPTZ;
+
+CREATE INDEX IF NOT EXISTS idx_token_revocations_user_family
+    ON token_revocations (user_id, family_id);
