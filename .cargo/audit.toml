@@ -50,4 +50,7 @@ ignore = [
     # (bergshamra-keys and nkeys only); the backend is compiled only by a
     # nightly build, and the 5.0.0 copy is bumped to 5.1.0. See root audit.toml.
     "RUSTSEC-2026-0620",
+    # zbus 5.14.0 through the Tauri plugins of mockforge-desktop only
+    # (publish = false); 5.x has no fix. See root audit.toml.
+    "RUSTSEC-2026-0724",
 ]
