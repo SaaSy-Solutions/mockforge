@@ -5,8 +5,56 @@ use sqlx::{postgres::PgPoolOptions, Connection, PgPool};
 
 /// How long a refresh token stays exchangeable after a refresh rotated it.
 /// Long enough for a reload or a second tab that raced the rotation, short
-/// enough that a copied token is of little use. See `refresh_token_usable`.
+/// enough that a copied token is of little use. See `Database::exchange_refresh_token`.
 pub const REFRESH_REUSE_GRACE_SECS: i64 = 30;
+
+/// What presenting a refresh token did (`Database::exchange_refresh_token`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RefreshExchange {
+    /// An active token, now rotated; the new pair is stored.
+    Rotated,
+    /// Rotated moments ago and not replayed before: its one grace exchange.
+    GraceUsed,
+    /// A rotated token presented again: every refresh token of the user is
+    /// revoked and a suspicious-activity event is recorded.
+    ReuseDetected,
+    /// Revoked for another reason, unknown, or another user's token.
+    Rejected,
+}
+
+/// Who presented a refresh token, for the security event a reuse records.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct RefreshContext<'a> {
+    /// The user's organization, so the event shows in its security log.
+    pub org_id: Option<uuid::Uuid>,
+    pub ip_address: Option<&'a str>,
+    pub user_agent: Option<&'a str>,
+}
+
+/// Revoke every refresh token of a user that can still be exchanged: active
+/// ones, and rotated ones still inside their grace window.
+async fn revoke_all_refresh_tokens(
+    executor: impl sqlx::PgExecutor<'_>,
+    user_id: uuid::Uuid,
+    reason: &str,
+) -> sqlx::Result<u64> {
+    let result = sqlx::query(
+        r#"
+        UPDATE token_revocations
+        SET revoked_at = NOW(), revocation_reason = $2
+        WHERE user_id = $1
+          AND (revoked_at IS NULL
+               OR (revocation_reason = 'refresh'
+                   AND revoked_at > NOW() - make_interval(secs => $3::double precision)))
+        "#,
+    )
+    .bind(user_id)
+    .bind(reason)
+    .bind(REFRESH_REUSE_GRACE_SECS)
+    .execute(executor)
+    .await?;
+    Ok(result.rows_affected())
+}
 
 #[derive(Clone, Debug)]
 pub struct Database {
@@ -430,30 +478,115 @@ impl Database {
         }
     }
 
-    /// Whether a refresh token JTI may still be exchanged: active, or rotated
-    /// by a refresh less than `grace_secs` ago.
+    /// Exchange a presented refresh token for the new pair's JTI, in one
+    /// transaction, and say what the presentation was.
     ///
     /// Rotation is one-time, but a browser can present the token it just
     /// rotated: a page reloaded while its refresh was in flight never stores
-    /// the new cookie, and two tabs can refresh at the same moment. Without a
-    /// grace window that second request was rejected and signed the user out
-    /// with no warning. Only a refresh rotation gets the window; a token
-    /// revoked by logout, a password change or an admin stays rejected.
-    pub async fn refresh_token_usable(&self, jti: &str, grace_secs: i64) -> Result<bool> {
-        let usable: Option<bool> = sqlx::query_scalar(
-            r#"
-            SELECT revoked_at IS NULL
-                OR (revocation_reason = 'refresh'
-                    AND revoked_at > NOW() - make_interval(secs => $2::double precision))
-            FROM token_revocations WHERE jti = $1
-            "#,
+    /// the new cookie, and two tabs can refresh at the same moment. So a token
+    /// its own rotation revoked less than `grace_secs` ago may be exchanged
+    /// exactly once more. The claim on that one use is a guarded UPDATE, so of
+    /// two concurrent replays only one gets it.
+    ///
+    /// Any other presentation of a rotated token (after the window, a second
+    /// time inside it, or after a reuse already revoked it) is treated as a
+    /// stolen token: every refresh
+    /// token of the user is revoked and a suspicious-activity event recorded,
+    /// in the same transaction. A token revoked for another reason (logout,
+    /// password change, admin), an unknown one or another user's is rejected.
+    ///
+    /// The new JTI is stored only when the exchange is allowed, and in the
+    /// same transaction, so a pair is never issued without its record.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn exchange_refresh_token(
+        &self,
+        old_jti: &str,
+        user_id: uuid::Uuid,
+        new_jti: &str,
+        new_expires_at: chrono::DateTime<chrono::Utc>,
+        grace_secs: i64,
+        context: &RefreshContext<'_>,
+    ) -> Result<RefreshExchange> {
+        let mut tx = self.pool.begin().await?;
+        let rotated: Option<String> = sqlx::query_scalar(
+            "UPDATE token_revocations SET revoked_at = NOW(), revocation_reason = 'refresh' \
+             WHERE jti = $1 AND user_id = $2 AND revoked_at IS NULL RETURNING jti",
         )
-        .bind(jti)
-        .bind(grace_secs)
-        .fetch_optional(&self.pool)
+        .bind(old_jti)
+        .bind(user_id)
+        .fetch_optional(&mut *tx)
         .await?;
-        // Unknown tokens are rejected.
-        Ok(usable.unwrap_or(false))
+        let outcome = if rotated.is_some() {
+            RefreshExchange::Rotated
+        } else {
+            let grace: Option<String> = sqlx::query_scalar(
+                "UPDATE token_revocations SET grace_used_at = NOW() \
+                 WHERE jti = $1 AND user_id = $2 AND revocation_reason = 'refresh' \
+                   AND grace_used_at IS NULL \
+                   AND revoked_at > NOW() - make_interval(secs => $3::double precision) \
+                 RETURNING jti",
+            )
+            .bind(old_jti)
+            .bind(user_id)
+            .bind(grace_secs)
+            .fetch_optional(&mut *tx)
+            .await?;
+            if grace.is_some() {
+                RefreshExchange::GraceUsed
+            } else {
+                let reason: Option<Option<String>> = sqlx::query_scalar(
+                    "SELECT revocation_reason FROM token_revocations WHERE jti = $1 AND user_id = $2",
+                )
+                .bind(old_jti)
+                .bind(user_id)
+                .fetch_optional(&mut *tx)
+                .await?;
+                // `reuse_detected`: a concurrent or earlier replay already
+                // revoked everything; this one is reuse too.
+                if matches!(reason.flatten().as_deref(), Some("refresh" | "reuse_detected")) {
+                    RefreshExchange::ReuseDetected
+                } else {
+                    RefreshExchange::Rejected
+                }
+            }
+        };
+        match outcome {
+            RefreshExchange::Rotated | RefreshExchange::GraceUsed => {
+                sqlx::query(
+                    "INSERT INTO token_revocations (jti, user_id, expires_at) VALUES ($1, $2, $3)",
+                )
+                .bind(new_jti)
+                .bind(user_id)
+                .bind(new_expires_at)
+                .execute(&mut *tx)
+                .await?;
+            }
+            RefreshExchange::ReuseDetected => {
+                let revoked =
+                    revoke_all_refresh_tokens(&mut *tx, user_id, "reuse_detected").await?;
+                crate::models::SuspiciousActivity::create(
+                    &mut *tx,
+                    context.org_id,
+                    Some(user_id),
+                    crate::models::SuspiciousActivityType::AccountTakeoverAttempt,
+                    "high",
+                    "A rotated refresh token was presented again; every refresh token of the \
+                     user was revoked"
+                        .to_string(),
+                    Some(serde_json::json!({
+                        "event": "refresh_token_reuse",
+                        "jti": old_jti,
+                        "revoked_tokens": revoked,
+                    })),
+                    context.ip_address,
+                    context.user_agent,
+                )
+                .await?;
+            }
+            RefreshExchange::Rejected => {}
+        }
+        tx.commit().await?;
+        Ok(outcome)
     }
 
     /// Close the reuse grace window of a user's recently rotated refresh
@@ -493,23 +626,7 @@ impl Database {
 
     /// Revoke all refresh tokens for a user (called on password change, security events)
     pub async fn revoke_all_user_tokens(&self, user_id: uuid::Uuid, reason: &str) -> Result<u64> {
-        let result = sqlx::query(
-            r#"
-            UPDATE token_revocations
-            SET revoked_at = NOW(), revocation_reason = $2
-            WHERE user_id = $1
-              AND (revoked_at IS NULL
-                   OR (revocation_reason = 'refresh'
-                       AND revoked_at > NOW() - make_interval(secs => $3::double precision)))
-            "#,
-        )
-        .bind(user_id)
-        .bind(reason)
-        .bind(REFRESH_REUSE_GRACE_SECS)
-        .execute(&self.pool)
-        .await?;
-
-        Ok(result.rows_affected())
+        Ok(revoke_all_refresh_tokens(&self.pool, user_id, reason).await?)
     }
 
     /// Clean up expired token revocation records (for maintenance)
@@ -818,50 +935,196 @@ mod tests {
         assert!(result.is_ok());
     }
 
-    /// A refresh token its own rotation revoked a moment ago stays usable for
-    /// the grace window, so a reload that raced the rotation keeps the
-    /// session. Logout, password and admin revocations never get the window.
-    #[tokio::test]
-    #[ignore = "requires an isolated PostgreSQL database (TEST_DATABASE_URL)"]
-    async fn a_just_rotated_refresh_token_is_usable_only_within_the_grace_window() {
+    /// The test database, migrated, and a fresh user in it.
+    async fn refresh_test_db() -> (Database, uuid::Uuid) {
         let db = Database::connect(&std::env::var("TEST_DATABASE_URL").expect("owned DB"))
             .await
             .unwrap();
         db.migrate().await.unwrap();
+        let user = new_user(&db).await;
+        (db, user)
+    }
+
+    async fn new_user(db: &Database) -> uuid::Uuid {
         let user = uuid::Uuid::new_v4();
         let tag = user.simple().to_string();
         sqlx::query("INSERT INTO users(id,username,email,password_hash) VALUES($1,$2,$3,'disabled-test-login')")
             .bind(user).bind(&tag).bind(format!("{tag}@example.invalid"))
             .execute(db.pool()).await.unwrap();
-        let expires = chrono::Utc::now() + chrono::Duration::days(7);
-        let jti = || uuid::Uuid::new_v4().to_string();
-        let grace = REFRESH_REUSE_GRACE_SECS;
+        user
+    }
 
-        let active = jti();
-        db.store_refresh_token_jti(&active, user, expires).await.unwrap();
-        assert!(db.refresh_token_usable(&active, grace).await.unwrap());
-        assert!(!db.refresh_token_usable(&jti(), grace).await.unwrap(), "unknown is rejected");
+    fn new_jti() -> String {
+        uuid::Uuid::new_v4().to_string()
+    }
 
-        db.revoke_token(&active, "refresh").await.unwrap();
-        assert!(db.is_token_revoked(&active).await.unwrap());
-        assert!(db.refresh_token_usable(&active, grace).await.unwrap(), "inside the window");
-        assert!(!db.refresh_token_usable(&active, 0).await.unwrap(), "after the window");
+    fn week() -> chrono::DateTime<chrono::Utc> {
+        chrono::Utc::now() + chrono::Duration::days(7)
+    }
 
-        let logged_out = jti();
-        db.store_refresh_token_jti(&logged_out, user, expires).await.unwrap();
+    /// Present `jti` with the production grace window (or `grace`), issuing
+    /// `next` when the exchange is allowed.
+    async fn present(
+        db: &Database,
+        user: uuid::Uuid,
+        jti: &str,
+        next: &str,
+        grace: i64,
+    ) -> RefreshExchange {
+        let context = RefreshContext {
+            org_id: None,
+            ip_address: Some("203.0.113.9"),
+            user_agent: Some("test"),
+        };
+        db.exchange_refresh_token(jti, user, next, week(), grace, &context)
+            .await
+            .unwrap()
+    }
+
+    async fn active(db: &Database, jti: &str) -> bool {
+        sqlx::query_scalar::<_, bool>(
+            "SELECT revoked_at IS NULL FROM token_revocations WHERE jti=$1",
+        )
+        .bind(jti)
+        .fetch_optional(db.pool())
+        .await
+        .unwrap()
+        .unwrap_or(false)
+    }
+
+    async fn reuse_events(db: &Database, user: uuid::Uuid) -> i64 {
+        sqlx::query_scalar(
+            "SELECT COUNT(*) FROM suspicious_activities WHERE user_id=$1 \
+             AND activity_type='account_takeover_attempt' AND metadata->>'event'='refresh_token_reuse'",
+        )
+        .bind(user)
+        .fetch_one(db.pool())
+        .await
+        .unwrap()
+    }
+
+    const GRACE: i64 = REFRESH_REUSE_GRACE_SECS;
+
+    /// A just-rotated token may be exchanged once more inside the window
+    /// (a reload that raced the rotation keeps its session).
+    #[tokio::test]
+    #[ignore = "requires an isolated PostgreSQL database (TEST_DATABASE_URL)"]
+    async fn a_rotated_refresh_token_gets_exactly_one_grace_exchange() {
+        let (db, user) = refresh_test_db().await;
+        let (a, b, c) = (new_jti(), new_jti(), new_jti());
+        db.store_refresh_token_jti(&a, user, week()).await.unwrap();
+
+        assert_eq!(present(&db, user, &a, &b, GRACE).await, RefreshExchange::Rotated);
+        assert!(!active(&db, &a).await && active(&db, &b).await);
+        assert_eq!(present(&db, user, &a, &c, GRACE).await, RefreshExchange::GraceUsed);
+        assert!(active(&db, &b).await && active(&db, &c).await, "both sessions keep working");
+        assert_eq!(reuse_events(&db, user).await, 0);
+    }
+
+    /// A second replay inside the window is theft: every refresh token of the
+    /// user is revoked, an event is recorded, and nothing new is issued.
+    #[tokio::test]
+    #[ignore = "requires an isolated PostgreSQL database (TEST_DATABASE_URL)"]
+    async fn a_second_grace_replay_revokes_every_token_and_records_an_event() {
+        let (db, user) = refresh_test_db().await;
+        let (a, b, c, d) = (new_jti(), new_jti(), new_jti(), new_jti());
+        db.store_refresh_token_jti(&a, user, week()).await.unwrap();
+        present(&db, user, &a, &b, GRACE).await;
+        assert_eq!(present(&db, user, &a, &c, GRACE).await, RefreshExchange::GraceUsed);
+
+        assert_eq!(present(&db, user, &a, &d, GRACE).await, RefreshExchange::ReuseDetected);
+        for jti in [&b, &c, &d] {
+            assert!(!active(&db, jti).await, "{jti} must not work after reuse");
+        }
+        let reason: Option<String> =
+            sqlx::query_scalar("SELECT revocation_reason FROM token_revocations WHERE jti=$1")
+                .bind(&b)
+                .fetch_one(db.pool())
+                .await
+                .unwrap();
+        assert_eq!(reason.as_deref(), Some("reuse_detected"));
+        assert_eq!(reuse_events(&db, user).await, 1);
+
+        // Replaying it again is still reuse, with its own event.
+        assert_eq!(present(&db, user, &a, &new_jti(), GRACE).await, RefreshExchange::ReuseDetected);
+        assert_eq!(reuse_events(&db, user).await, 2);
+    }
+
+    /// A rotated token presented after the window is theft too.
+    #[tokio::test]
+    #[ignore = "requires an isolated PostgreSQL database (TEST_DATABASE_URL)"]
+    async fn a_rotated_token_presented_after_the_window_revokes_every_token() {
+        let (db, user) = refresh_test_db().await;
+        let (a, b, c) = (new_jti(), new_jti(), new_jti());
+        db.store_refresh_token_jti(&a, user, week()).await.unwrap();
+        present(&db, user, &a, &b, GRACE).await;
+
+        // A zero-second window: the rotation is already outside it.
+        assert_eq!(present(&db, user, &a, &c, 0).await, RefreshExchange::ReuseDetected);
+        assert!(!active(&db, &b).await && !active(&db, &c).await);
+        assert_eq!(reuse_events(&db, user).await, 1);
+    }
+
+    /// Of concurrent replays of one rotated token, exactly one gets the grace
+    /// exchange; the rest are reuse.
+    #[tokio::test]
+    #[ignore = "requires an isolated PostgreSQL database (TEST_DATABASE_URL)"]
+    async fn concurrent_replays_get_exactly_one_grace_exchange() {
+        let (db, user) = refresh_test_db().await;
+        let (a, b) = (new_jti(), new_jti());
+        db.store_refresh_token_jti(&a, user, week()).await.unwrap();
+        present(&db, user, &a, &b, GRACE).await;
+
+        let nexts: Vec<String> = (0..8).map(|_| new_jti()).collect();
+        let outcomes = futures_util::future::join_all(
+            nexts.iter().map(|next| present(&db, user, &a, next, GRACE)),
+        )
+        .await;
+        let graced = outcomes.iter().filter(|o| **o == RefreshExchange::GraceUsed).count();
+        let reused = outcomes.iter().filter(|o| **o == RefreshExchange::ReuseDetected).count();
+        assert_eq!((graced, reused), (1, 7), "{outcomes:?}");
+    }
+
+    /// Tokens revoked for other reasons, unknown tokens and another user's
+    /// tokens are rejected without the reuse response; logout and revoke-all
+    /// close a grace window.
+    #[tokio::test]
+    #[ignore = "requires an isolated PostgreSQL database (TEST_DATABASE_URL)"]
+    async fn other_revocations_are_rejected_and_close_the_grace_window() {
+        let (db, user) = refresh_test_db().await;
+        let other = new_user(&db).await;
+
+        let logged_out = new_jti();
+        db.store_refresh_token_jti(&logged_out, user, week()).await.unwrap();
         db.revoke_token(&logged_out, "logout").await.unwrap();
-        assert!(!db.refresh_token_usable(&logged_out, grace).await.unwrap());
+        assert_eq!(
+            present(&db, user, &logged_out, &new_jti(), GRACE).await,
+            RefreshExchange::Rejected
+        );
+        assert_eq!(
+            present(&db, user, &new_jti(), &new_jti(), GRACE).await,
+            RefreshExchange::Rejected
+        );
 
-        // A logout closes the window of the token its session replaced.
+        let theirs = new_jti();
+        db.store_refresh_token_jti(&theirs, other, week()).await.unwrap();
+        assert_eq!(present(&db, user, &theirs, &new_jti(), GRACE).await, RefreshExchange::Rejected);
+        assert!(active(&db, &theirs).await, "a token is never rotated by another user");
+
+        // Logout closes the predecessor's window; the replay is then rejected.
+        let (a, b) = (new_jti(), new_jti());
+        db.store_refresh_token_jti(&a, user, week()).await.unwrap();
+        present(&db, user, &a, &b, GRACE).await;
         db.close_refresh_grace(user, "logout").await.unwrap();
-        assert!(!db.refresh_token_usable(&active, grace).await.unwrap());
+        assert_eq!(present(&db, user, &a, &new_jti(), GRACE).await, RefreshExchange::Rejected);
 
         // So does revoking everything (password change or reset).
-        let rotated = jti();
-        db.store_refresh_token_jti(&rotated, user, expires).await.unwrap();
-        db.revoke_token(&rotated, "refresh").await.unwrap();
-        assert!(db.refresh_token_usable(&rotated, grace).await.unwrap());
-        assert_eq!(db.revoke_all_user_tokens(user, "password_changed").await.unwrap(), 1);
-        assert!(!db.refresh_token_usable(&rotated, grace).await.unwrap());
+        let (c, d) = (new_jti(), new_jti());
+        db.store_refresh_token_jti(&c, user, week()).await.unwrap();
+        present(&db, user, &c, &d, GRACE).await;
+        // b and d are active, c is inside its window; `a` was closed by logout.
+        assert_eq!(db.revoke_all_user_tokens(user, "password_changed").await.unwrap(), 3);
+        assert_eq!(present(&db, user, &c, &new_jti(), GRACE).await, RefreshExchange::Rejected);
+        assert_eq!(reuse_events(&db, user).await, 0);
     }
 }
