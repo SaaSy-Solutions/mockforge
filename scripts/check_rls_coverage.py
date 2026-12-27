@@ -180,6 +180,7 @@ ELEVATED_ALLOWLIST = {
     "store/postgres.rs::record_audit_event": "append-only audit write, explicit org_id, must not be droppable",
     "store/postgres.rs::record_feature_usage": "append-only telemetry write, explicit org_id, must not be droppable",
     "store/postgres.rs::record_suspicious_activity": "append-only security telemetry, often pre-auth with no org",
+    "database.rs::exchange_refresh_token": "refresh-token reuse: the revoke-all and its append-only security event commit in one owner-pool transaction, before any org is bound (token_revocations is user-scoped)",
     "platform_signing.rs::audited_begin_handover": "append-only audit of a platform-operator action",
     "platform_signing.rs::audited_retire_old": "append-only audit of a platform-operator action",
     "platform_signing.rs::audited_emergency_revoke": "append-only audit of a platform-operator action",

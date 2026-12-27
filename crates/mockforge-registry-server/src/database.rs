@@ -507,7 +507,11 @@ impl Database {
         grace_secs: i64,
         context: &RefreshContext<'_>,
     ) -> Result<RefreshExchange> {
-        let mut tx = self.pool.begin().await?;
+        // The owner pool: token_revocations is user-scoped (no RLS), and the
+        // reuse event is pre-org security telemetry like
+        // `record_suspicious_activity`. Both must commit with the revocation.
+        let owner_pool = &self.pool;
+        let mut tx = owner_pool.begin().await?;
         let rotated: Option<String> = sqlx::query_scalar(
             "UPDATE token_revocations SET revoked_at = NOW(), revocation_reason = 'refresh' \
              WHERE jti = $1 AND user_id = $2 AND revoked_at IS NULL RETURNING jti",
