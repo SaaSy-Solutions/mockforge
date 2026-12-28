@@ -1,0 +1,89 @@
+[
+  {
+    "id": "48213",
+    "timestamp": "2026-12-28T14:05:11.482913Z",
+    "method": "POST",
+    "path": "/claims",
+    "status_code": 201,
+    "response_time_ms": 38,
+    "client_ip": "203.0.113.24",
+    "user_agent": "curl/8.5.0",
+    "headers": {
+      "content-type": "application/json",
+      "user-agent": "curl/8.5.0"
+    },
+    "response_size_bytes": 412
+  },
+  {
+    "id": "48212",
+    "timestamp": "2026-12-28T13:58:40Z",
+    "method": "GET",
+    "path": "/claims/c-1042",
+    "status_code": 200,
+    "response_time_ms": 12,
+    "client_ip": "203.0.113.24",
+    "headers": {},
+    "response_size_bytes": 288
+  },
+  {
+    "id": "48207",
+    "timestamp": "2026-12-28T09:17:03.000120Z",
+    "method": "GET",
+    "path": "/claims?status=open",
+    "status_code": 404,
+    "response_time_ms": 0,
+    "headers": {
+      "Accept": "*/*",
+      "User-Agent": "PostmanRuntime/7.43.0"
+    },
+    "user_agent": "PostmanRuntime/7.43.0",
+    "response_size_bytes": 0
+  },
+  {
+    "id": "48199",
+    "timestamp": "2026-12-27T22:41:55.900Z",
+    "method": "DELETE",
+    "path": "/claims/c-0999",
+    "status_code": 0,
+    "response_time_ms": 0,
+    "headers": {},
+    "response_size_bytes": 0
+  },
+  {
+    "id": "47731",
+    "timestamp": "2026-12-26T18:30:00Z",
+    "method": "PATCH",
+    "path": "/claims/c-0815",
+    "status_code": 500,
+    "response_time_ms": 2004,
+    "client_ip": "198.51.100.7",
+    "headers": {
+      "user-agent": ""
+    },
+    "response_size_bytes": 57
+  },
+  {
+    "id": "47730",
+    "timestamp": "2026-12-26T18:29:12Z",
+    "method": "GET",
+    "path": "/claims",
+    "status_code": 200,
+    "response_time_ms": 21,
+    "client_ip": "198.51.100.7",
+    "user_agent": "Mozilla/5.0",
+    "headers": {
+      "user-agent": "Mozilla/5.0"
+    },
+    "response_size_bytes": 1930
+  },
+  {
+    "id": "47722",
+    "timestamp": "2026-12-26T16:02:47Z",
+    "method": "OPTIONS",
+    "path": "/claims",
+    "status_code": 204,
+    "response_time_ms": 3,
+    "headers": {},
+    "response_size_bytes": 0
+  }
+]

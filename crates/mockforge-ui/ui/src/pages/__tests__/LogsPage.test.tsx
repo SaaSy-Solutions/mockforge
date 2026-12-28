@@ -55,7 +55,7 @@ vi.mock('../../hooks/useApi', () => ({
     error: null,
     refetch: vi.fn(),
   })),
-  useLogRetentionDays: vi.fn(() => undefined),
+  useLogWindow: vi.fn(() => undefined),
 }));
 
 // LogsPage filters by `logPrefs.defaultTimeRange` (default 24h). The fixture
@@ -92,7 +92,7 @@ describe('LogsPage', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     prefs.defaultTimeRange = 0;
-    vi.mocked(apiHooks.useLogRetentionDays).mockReturnValue(undefined);
+    vi.mocked(apiHooks.useLogWindow).mockReturnValue(undefined);
     vi.mocked(apiHooks.useLogs).mockReturnValue({
       data: mockLogs,
       isLoading: false,
@@ -316,7 +316,7 @@ describe('LogsPage', () => {
     // Display limit should reset when filters change
     expect(screen.queryByText(/Show more logs/)).not.toBeInTheDocument();
   });
-  it('heads the list with the total loaded, not the number on screen', () => {
+  it('heads the list with the number loaded, not the number on screen', () => {
     // Dana's day 7: 18 loaded, 7 within the 24h preference. The header said 7.
     const now = Date.now();
     const recent = Array.from({ length: 7 }, (_, i) => ({
@@ -341,8 +341,8 @@ describe('LogsPage', () => {
 
     render(<LogsPage />, { wrapper: createWrapper() });
 
-    expect(screen.getByText('Request Logs (18)')).toBeInTheDocument();
-    expect(screen.queryByText('Request Logs (7)')).not.toBeInTheDocument();
+    expect(screen.getByText('Request Logs (18 listed)')).toBeInTheDocument();
+    expect(screen.queryByText('Request Logs (7 listed)')).not.toBeInTheDocument();
     expect(
       screen.getByText(
         'Showing 7 of 18 loaded requests • 11 older than 24h hidden by your time-range preference',
@@ -354,7 +354,7 @@ describe('LogsPage', () => {
     render(<LogsPage />, { wrapper: createWrapper() });
     fireEvent.change(screen.getAllByRole('combobox')[1], { target: { value: '2xx' } });
 
-    expect(screen.getByText('Request Logs (3)')).toBeInTheDocument();
+    expect(screen.getByText('Request Logs (3 listed)')).toBeInTheDocument();
     expect(
       screen.getByText('Showing 1 of 3 loaded requests • 2 hidden by the status filter'),
     ).toBeInTheDocument();
@@ -364,7 +364,7 @@ describe('LogsPage', () => {
   // The registry prunes captured requests past the plan's log retention
   // window while billing keeps counting them; the page did not say so.
   it('says how long the plan keeps request logs and that billing still counts older ones', () => {
-    vi.mocked(apiHooks.useLogRetentionDays).mockReturnValue(1);
+    vi.mocked(apiHooks.useLogWindow).mockReturnValue({ retentionDays: 1 });
     render(<LogsPage />, { wrapper: createWrapper() });
 
     expect(screen.getByTestId('log-retention-notice')).toHaveTextContent(
@@ -388,7 +388,7 @@ describe('LogsPage', () => {
 
     render(<LogsPage />, { wrapper: createWrapper() });
 
-    expect(screen.getByText('Request Logs (100+)')).toBeInTheDocument();
+    expect(screen.getByText('Request Logs (100+ listed)')).toBeInTheDocument();
     expect(
       screen.getByText('Showing 100 of 100 loaded requests • only the newest 100 were fetched'),
     ).toBeInTheDocument();
@@ -398,7 +398,7 @@ describe('LogsPage', () => {
 
   it('does not offer older requests when the server sent less than a full page', () => {
     render(<LogsPage />, { wrapper: createWrapper() });
-    expect(screen.getByText('Request Logs (3)')).toBeInTheDocument();
+    expect(screen.getByText('Request Logs (3 listed)')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /Load older requests/ })).not.toBeInTheDocument();
   });
 });
