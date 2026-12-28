@@ -5,10 +5,18 @@ import type { User, AuthState, AuthActions } from '../types';
 import { authApi } from '../services/authApi';
 import { saveUserProfile } from '../services/userProfile';
 import { hydrateUserFromServer, readCookieUser } from '../services/authUser';
-import { isMissingRefreshCookie, resolveRefreshedUser } from '../services/authSession';
+import {
+  isMissingRefreshCookie, isRejectedRefresh, resolveRefreshedUser,
+  SESSION_EXPIRED_MESSAGE, SESSION_UNREACHABLE_MESSAGE,
+} from '../services/authSession';
 import { parseToken, setAuthToken, clearAuthToken } from '../services/tokenStorage';
 
 interface AuthStore extends AuthState, AuthActions {
+  /**
+   * Why the session ended without the user signing out, shown on the sign-in
+   * form. Null after an explicit sign-out or a new sign-in.
+   */
+  sessionEndedReason: string | null;
   checkAuth: () => Promise<void>;
   checkTokenExpiry: () => boolean;
   startTokenRefresh: () => void;
@@ -21,6 +29,20 @@ let pendingRefresh: { generation: number; promise: Promise<void> } | null = null
 
 let tokenRefreshInterval: ReturnType<typeof setInterval> | null = null;
 
+/** Name of the Web Lock that makes refreshes single-flight across tabs. */
+export const REFRESH_LOCK_NAME = 'mockforge-auth-refresh';
+
+/**
+ * Run a refresh while holding a browser-wide lock, so this origin's tabs never
+ * present the same refresh cookie at the same time. Browsers without the Web
+ * Locks API run it directly.
+ */
+function withCrossTabRefreshLock<T>(refresh: () => Promise<T>): Promise<T> {
+  const locks = typeof navigator !== 'undefined' ? navigator.locks : undefined;
+  if (!locks?.request) return refresh();
+  return locks.request(REFRESH_LOCK_NAME, { mode: 'exclusive' }, () => refresh()) as Promise<T>;
+}
+
 export const useAuthStore = create<AuthStore>()(
   persist(
     (set, get) => ({
@@ -29,6 +51,7 @@ export const useAuthStore = create<AuthStore>()(
       refreshToken: null,
       isAuthenticated: false,
       isLoading: false,
+      sessionEndedReason: null,
 
       login: async (username: string, password: string) => {
         const generation = ++authGeneration;
@@ -47,6 +70,7 @@ export const useAuthStore = create<AuthStore>()(
             refreshToken: response.refresh_token,
             isAuthenticated: true,
             isLoading: false,
+            sessionEndedReason: null,
           });
 
           // Cloud login response and JWT lack role/is_verified/email; hydrate
@@ -70,7 +94,7 @@ export const useAuthStore = create<AuthStore>()(
         get().stopTokenRefresh();
         // Clear immediately; a delayed logout response must not clear a new login.
         set({ user: null, token: null, refreshToken: null,
-          isAuthenticated: false, isLoading: false });
+          isAuthenticated: false, isLoading: false, sessionEndedReason: null });
         await authApi.logout();
       },
 
@@ -82,8 +106,15 @@ export const useAuthStore = create<AuthStore>()(
 
         const promise = (async () => {
           try {
-            // Cloud can restore from the HttpOnly refresh cookie after a reload.
-            const response = await authApi.refreshToken(refreshToken ?? undefined);
+            // Cloud refreshes with the HttpOnly refresh cookie only. The cookie
+            // jar always holds the newest token, while this tab's copy goes
+            // stale as soon as another tab rotates it, and presenting a stale
+            // token signed every tab out.
+            // One refresh at a time across this browser's tabs: concurrent
+            // tabs presenting the same cookie would look like token reuse to
+            // the server and end the session everywhere.
+            const response = await withCrossTabRefreshLock(() => authApi.refreshToken(
+              authApi.isCloud() ? undefined : refreshToken ?? undefined));
             if (generation !== authGeneration) return;
             const parsedUser = parseToken(response.token).user;
             const currentUser = get().user;
@@ -101,12 +132,35 @@ export const useAuthStore = create<AuthStore>()(
             if (isMissingRefreshCookie(current, error)) {
               // A fresh browser has no refresh cookie. This is a normal signed-out
               // state, and must not emit an error or send a server logout request.
+              // A remembered user means the cookie lapsed: say so.
               get().stopTokenRefresh();
-              set({ user: null, isAuthenticated: false, isLoading: false });
+              set({ user: null, isAuthenticated: false, isLoading: false,
+                sessionEndedReason: current.user ? SESSION_EXPIRED_MESSAGE : null });
               return;
             }
+            const rejected = isRejectedRefresh(error);
+            if (!rejected && current.token && parseToken(current.token).user) {
+              // The server could not be reached, but the access token is still
+              // good: keep the user signed in and try again later.
+              logger.warn('Token refresh failed; keeping the current session', error);
+              throw error;
+            }
+            const hadSession = current.isAuthenticated || !!current.user;
+            if (!rejected) {
+              // The server could not be reached (network, 408, 429 or 5xx)
+              // and there is no usable access token, e.g. on a reload. Sign out
+              // here only: a server logout would revoke a cookie that is still
+              // valid, so the next reload can restore the session.
+              logger.warn('Token refresh failed; the session could not be restored', error);
+              get().stopTokenRefresh();
+              set({ user: null, token: null, refreshToken: null, isAuthenticated: false,
+                isLoading: false, sessionEndedReason: hadSession ? SESSION_UNREACHABLE_MESSAGE : null });
+              throw error;
+            }
             logger.error('Token refresh failed', error);
-            await get().logout();
+            const ending = get().logout();
+            if (hadSession) set({ sessionEndedReason: SESSION_EXPIRED_MESSAGE });
+            await ending;
             throw error;
           }
         })();
@@ -214,6 +268,7 @@ export const useAuthStore = create<AuthStore>()(
           refreshToken: refreshToken || null,
           isAuthenticated: true,
           isLoading: false,
+          sessionEndedReason: null,
         });
         // Start token refresh
         get().startTokenRefresh();
@@ -229,7 +284,8 @@ export const useAuthStore = create<AuthStore>()(
         tokenRefreshInterval = setInterval(async () => {
           const { token, refreshToken: refresh, isAuthenticated } = get();
 
-          if (isAuthenticated && token && refresh) {
+          // Cloud refreshes from the HttpOnly cookie, so it needs no token copy.
+          if (isAuthenticated && token && (refresh || authApi.isCloud())) {
             try {
               const { expiresAt } = parseToken(token);
               const timeUntilExpiry = expiresAt ? (expiresAt - Date.now()) / 1000 : 0;
@@ -239,8 +295,8 @@ export const useAuthStore = create<AuthStore>()(
                 await get().refreshTokenAction();
               }
             } catch {
-              // A rejected refresh already clears the session.
-              if (get().token === token && get().isAuthenticated) void get().logout();
+              // refreshTokenAction ends a rejected session itself and keeps
+              // one it only failed to reach the server for.
             }
           }
         }, 60000); // Check every minute

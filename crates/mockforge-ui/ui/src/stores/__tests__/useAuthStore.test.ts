@@ -5,9 +5,10 @@
 import { renderHook, act } from '@testing-library/react';
 import { describe, it, expect, beforeEach, vi, afterEach } from 'vitest';
 import { logger } from '@/utils/logger';
-import { useAuthStore } from '../useAuthStore';
+import { REFRESH_LOCK_NAME, useAuthStore } from '../useAuthStore';
 import { authApi } from '../../services/authApi';
 import type { User } from '../../types';
+import { AuthRequestError, SESSION_EXPIRED_MESSAGE, SESSION_UNREACHABLE_MESSAGE } from '../../services/authSession';
 
 vi.mock('../../services/authApi', () => ({
   authApi: {
@@ -44,6 +45,7 @@ describe('useAuthStore', () => {
       isLoading: false,
       token: null,
       refreshToken: null,
+      sessionEndedReason: null,
     });
 
     // Clear localStorage
@@ -498,4 +500,137 @@ describe('useAuthStore', () => {
     expect(authApi.logout).not.toHaveBeenCalled();
   });
 
+  it('refreshes a cloud session with the shared cookie, not this tab\'s token copy', async () => {
+    vi.mocked(authApi.isCloud).mockReturnValue(true);
+    await useAuthStore.getState().login('admin', 'admin123');
+    expect(useAuthStore.getState().refreshToken).toBeTruthy();
+    await useAuthStore.getState().refreshTokenAction();
+    expect(authApi.refreshToken).toHaveBeenLastCalledWith(undefined);
+  });
+
+  it('still sends the stored refresh token outside cloud mode', async () => {
+    await useAuthStore.getState().login('admin', 'admin123');
+    const stored = useAuthStore.getState().refreshToken;
+    await useAuthStore.getState().refreshTokenAction();
+    expect(authApi.refreshToken).toHaveBeenLastCalledWith(stored);
+  });
+
+  it('tells a signed-in user their session expired when the refresh is rejected', async () => {
+    await useAuthStore.getState().login('admin', 'admin123');
+    vi.mocked(authApi.refreshToken).mockRejectedValueOnce(
+      new AuthRequestError('Refresh token has been revoked', 400));
+    await expect(useAuthStore.getState().refreshTokenAction()).rejects.toThrow();
+    expect(useAuthStore.getState()).toMatchObject({
+      isAuthenticated: false, token: null, sessionEndedReason: SESSION_EXPIRED_MESSAGE,
+    });
+  });
+
+  it('keeps an active session when the refresh only fails to reach the server', async () => {
+    await useAuthStore.getState().login('admin', 'admin123');
+    const token = useAuthStore.getState().token;
+    vi.mocked(authApi.refreshToken).mockRejectedValueOnce(new TypeError('Failed to fetch'));
+    await expect(useAuthStore.getState().refreshTokenAction()).rejects.toThrow();
+    vi.mocked(authApi.refreshToken).mockRejectedValueOnce(new AuthRequestError('Bad gateway', 502));
+    await expect(useAuthStore.getState().refreshTokenAction()).rejects.toThrow();
+    expect(useAuthStore.getState()).toMatchObject({ isAuthenticated: true, token, sessionEndedReason: null });
+    expect(authApi.logout).not.toHaveBeenCalled();
+  });
+
+  it('explains a reload that cannot reach the server to restore the session', async () => {
+    vi.mocked(authApi.isCloud).mockReturnValue(true);
+    vi.mocked(fetch).mockResolvedValueOnce(new Response('{}', { status: 401 }));
+    useAuthStore.setState({ user: { id: 'admin-001', username: 'admin', email: 'a@x', role: 'admin' } });
+    vi.mocked(authApi.refreshToken).mockRejectedValueOnce(new TypeError('Failed to fetch'));
+    await useAuthStore.getState().checkAuth();
+    expect(useAuthStore.getState()).toMatchObject({
+      isAuthenticated: false, sessionEndedReason: SESSION_UNREACHABLE_MESSAGE,
+    });
+    // The cookie may still be valid: no server logout may revoke it.
+    expect(authApi.logout).not.toHaveBeenCalled();
+  });
+
+  it('says the session expired when a remembered user has no refresh cookie left', async () => {
+    vi.mocked(authApi.isCloud).mockReturnValue(true);
+    vi.mocked(fetch).mockResolvedValueOnce(new Response('{}', { status: 401 }));
+    useAuthStore.setState({ user: { id: 'admin-001', username: 'admin', email: 'a@x', role: 'admin' } });
+    vi.mocked(authApi.refreshToken).mockRejectedValueOnce(
+      new AuthRequestError('Missing refresh token', 400));
+    await useAuthStore.getState().checkAuth();
+    expect(useAuthStore.getState()).toMatchObject({
+      user: null, isAuthenticated: false, sessionEndedReason: SESSION_EXPIRED_MESSAGE,
+    });
+    expect(authApi.logout).not.toHaveBeenCalled();
+  });
+
+  it('clears the notice on an explicit sign-out and on the next sign-in', async () => {
+    useAuthStore.setState({ sessionEndedReason: SESSION_EXPIRED_MESSAGE });
+    await useAuthStore.getState().login('admin', 'admin123');
+    expect(useAuthStore.getState().sessionEndedReason).toBeNull();
+    useAuthStore.setState({ sessionEndedReason: SESSION_EXPIRED_MESSAGE });
+    await useAuthStore.getState().logout();
+    expect(useAuthStore.getState().sessionEndedReason).toBeNull();
+  });
+  it('keeps an active session through a rate limit or a timeout on refresh', async () => {
+    await useAuthStore.getState().login('admin', 'admin123');
+    const token = useAuthStore.getState().token;
+    for (const status of [429, 408]) {
+      vi.mocked(authApi.refreshToken).mockRejectedValueOnce(new AuthRequestError('Too many requests', status));
+      await expect(useAuthStore.getState().refreshTokenAction()).rejects.toThrow();
+    }
+    expect(useAuthStore.getState()).toMatchObject({ isAuthenticated: true, token, sessionEndedReason: null });
+    expect(authApi.logout).not.toHaveBeenCalled();
+  });
+
+  it('does not revoke the cookie when a reload is rate limited or the server errors', async () => {
+    vi.mocked(authApi.isCloud).mockReturnValue(true);
+    for (const status of [429, 503]) {
+      vi.mocked(fetch).mockResolvedValueOnce(new Response('{}', { status: 401 }));
+      useAuthStore.setState({ user: { id: 'admin-001', username: 'admin', email: 'a@x', role: 'admin' } });
+      vi.mocked(authApi.refreshToken).mockRejectedValueOnce(new AuthRequestError('busy', status));
+      await useAuthStore.getState().checkAuth();
+      expect(useAuthStore.getState()).toMatchObject({
+        isAuthenticated: false, sessionEndedReason: SESSION_UNREACHABLE_MESSAGE,
+      });
+    }
+    expect(authApi.logout).not.toHaveBeenCalled();
+  });
+
+  it('refreshes inside a browser-wide lock so tabs never present the cookie together', async () => {
+    vi.mocked(authApi.isCloud).mockReturnValue(true);
+    await useAuthStore.getState().login('admin', 'admin123');
+    let release!: () => void;
+    const held = new Promise<void>(done => { release = done; });
+    const queue: Array<() => Promise<unknown>> = [];
+    let busy = false;
+    const request = vi.fn((name: string, _options: unknown, callback: () => Promise<unknown>) => {
+      expect(name).toBe(REFRESH_LOCK_NAME);
+      return new Promise((resolve, reject) => {
+        const run = async () => {
+          busy = true;
+          try { resolve(await callback()); } catch (e) { reject(e); } finally {
+            busy = false;
+            const next = queue.shift();
+            if (next) void next();
+          }
+        };
+        if (busy) queue.push(run); else void run();
+      });
+    });
+    vi.stubGlobal('navigator', { ...navigator, locks: { request } });
+    try {
+      // Another tab holds the lock for its own refresh.
+      const otherTab = request(REFRESH_LOCK_NAME, {}, () => held);
+      const refresh = useAuthStore.getState().refreshTokenAction();
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(authApi.refreshToken).not.toHaveBeenCalled();
+      release();
+      await otherTab;
+      await refresh;
+      expect(authApi.refreshToken).toHaveBeenCalledTimes(1);
+      expect(request).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });

@@ -4,6 +4,7 @@
 
 import type { User } from '../types';
 import { apiErrorMessage } from '@/utils/errorHandling';
+import { AuthRequestError } from './authSession';
 import { isCloudMode } from '../utils/cloudMode';
 import { getAuthToken } from './tokenStorage';
 
@@ -58,7 +59,8 @@ class AuthApiService {
 
     if (!response.ok) {
       const errorData = await response.json().catch(() => ({ error: 'Unknown error' }));
-      throw new Error(apiErrorMessage(response, errorData, `HTTP error! status: ${response.status}`));
+      throw new AuthRequestError(
+        apiErrorMessage(response, errorData, `HTTP error! status: ${response.status}`), response.status);
     }
 
     if (this.cloud) {

@@ -165,6 +165,43 @@ pub fn create_token_pair(user_id: &str, secret: &str) -> Result<(TokenPair, Stri
     ))
 }
 
+/// Sign a token pair whose refresh token carries a given `jti` and expiry.
+///
+/// Refresh rotation decides the successor's id before signing: a new id for
+/// a rotation, or the existing successor's id (and its original expiry) when
+/// a just-rotated token is replayed inside its grace window, so the replay
+/// rejoins the one chain instead of starting a second one.
+pub fn create_token_pair_for_jti(
+    user_id: &str,
+    secret: &str,
+    jti: &str,
+    refresh_expires_at: i64,
+) -> Result<TokenPair> {
+    let access_token = create_access_token(user_id, secret)?;
+    let now = Utc::now();
+    let claims = Claims {
+        sub: user_id.to_string(),
+        exp: refresh_expires_at as usize,
+        iat: now.timestamp() as usize,
+        iss: get_jwt_issuer().to_string(),
+        aud: get_jwt_audience().to_string(),
+        token_type: TokenType::Refresh,
+        jti: Some(jti.to_string()),
+    };
+    let header = build_header(secret);
+    let refresh_token = encode(&header, &claims, &EncodingKey::from_secret(secret.as_bytes()))?;
+    let access_exp = now
+        .checked_add_signed(Duration::hours(ACCESS_TOKEN_EXPIRY_HOURS))
+        .ok_or_else(|| anyhow::anyhow!("Failed to calculate access token expiration"))?
+        .timestamp();
+    Ok(TokenPair {
+        access_token,
+        refresh_token,
+        access_token_expires_at: access_exp,
+        refresh_token_expires_at: refresh_expires_at,
+    })
+}
+
 /// Legacy function for backwards compatibility - creates short-lived access token
 pub fn create_token(user_id: &str, secret: &str) -> Result<String> {
     create_access_token(user_id, secret)
@@ -388,6 +425,19 @@ mod tests {
             "Refresh token should be valid for at least 6 days"
         );
         assert!(duration <= 8 * 24 * 60 * 60, "Refresh token should be valid for at most 8 days");
+    }
+
+    #[test]
+    fn a_pair_for_a_given_jti_keeps_that_jti_and_expiry() {
+        let user_id = "test-user-123";
+        let expires = (Utc::now() + Duration::days(3)).timestamp();
+        let pair = create_token_pair_for_jti(user_id, TEST_SECRET, "successor-1", expires).unwrap();
+        let (claims, jti) = verify_refresh_token(&pair.refresh_token, TEST_SECRET).unwrap();
+        assert_eq!(jti, "successor-1");
+        assert_eq!(claims.sub, user_id);
+        assert_eq!(claims.exp as i64, expires);
+        assert_eq!(pair.refresh_token_expires_at, expires);
+        assert!(verify_token(&pair.access_token, TEST_SECRET).is_ok());
     }
 
     #[test]

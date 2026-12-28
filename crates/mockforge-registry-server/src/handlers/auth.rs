@@ -7,9 +7,10 @@ use uuid::Uuid;
 
 use crate::{
     auth::{
-        create_token_pair, hash_password, verify_password, verify_refresh_token,
-        REFRESH_TOKEN_EXPIRY_DAYS,
+        create_token_pair, create_token_pair_for_jti, hash_password, verify_password,
+        verify_refresh_token, REFRESH_TOKEN_EXPIRY_DAYS,
     },
+    database::RefreshExchange,
     email::EmailService,
     error::{ApiError, ApiResult},
     middleware::{trusted_proxy::extract_client_ip_from_headers, AuthUser},
@@ -457,6 +458,42 @@ fn cookie_value(headers: &HeaderMap, name: &str) -> Option<String> {
     })
 }
 
+/// Record a refresh-token reuse in the suspicious-activity log, after the
+/// revocation has committed: a failed insert is logged and never undoes the
+/// revocation. The org lookup runs only here, not on every refresh.
+async fn record_refresh_reuse(state: &AppState, headers: &HeaderMap, user_id: Uuid, jti: &str) {
+    let org_id = Some(audit_org_for_user(state, user_id).await).filter(|id| !id.is_nil());
+    let ip_address = audit_source_ip(headers);
+    let user_agent = headers.get("User-Agent").and_then(|h| h.to_str().ok());
+    let (activity, severity, description, metadata) = refresh_reuse_event(jti);
+    state
+        .store
+        .record_suspicious_activity(
+            org_id,
+            Some(user_id),
+            activity,
+            severity,
+            description,
+            Some(metadata),
+            ip_address.as_deref(),
+            user_agent,
+        )
+        .await;
+}
+
+/// The suspicious-activity record a refresh-token reuse produces.
+fn refresh_reuse_event(
+    jti: &str,
+) -> (crate::models::SuspiciousActivityType, &'static str, String, serde_json::Value) {
+    (
+        crate::models::SuspiciousActivityType::AccountTakeoverAttempt,
+        "high",
+        "A rotated refresh token was presented again; every refresh token of the user was revoked"
+            .to_string(),
+        serde_json::json!({ "event": "refresh_token_reuse", "jti": jti }),
+    )
+}
+
 /// Rotate the token pair.
 ///
 /// Accepts the refresh token from the JSON body (existing clients) or, when
@@ -479,17 +516,6 @@ pub async fn refresh_token(
             ApiError::InvalidRequest("Invalid or expired refresh token".to_string())
         })?;
 
-    // Check if the JTI has been revoked in the database
-    let is_revoked = state.db.is_token_revoked(&old_jti).await.map_err(|e| {
-        tracing::warn!("Failed to check token revocation status: {}", e);
-        ApiError::Internal(e)
-    })?;
-
-    if is_revoked {
-        tracing::warn!("Attempt to use revoked refresh token: jti={}", old_jti);
-        return Err(ApiError::InvalidRequest("Refresh token has been revoked".to_string()));
-    }
-
     // Parse user ID from claims
     let user_id = Uuid::parse_str(&claims.sub)
         .map_err(|_| ApiError::InvalidRequest("Invalid user ID".to_string()))?;
@@ -501,29 +527,59 @@ pub async fn refresh_token(
         .await?
         .ok_or_else(|| ApiError::InvalidRequest("User not found".to_string()))?;
 
-    // Revoke old refresh token JTI (token rotation for security)
-    state.db.revoke_token(&old_jti, "refresh").await.map_err(|e| {
-        tracing::warn!("Failed to revoke old refresh token: {}", e);
-        ApiError::Internal(e)
-    })?;
-
-    // Generate new token pair
-    let (token_pair, new_jti) = create_token_pair(&user.id.to_string(), &state.config.jwt_secret)
-        .map_err(ApiError::Internal)?;
-
-    // Store new refresh token JTI in database
-    let expires_at = Utc::now()
+    // Rotate under the user's token lock. A just-rotated token replayed once
+    // inside the grace window gets its existing successor re-signed (one
+    // chain per session); any other replay revokes every refresh token of the
+    // user (see `Database::exchange_refresh_token`).
+    let new_jti = Uuid::new_v4().to_string();
+    let new_expires_at = Utc::now()
         .checked_add_signed(Duration::days(REFRESH_TOKEN_EXPIRY_DAYS))
-        .ok_or_else(|| ApiError::Internal(anyhow::anyhow!("Failed to calculate token expiry")))?;
-
-    state
+        .ok_or_else(|| {
+        ApiError::Internal(anyhow::anyhow!("Failed to calculate token expiry"))
+    })?;
+    let outcome = state
         .db
-        .store_refresh_token_jti(&new_jti, user.id, expires_at)
+        .exchange_refresh_token(
+            &old_jti,
+            user.id,
+            &new_jti,
+            new_expires_at,
+            crate::database::REFRESH_REUSE_GRACE_SECS,
+        )
         .await
         .map_err(|e| {
-            tracing::warn!("Failed to store new refresh token JTI: {}", e);
+            tracing::warn!("Failed to exchange refresh token: {}", e);
             ApiError::Internal(e)
         })?;
+    let (jti, expires_at) = match outcome {
+        RefreshExchange::Rotated { jti, expires_at } => (jti, expires_at),
+        RefreshExchange::GraceReissue { jti, expires_at } => {
+            tracing::info!("Refresh token replayed inside its grace window: jti={}", old_jti);
+            (jti, expires_at)
+        }
+        RefreshExchange::ReuseDetected { report } => {
+            tracing::warn!(
+                "Refresh token reuse detected; all refresh tokens of user {} revoked: jti={}",
+                user.id,
+                old_jti
+            );
+            if report {
+                record_refresh_reuse(&state, &headers, user.id, &old_jti).await;
+            }
+            return Err(ApiError::AuthRequired);
+        }
+        RefreshExchange::Rejected => {
+            tracing::warn!("Attempt to use revoked refresh token: jti={}", old_jti);
+            return Err(ApiError::InvalidRequest("Refresh token has been revoked".to_string()));
+        }
+    };
+    let token_pair = create_token_pair_for_jti(
+        &user.id.to_string(),
+        &state.config.jwt_secret,
+        &jti,
+        expires_at.timestamp(),
+    )
+    .map_err(ApiError::Internal)?;
 
     let issued_access_token = token_pair.access_token.clone();
     let issued_refresh_token = token_pair.refresh_token.clone();
@@ -540,39 +596,103 @@ pub async fn refresh_token(
     ))
 }
 
+/// The token revocations a logout needs; `Database` in production, a fake in
+/// tests that forces a failure.
+pub(crate) trait RefreshRevoker {
+    async fn revoke_token(&self, jti: &str, reason: &str) -> anyhow::Result<()>;
+    async fn revoke_refresh_family(
+        &self,
+        jti: &str,
+        user_id: Uuid,
+        reason: &str,
+    ) -> anyhow::Result<u64>;
+    async fn revoke_all_user_tokens(&self, user_id: Uuid, reason: &str) -> anyhow::Result<u64>;
+}
+
+impl RefreshRevoker for crate::database::Database {
+    async fn revoke_token(&self, jti: &str, reason: &str) -> anyhow::Result<()> {
+        crate::database::Database::revoke_token(self, jti, reason).await
+    }
+    async fn revoke_refresh_family(
+        &self,
+        jti: &str,
+        user_id: Uuid,
+        reason: &str,
+    ) -> anyhow::Result<u64> {
+        crate::database::Database::revoke_refresh_family(self, jti, user_id, reason).await
+    }
+    async fn revoke_all_user_tokens(&self, user_id: Uuid, reason: &str) -> anyhow::Result<u64> {
+        crate::database::Database::revoke_all_user_tokens(self, user_id, reason).await
+    }
+}
+
+/// End the logging-out session: revoke every active token of its family, so
+/// neither the current token nor a successor a grace replay could re-issue
+/// survives, while the user's other devices stay signed in. Fails closed: if
+/// that fails, every refresh token of the user is revoked instead, and if
+/// that fails too the logout is reported as failed.
+pub(crate) async fn end_refresh_session(
+    db: &impl RefreshRevoker,
+    jti: &str,
+    user_id: Option<Uuid>,
+) -> anyhow::Result<()> {
+    let Some(user_id) = user_id else {
+        return db.revoke_token(jti, "logout").await;
+    };
+    match db.revoke_refresh_family(jti, user_id, "logout").await {
+        Ok(_) => Ok(()),
+        Err(error) => {
+            tracing::warn!(
+                "Logout could not revoke its session, revoking every refresh token instead: {}",
+                error
+            );
+            db.revoke_all_user_tokens(user_id, "logout_fallback").await?;
+            Ok(())
+        }
+    }
+}
+
+/// The logout response. The auth cookies are expired on success AND on
+/// failure: a failed logout that left them set would sign the user straight
+/// back in on the next reload.
+fn logout_response(result: Result<(), ApiError>) -> axum::response::Response {
+    use axum::response::IntoResponse;
+    let pair =
+        |value: String| axum::http::HeaderValue::from_str(&value).expect("cookie value is ASCII");
+    let cleared = clear_auth_cookies();
+    // AppendHeaders so both expiring Set-Cookie headers are sent.
+    let headers = axum::response::AppendHeaders([
+        (axum::http::header::SET_COOKIE, pair(cleared[0].clone())),
+        (axum::http::header::SET_COOKIE, pair(cleared[1].clone())),
+    ]);
+    match result {
+        Ok(()) => (headers, Json(serde_json::json!({ "success": true }))).into_response(),
+        Err(error) => (headers, error.into_response()).into_response(),
+    }
+}
+
 /// Log the browser session out.
 ///
-/// Expires both auth cookies and — when the refresh cookie is present and
-/// valid — revokes its JTI server-side so a copied cookie cannot outlive the
-/// logout. Idempotent: logging out without cookies still succeeds.
-pub async fn logout(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-) -> ApiResult<impl axum::response::IntoResponse> {
+/// Expires both auth cookies and, when the refresh cookie is present and
+/// valid, revokes its session server-side so a copied cookie cannot outlive
+/// the logout. Idempotent: logging out without cookies still succeeds.
+pub async fn logout(State(state): State<AppState>, headers: HeaderMap) -> axum::response::Response {
+    let mut result = Ok(());
     if let Some(refresh_token) = cookie_value(&headers, REFRESH_COOKIE) {
         match verify_refresh_token(&refresh_token, &state.config.jwt_secret) {
-            Ok((_, jti)) => {
-                if let Err(e) = state.db.revoke_token(&jti, "logout").await {
-                    tracing::warn!("Failed to revoke refresh token on logout: {}", e);
-                }
+            Ok((claims, jti)) => {
+                let user_id = Uuid::parse_str(&claims.sub).ok();
+                result = end_refresh_session(&state.db, &jti, user_id).await.map_err(|e| {
+                    tracing::error!("Logout could not revoke the session's refresh tokens: {}", e);
+                    ApiError::Internal(e)
+                });
             }
             Err(e) => {
                 tracing::debug!("Logout with invalid/expired refresh cookie: {}", e);
             }
         }
     }
-
-    let pair =
-        |value: String| axum::http::HeaderValue::from_str(&value).expect("cookie value is ASCII");
-    let cleared = clear_auth_cookies();
-    Ok((
-        // AppendHeaders so both expiring Set-Cookie headers are sent.
-        axum::response::AppendHeaders([
-            (axum::http::header::SET_COOKIE, pair(cleared[0].clone())),
-            (axum::http::header::SET_COOKIE, pair(cleared[1].clone())),
-        ]),
-        Json(serde_json::json!({ "success": true })),
-    ))
+    logout_response(result)
 }
 
 // Password reset handlers (moved here to avoid axum version conflicts)
@@ -885,4 +1005,117 @@ pub async fn change_password(
         success: true,
         message: "Password changed successfully. Other sessions have been signed out.".to_string(),
     }))
+}
+
+#[cfg(test)]
+mod logout_revocation_tests {
+    use super::*;
+    use std::sync::Mutex;
+
+    /// Records each call; `fail` names the steps that return an error.
+    #[derive(Default)]
+    struct FakeRevoker {
+        fail: Vec<&'static str>,
+        calls: Mutex<Vec<String>>,
+    }
+
+    impl FakeRevoker {
+        fn failing(steps: &[&'static str]) -> Self {
+            Self {
+                fail: steps.to_vec(),
+                ..Self::default()
+            }
+        }
+        fn step(&self, name: &'static str, detail: String) -> anyhow::Result<()> {
+            self.calls.lock().unwrap().push(format!("{name}:{detail}"));
+            if self.fail.contains(&name) {
+                anyhow::bail!("forced {name} failure");
+            }
+            Ok(())
+        }
+        fn calls(&self) -> Vec<String> {
+            self.calls.lock().unwrap().clone()
+        }
+    }
+
+    impl RefreshRevoker for FakeRevoker {
+        async fn revoke_token(&self, jti: &str, reason: &str) -> anyhow::Result<()> {
+            self.step("revoke_token", format!("{jti}:{reason}"))
+        }
+        async fn revoke_refresh_family(
+            &self,
+            jti: &str,
+            user_id: Uuid,
+            reason: &str,
+        ) -> anyhow::Result<u64> {
+            self.step("revoke_family", format!("{jti}:{user_id}:{reason}")).map(|()| 1)
+        }
+        async fn revoke_all_user_tokens(&self, user_id: Uuid, reason: &str) -> anyhow::Result<u64> {
+            self.step("revoke_all", format!("{user_id}:{reason}")).map(|()| 3)
+        }
+    }
+
+    #[tokio::test]
+    async fn a_clean_logout_revokes_only_its_own_session_family() {
+        let user = Uuid::new_v4();
+        let db = FakeRevoker::default();
+        end_refresh_session(&db, "jti-1", Some(user)).await.unwrap();
+        assert_eq!(db.calls(), vec![format!("revoke_family:jti-1:{user}:logout")]);
+    }
+
+    #[tokio::test]
+    async fn a_failed_family_revoke_falls_back_to_revoking_every_refresh_token() {
+        let user = Uuid::new_v4();
+        let db = FakeRevoker::failing(&["revoke_family"]);
+        end_refresh_session(&db, "jti-1", Some(user)).await.unwrap();
+        assert_eq!(db.calls().last().unwrap(), &format!("revoke_all:{user}:logout_fallback"));
+    }
+
+    #[tokio::test]
+    async fn logout_reports_failure_when_the_fallback_fails_too() {
+        let user = Uuid::new_v4();
+        let db = FakeRevoker::failing(&["revoke_family", "revoke_all"]);
+        assert!(end_refresh_session(&db, "jti-1", Some(user)).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn logout_without_a_user_revokes_the_token_and_reports_its_failure() {
+        let db = FakeRevoker::default();
+        end_refresh_session(&db, "jti-1", None).await.unwrap();
+        assert_eq!(db.calls(), vec!["revoke_token:jti-1:logout".to_string()]);
+        let failing = FakeRevoker::failing(&["revoke_token"]);
+        assert!(end_refresh_session(&failing, "jti-1", None).await.is_err());
+    }
+
+    fn expired_cookies(response: &axum::response::Response) -> Vec<String> {
+        response
+            .headers()
+            .get_all(axum::http::header::SET_COOKIE)
+            .iter()
+            .map(|v| v.to_str().unwrap().to_string())
+            .filter(|v| v.contains("Max-Age=0"))
+            .collect()
+    }
+
+    #[test]
+    fn a_failed_logout_still_expires_both_auth_cookies() {
+        let failed = logout_response(Err(ApiError::Internal(anyhow::anyhow!("db down"))));
+        assert_eq!(failed.status(), axum::http::StatusCode::INTERNAL_SERVER_ERROR);
+        let cookies = expired_cookies(&failed);
+        assert_eq!(cookies.len(), 2, "{cookies:?}");
+        assert!(cookies.iter().any(|c| c.starts_with(&format!("{REFRESH_COOKIE}="))));
+
+        let ok = logout_response(Ok(()));
+        assert_eq!(ok.status(), axum::http::StatusCode::OK);
+        assert_eq!(expired_cookies(&ok).len(), 2);
+    }
+
+    #[test]
+    fn a_reuse_is_recorded_as_a_high_severity_takeover_attempt() {
+        let (activity, severity, _, metadata) = refresh_reuse_event("jti-9");
+        assert_eq!(activity, crate::models::SuspiciousActivityType::AccountTakeoverAttempt);
+        assert_eq!(severity, "high");
+        assert_eq!(metadata["event"], "refresh_token_reuse");
+        assert_eq!(metadata["jti"], "jti-9");
+    }
 }
