@@ -12,6 +12,20 @@ pub const REFRESH_REUSE_GRACE_SECS: i64 = 30;
 /// How long one presented token produces at most one reuse event.
 pub const REFRESH_REUSE_REPORT_SECS: i64 = 600;
 
+/// How long a refresh waits for the user's token lock before giving up with a
+/// retryable error. Password changes, logout and revoke-all still wait.
+pub const REFRESH_LOCK_TIMEOUT: &str = "2s";
+
+/// Whether an error is a lock wait that hit `lock_timeout` (SQLSTATE 55P03):
+/// the request may be retried, nothing was changed.
+pub fn is_lock_timeout(error: &anyhow::Error) -> bool {
+    error
+        .downcast_ref::<sqlx::Error>()
+        .and_then(|e| e.as_database_error())
+        .and_then(|e| e.code())
+        .is_some_and(|code| code == "55P03")
+}
+
 /// What presenting a refresh token did (`Database::exchange_refresh_token`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RefreshExchange {
@@ -526,20 +540,52 @@ impl Database {
             family_id: String,
             replaced_by: Option<String>,
         }
-        let mut tx = self.pool.begin().await?;
-        lock_user_tokens(&mut tx, user_id).await?;
-        let presented: Option<Presented> = sqlx::query_as(
-            "SELECT revoked_at IS NOT NULL AS revoked, revocation_reason AS reason, \
+        const PRESENTED: &str = "SELECT revoked_at IS NOT NULL AS revoked, revocation_reason AS reason, \
                     COALESCE(revoked_at > NOW() - make_interval(secs => $3::double precision), false) AS in_window, \
                     grace_used_at IS NOT NULL AS grace_used, expires_at <= NOW() AS expired, \
                     COALESCE(family_id, jti) AS family_id, replaced_by \
-             FROM token_revocations WHERE jti = $1 AND user_id = $2",
-        )
-        .bind(old_jti)
-        .bind(user_id)
-        .bind(grace_secs)
-        .fetch_optional(&mut *tx)
-        .await?;
+             FROM token_revocations WHERE jti = $1 AND user_id = $2";
+
+        // Pre-check without the lock: a token that can never be exchanged or
+        // count as reuse again is rejected at once, so a burst of dead tokens
+        // cannot queue on the user's lock holding owner-pool connections. It
+        // is sound because a revocation is never undone and a JTI is signed
+        // only after its row commits: unknown, expired, or revoked for a
+        // reason other than rotation or reuse stays that way. Everything else
+        // (a live token, or a rotated token that may re-issue or be reuse) is
+        // decided again under the lock.
+        let unlocked: Option<Presented> = sqlx::query_as(PRESENTED)
+            .bind(old_jti)
+            .bind(user_id)
+            .bind(grace_secs)
+            .fetch_optional(&self.pool)
+            .await?;
+        match &unlocked {
+            None => return Ok(RefreshExchange::Rejected),
+            Some(p) if p.expired => return Ok(RefreshExchange::Rejected),
+            Some(p)
+                if p.revoked
+                    && !matches!(p.reason.as_deref(), Some("refresh" | "reuse_detected")) =>
+            {
+                return Ok(RefreshExchange::Rejected)
+            }
+            Some(_) => {}
+        }
+
+        let mut tx = self.pool.begin().await?;
+        // A refresh gives up after REFRESH_LOCK_TIMEOUT with a retryable
+        // error (`is_lock_timeout`) instead of holding a connection while a
+        // long transaction holds the user's lock.
+        sqlx::query(&format!("SET LOCAL lock_timeout = '{REFRESH_LOCK_TIMEOUT}'"))
+            .execute(&mut *tx)
+            .await?;
+        lock_user_tokens(&mut tx, user_id).await?;
+        let presented: Option<Presented> = sqlx::query_as(PRESENTED)
+            .bind(old_jti)
+            .bind(user_id)
+            .bind(grace_secs)
+            .fetch_optional(&mut *tx)
+            .await?;
         let Some(presented) = presented else {
             return Ok(RefreshExchange::Rejected);
         };
@@ -1247,5 +1293,147 @@ mod tests {
             assert!(is_reuse(&victim.await.unwrap()), "round {round}");
             assert!(active_tokens(&db, user).await.is_empty(), "round {round}: a token survived");
         }
+    }
+
+    /// Hold `user`'s refresh-token lock on a separate connection for `hold`.
+    /// Returns once the lock is held.
+    async fn hold_user_lock(
+        db: &Database,
+        user: uuid::Uuid,
+        hold: std::time::Duration,
+    ) -> tokio::task::JoinHandle<()> {
+        let mut tx = db.pool().begin().await.unwrap();
+        sqlx::query(
+            "SELECT pg_advisory_xact_lock(hashtextextended('refresh_tokens:' || $1::text, 0))",
+        )
+        .bind(user)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        tokio::spawn(async move {
+            tokio::time::sleep(hold).await;
+            tx.rollback().await.unwrap();
+        })
+    }
+
+    /// A refresh that cannot get the user's lock gives up after the lock
+    /// timeout with a retryable 503 and `Retry-After`, never a 500, and
+    /// changes nothing.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[ignore = "requires an isolated PostgreSQL database (TEST_DATABASE_URL)"]
+    async fn a_refresh_that_cannot_get_the_lock_is_a_retryable_503() {
+        let (db, user) = refresh_test_db().await;
+        let token = new_jti();
+        db.store_refresh_token_jti(&token, user, week()).await.unwrap();
+        let holder = hold_user_lock(&db, user, std::time::Duration::from_secs(6)).await;
+
+        let started = std::time::Instant::now();
+        let error = db
+            .exchange_refresh_token(&token, user, &new_jti(), week(), GRACE)
+            .await
+            .expect_err("the lock is held elsewhere");
+        let waited = started.elapsed();
+        assert!(is_lock_timeout(&error), "{error:#}");
+        assert!(waited < std::time::Duration::from_secs(4), "gave up after {waited:?}");
+
+        let response = crate::handlers::auth::refresh_exchange_failed(error).expect("not a 500");
+        assert_eq!(response.status(), axum::http::StatusCode::SERVICE_UNAVAILABLE);
+        assert!(response.headers().contains_key(axum::http::header::RETRY_AFTER));
+
+        holder.await.unwrap();
+        assert_eq!(active_tokens(&db, user).await, vec![token], "nothing changed");
+        let other = crate::handlers::auth::refresh_exchange_failed(anyhow::anyhow!("boom"));
+        assert!(other.is_err(), "any other failure stays a 500");
+    }
+
+    /// A burst of 50 dead tokens for a user whose lock is held elsewhere is
+    /// rejected without waiting on the lock, so another user's refresh, made
+    /// while the burst is in flight, is not starved of owner-pool connections
+    /// (20 by default).
+    #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+    #[ignore = "requires an isolated PostgreSQL database (TEST_DATABASE_URL)"]
+    async fn a_dead_token_burst_does_not_slow_another_user() {
+        let (db, victim) = refresh_test_db().await;
+        let bystander = new_user(&db).await;
+        let bystander_token = new_jti();
+        db.store_refresh_token_jti(&bystander_token, bystander, week()).await.unwrap();
+        let mut dead = Vec::new();
+        for i in 0..50 {
+            let jti = new_jti();
+            match i % 3 {
+                0 => {} // unknown
+                1 => db
+                    .store_refresh_token_jti(
+                        &jti,
+                        victim,
+                        chrono::Utc::now() - chrono::Duration::seconds(1),
+                    )
+                    .await
+                    .unwrap(),
+                _ => {
+                    db.store_refresh_token_jti(&jti, victim, week()).await.unwrap();
+                    db.revoke_token(&jti, "logout").await.unwrap();
+                }
+            }
+            dead.push(jti);
+        }
+        let holder = hold_user_lock(&db, victim, std::time::Duration::from_secs(6)).await;
+
+        let started = std::time::Instant::now();
+        let burst: Vec<_> = dead
+            .into_iter()
+            .map(|jti| {
+                let db = db.clone();
+                tokio::spawn(async move {
+                    db.exchange_refresh_token(&jti, victim, &new_jti(), week(), GRACE).await
+                })
+            })
+            .collect();
+        // Let the burst take the pool first: this is when waiting on the
+        // victim's lock would hold every owner-pool connection.
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        let bystander_started = std::time::Instant::now();
+        let outcome = db
+            .exchange_refresh_token(&bystander_token, bystander, &new_jti(), week(), GRACE)
+            .await
+            .unwrap();
+        let bystander_took = bystander_started.elapsed();
+        assert!(matches!(outcome, RefreshExchange::Rotated { .. }));
+        for task in burst {
+            assert_eq!(task.await.unwrap().unwrap(), RefreshExchange::Rejected);
+        }
+        let burst_took = started.elapsed();
+        println!("dead-token burst: 50 rejected in {burst_took:?}; bystander refresh took {bystander_took:?}");
+        assert!(
+            bystander_took < std::time::Duration::from_secs(1),
+            "bystander waited {bystander_took:?}"
+        );
+        assert!(
+            burst_took < std::time::Duration::from_secs(2),
+            "the burst waited {burst_took:?}"
+        );
+        holder.await.unwrap();
+    }
+
+    /// The pre-check never short-circuits reuse: a rotated token after the
+    /// window still revokes every token, and so does a token a reuse already
+    /// revoked.
+    #[tokio::test]
+    #[ignore = "requires an isolated PostgreSQL database (TEST_DATABASE_URL)"]
+    async fn reuse_after_the_window_is_still_detected_with_the_precheck() {
+        let (db, user) = refresh_test_db().await;
+        let (first, _) = signed_in_and_rotated(&db, user).await;
+        let (_, other_device) = signed_in_and_rotated(&db, user).await;
+        assert_eq!(
+            present(&db, user, &first, 0).await,
+            RefreshExchange::ReuseDetected { report: true }
+        );
+        assert!(active_tokens(&db, user).await.is_empty(), "{other_device} revoked too");
+        let (_, fresh) = signed_in_and_rotated(&db, user).await;
+        assert!(matches!(
+            present(&db, user, &first, 0).await,
+            RefreshExchange::ReuseDetected { .. }
+        ));
+        assert!(active_tokens(&db, user).await.is_empty(), "{fresh} revoked by the second reuse");
     }
 }
