@@ -1,7 +1,7 @@
 import { logger } from '@/utils/logger';
 import React, { useState, useMemo } from 'react';
 import { FileText, Search, Download, RefreshCw, ChevronDown, Eye } from 'lucide-react';
-import { useLogs, useLogRetentionDays } from '../hooks/useApi';
+import { useLogs, useLogWindow } from '../hooks/useApi';
 import { usePreferencesStore } from '../stores/usePreferencesStore';
 import type { RequestLog } from '../types';
 import {
@@ -63,8 +63,13 @@ export function LogsPage() {
   // `itemsPerPage` is the initial display slice; users can still "load more".
   const [displayLimit, setDisplayLimit] = useState(logPrefs.itemsPerPage);
   const [selectedTraceRequestId, setSelectedTraceRequestId] = useState<string | null>(null);
+  // Set from the "Show them" link: list the loaded requests the time-range
+  // preference hides, for this visit only, without changing the preference.
+  const [ignoreTimeRange, setIgnoreTimeRange] = useState(false);
 
-  const retentionDays = useLogRetentionDays();
+  const logWindow = useLogWindow();
+  const retentionDays = logWindow?.retentionDays;
+  const requestsCounted = logWindow?.requestsCounted;
   const { data: logs, isLoading, error, refetch } = useLogs({
     method: methodFilter === 'ALL' ? undefined : methodFilter,
     path: searchTerm || undefined,
@@ -74,7 +79,7 @@ export function LogsPage() {
   // Reset display limit when filters or the preference change.
   React.useEffect(() => {
     setDisplayLimit(logPrefs.itemsPerPage);
-  }, [searchTerm, methodFilter, statusFilter, limit, logPrefs.itemsPerPage]);
+  }, [searchTerm, methodFilter, statusFilter, limit, logPrefs.itemsPerPage, ignoreTimeRange]);
 
   // Requests the status filter and the time-range preference keep, before
   // the progressive display limit, with how many each of them hid.
@@ -90,7 +95,7 @@ export function LogsPage() {
 
     // Apply user's default time-range window (hours).
     let byTime = byStatus;
-    if (logPrefs.defaultTimeRange > 0) {
+    if (logPrefs.defaultTimeRange > 0 && !ignoreTimeRange) {
       const cutoff = Date.now() - logPrefs.defaultTimeRange * 3600 * 1000;
       byTime = byStatus.filter((log: RequestLog) => {
         const ts = Date.parse(log.timestamp);
@@ -103,7 +108,7 @@ export function LogsPage() {
       hiddenByStatus: logs.length - byStatus.length,
       hiddenByTime: byStatus.length - byTime.length,
     };
-  }, [logs, statusFilter, logPrefs.defaultTimeRange]);
+  }, [logs, statusFilter, logPrefs.defaultTimeRange, ignoreTimeRange]);
 
   // Apply display limit for progressive loading
   const filteredLogs = useMemo(() => matchingLogs.slice(0, displayLimit), [matchingLogs, displayLimit]);
@@ -303,14 +308,31 @@ export function LogsPage() {
       </Section>
 
       <Section
-        title={`Request Logs (${loadedCount}${atFetchLimit ? '+' : ''})`}
+        // The number of requests listed, never the total: usage keeps
+        // counting requests the retention window has already pruned.
+        title={`Request Logs (${loadedCount}${atFetchLimit ? '+' : ''} listed)`}
         subtitle={subtitle}
       >
         <ModernCard>
           {retentionDays !== undefined && (
             <p className="mb-4 text-sm text-muted-foreground" data-testid="log-retention-notice">
               Your plan keeps request logs for {retentionDays === 1 ? '1 day' : `${retentionDays} days`}.
-              Older requests still count toward your usage and billing, but are no longer listed here.
+              {requestsCounted !== undefined
+                ? ` Usage counts ${requestsCounted} ${requestsCounted === 1 ? 'request' : 'requests'} for your organization this billing period; requests older than the window still count there, but are no longer listed here.`
+                : ' Older requests still count toward your usage and billing, but are no longer listed here.'}
+            </p>
+          )}
+          {hiddenByTime > 0 && (
+            <p className="mb-4 text-sm text-muted-foreground" data-testid="log-time-range-notice">
+              {hiddenByTime === 1 ? '1 loaded request is' : `${hiddenByTime} loaded requests are`} older
+              than your {logPrefs.defaultTimeRange}h time-range preference.{' '}
+              <button
+                type="button"
+                className="font-medium text-foreground underline underline-offset-2"
+                onClick={() => setIgnoreTimeRange(true)}
+              >
+                Show {hiddenByTime === 1 ? 'it' : 'them'}
+              </button>
             </p>
           )}
           {filteredLogs.length === 0 ? (

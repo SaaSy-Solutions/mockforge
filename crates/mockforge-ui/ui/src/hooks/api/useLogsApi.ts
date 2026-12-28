@@ -40,23 +40,47 @@ export function useLogs(params?: {
   });
 }
 
+/** What the Logs page needs from the cloud subscription to explain its list. */
+export interface LogWindow {
+  /**
+   * How many days the plan keeps request logs (`limits.log_retention_days`).
+   * The registry prunes captured requests older than this.
+   */
+  retentionDays?: number;
+  /**
+   * Requests usage has counted for the org this billing period
+   * (`usage.requests`), the number Dashboard and Billing show. Pruned
+   * requests stay in it, so it can be well above what Logs lists.
+   */
+  requestsCounted?: number;
+}
+
 /**
- * How many days the cloud keeps request logs for the org's plan
- * (`limits.log_retention_days` on GET /api/v1/billing/subscription), or
- * `undefined` when it is unknown or in local mode. The registry prunes
- * captured requests older than this, while billing keeps counting them, so
- * the Logs page has to say the list stops there.
+ * The org's log retention window and its counted requests, from
+ * GET /api/v1/billing/subscription, or `undefined` when unknown or in local
+ * mode. Logs uses them so a short list next to a larger billed count reads
+ * as a retention window, not as lost requests.
  */
-export function useLogRetentionDays(): number | undefined {
+export function useLogWindow(): LogWindow | undefined {
   const cloudMode = isCloudMode();
   const { data } = useQuery({
-    queryKey: ['subscription', 'log-retention-days'],
-    queryFn: async (): Promise<number | null> => {
+    queryKey: ['subscription', 'log-window'],
+    queryFn: async (): Promise<LogWindow | null> => {
       const response = await authenticatedFetch('/api/v1/billing/subscription');
       if (!response.ok) return null;
-      const body = (await response.json()) as { limits?: { log_retention_days?: unknown } };
+      const body = (await response.json()) as {
+        limits?: { log_retention_days?: unknown };
+        usage?: { requests?: unknown };
+      };
       const days = body?.limits?.log_retention_days;
-      return typeof days === 'number' && days > 0 ? days : null;
+      const requests = body?.usage?.requests;
+      const window: LogWindow = {
+        retentionDays: typeof days === 'number' && days > 0 ? days : undefined,
+        requestsCounted: typeof requests === 'number' && requests >= 0 ? requests : undefined,
+      };
+      return window.retentionDays === undefined && window.requestsCounted === undefined
+        ? null
+        : window;
     },
     staleTime: 5 * 60_000,
     enabled: cloudMode,

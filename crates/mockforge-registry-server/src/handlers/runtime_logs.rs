@@ -281,6 +281,105 @@ mod tests {
         .collect()
     }
 
+    /// One `runtime_captures` row as the query returns it:
+    /// `(method, path, request_headers)` and `(status, duration_ms, size)`.
+    fn capture(
+        id: i64,
+        occurred_at: &str,
+        request: (&str, &str, &str),
+        response: (i32, i64, i64),
+        client_ip: Option<&str>,
+    ) -> RuntimeCaptureRow {
+        let (method, path, request_headers) = request;
+        let (effective_status, duration_ms, response_size_bytes) = response;
+        RuntimeCaptureRow {
+            id,
+            occurred_at: DateTime::parse_from_rfc3339(occurred_at)
+                .expect("fixture timestamp is RFC 3339")
+                .with_timezone(&Utc),
+            method: method.to_string(),
+            path: path.to_string(),
+            effective_status,
+            duration_ms,
+            client_ip: client_ip.map(str::to_string),
+            request_headers: request_headers.to_string(),
+            response_size_bytes,
+        }
+    }
+
+    /// The Logs page tests render `registry-request-logs.json`. This keeps
+    /// that file equal to what this handler serializes for the same captures,
+    /// so the UI is tested against the real response shape: ids as strings,
+    /// absent `client_ip`/`user_agent`, status 0 for a capture with no
+    /// response, and `{}` for headers that are empty or not JSON.
+    #[test]
+    fn ui_fixture_matches_the_serialized_response() {
+        let rows = vec![
+            capture(
+                48213,
+                "2026-12-28T14:05:11.482913Z",
+                (
+                    "POST",
+                    "/claims",
+                    r#"{"content-type":"application/json","user-agent":"curl/8.5.0"}"#,
+                ),
+                (201, 38, 412),
+                Some("203.0.113.24"),
+            ),
+            capture(
+                48212,
+                "2026-12-28T13:58:40Z",
+                ("GET", "/claims/c-1042", "{}"),
+                (200, 12, 288),
+                Some("203.0.113.24"),
+            ),
+            capture(
+                48207,
+                "2026-12-28T09:17:03.000120Z",
+                (
+                    "GET",
+                    "/claims?status=open",
+                    r#"{"Accept":"*/*","User-Agent":"PostmanRuntime/7.43.0"}"#,
+                ),
+                (404, 0, 0),
+                None,
+            ),
+            capture(
+                48199,
+                "2026-12-27T22:41:55.9Z",
+                ("DELETE", "/claims/c-0999", "not json"),
+                (0, 0, 0),
+                None,
+            ),
+            capture(
+                47731,
+                "2026-12-26T18:30:00Z",
+                ("PATCH", "/claims/c-0815", r#"{"user-agent":""}"#),
+                (500, 2004, 57),
+                Some("198.51.100.7"),
+            ),
+            capture(
+                47730,
+                "2026-12-26T18:29:12Z",
+                ("GET", "/claims", r#"{"user-agent":"Mozilla/5.0"}"#),
+                (200, 21, 1930),
+                Some("198.51.100.7"),
+            ),
+            capture(47722, "2026-12-26T16:02:47Z", ("OPTIONS", "/claims", ""), (204, 3, 0), None),
+        ];
+        let served = serde_json::to_value(rows.into_iter().map(row_to_entry).collect::<Vec<_>>())
+            .expect("entries serialize");
+
+        let fixture_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../mockforge-ui/ui/src/test/fixtures/registry-request-logs.json");
+        let fixture: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(&fixture_path).expect("UI request-log fixture is readable"),
+        )
+        .expect("UI request-log fixture is JSON");
+
+        assert_eq!(served, fixture, "update {} to match the handler", fixture_path.display());
+    }
+
     #[test]
     fn status_filter_parses_classes() {
         assert_eq!(parse_status_filter(Some("2xx")), (Some(200), Some(299)));
