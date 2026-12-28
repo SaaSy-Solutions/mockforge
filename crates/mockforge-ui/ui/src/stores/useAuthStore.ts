@@ -32,15 +32,37 @@ let tokenRefreshInterval: ReturnType<typeof setInterval> | null = null;
 /** Name of the Web Lock that makes refreshes single-flight across tabs. */
 export const REFRESH_LOCK_NAME = 'mockforge-auth-refresh';
 
+/** How long a tab waits for another tab's refresh before refreshing anyway. */
+export const REFRESH_LOCK_WAIT_MS = 12_000;
+
 /**
  * Run a refresh while holding a browser-wide lock, so this origin's tabs never
  * present the same refresh cookie at the same time. Browsers without the Web
- * Locks API run it directly.
+ * Locks API run it directly. If the lock is not granted within
+ * REFRESH_LOCK_WAIT_MS (a hung tab, a stuck lock), the refresh runs once
+ * without it: a session must never end because another tab stalled.
  */
-function withCrossTabRefreshLock<T>(refresh: () => Promise<T>): Promise<T> {
+async function withCrossTabRefreshLock<T>(refresh: () => Promise<T>): Promise<T> {
   const locks = typeof navigator !== 'undefined' ? navigator.locks : undefined;
   if (!locks?.request) return refresh();
-  return locks.request(REFRESH_LOCK_NAME, { mode: 'exclusive' }, () => refresh()) as Promise<T>;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), REFRESH_LOCK_WAIT_MS);
+  let started = false;
+  try {
+    return await (locks.request(REFRESH_LOCK_NAME, { mode: 'exclusive', signal: controller.signal }, () => {
+      started = true;
+      clearTimeout(timer);
+      return refresh();
+    }) as Promise<T>);
+  } catch (error) {
+    // Only a wait that was given up gets the fallback; a refresh that ran
+    // and failed reports its own error.
+    if (started || !controller.signal.aborted) throw error;
+    logger.warn('Timed out waiting for another tab to refresh; refreshing directly');
+    return refresh();
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 export const useAuthStore = create<AuthStore>()(

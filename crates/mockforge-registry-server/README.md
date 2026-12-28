@@ -130,6 +130,18 @@ curl -X POST http://localhost:8080/api/v1/plugins/search \
 
 - `POST /api/v1/auth/register` - Register new user
 - `POST /api/v1/auth/login` - Login and get JWT token
+- `POST /api/v1/auth/token/refresh` - Rotate the refresh token (body or `mockforge_refresh` cookie)
+- `POST /api/v1/auth/logout` - End the session and expire the auth cookies
+
+#### Browser sessions and refresh tokens
+
+- **Rotation is one-time.** Each refresh revokes the presented refresh token and issues its successor in the same session (token family).
+- **Grace window.** A token rotated less than 30 s ago may be presented once more, for a reload that raced its own refresh. It gets the *same* successor re-signed, never a second token, so a session stays one chain.
+- **Reuse detection.** Any other presentation of a rotated token revokes every refresh token of the user, answers 401, and records an `account_takeover_attempt` suspicious-activity event (at most one per token per 10 minutes). The user is signed out everywhere and sees "Your session expired".
+- **Busy lock.** Refreshes of one user are serialized by a per-user database lock. A refresh that cannot get the lock within 2 s answers `503` with `Retry-After: 2` and changes nothing. Clients treat it like a network error: retry, never sign out.
+- **Logout** revokes the logging-out session only (other devices stay signed in) and always expires both auth cookies, even when it fails.
+- **Multiple tabs.** The web app runs one refresh at a time across tabs with the browser's Web Locks API (`mockforge-auth-refresh`). If a tab waits more than 12 s for another tab, it refreshes directly once.
+- **Known limitation:** browsers without the Web Locks API (very old versions) cannot coordinate tabs. Several tabs refreshing at the same moment can present the same rotated token more than once, which counts as reuse and signs the user out. Reloading one tab at a time avoids it.
 
 ### Authenticated Endpoints (requires JWT)
 

@@ -5,7 +5,7 @@
 import { renderHook, act } from '@testing-library/react';
 import { describe, it, expect, beforeEach, vi, afterEach } from 'vitest';
 import { logger } from '@/utils/logger';
-import { REFRESH_LOCK_NAME, useAuthStore } from '../useAuthStore';
+import { REFRESH_LOCK_NAME, REFRESH_LOCK_WAIT_MS, useAuthStore } from '../useAuthStore';
 import { authApi } from '../../services/authApi';
 import type { User } from '../../types';
 import { AuthRequestError, SESSION_EXPIRED_MESSAGE, SESSION_UNREACHABLE_MESSAGE } from '../../services/authSession';
@@ -629,6 +629,49 @@ describe('useAuthStore', () => {
       await refresh;
       expect(authApi.refreshToken).toHaveBeenCalledTimes(1);
       expect(request).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+  it('refreshes directly once when another tab holds the lock too long, without signing out', async () => {
+    vi.mocked(authApi.isCloud).mockReturnValue(true);
+    await useAuthStore.getState().login('admin', 'admin123');
+    // A lock that is never granted (a hung tab): it only honours the abort.
+    const request = vi.fn((_name: string, options: { signal?: AbortSignal }, _callback: () => Promise<unknown>) =>
+      new Promise((_, reject) => {
+        options.signal?.addEventListener('abort', () =>
+          reject(new DOMException('The lock request was aborted', 'AbortError')));
+      }));
+    vi.stubGlobal('navigator', { ...navigator, locks: { request } });
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const refresh = useAuthStore.getState().refreshTokenAction();
+      await vi.advanceTimersByTimeAsync(REFRESH_LOCK_WAIT_MS - 1);
+      expect(authApi.refreshToken).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      await refresh;
+      expect(request).toHaveBeenCalledWith(REFRESH_LOCK_NAME, expect.objectContaining({ signal: expect.any(AbortSignal) }), expect.any(Function));
+      expect(authApi.refreshToken).toHaveBeenCalledTimes(1);
+      expect(authApi.logout).not.toHaveBeenCalled();
+      expect(useAuthStore.getState().isAuthenticated).toBe(true);
+    } finally {
+      vi.useRealTimers();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('does not refresh a second time when the refresh inside the lock fails', async () => {
+    vi.mocked(authApi.isCloud).mockReturnValue(true);
+    await useAuthStore.getState().login('admin', 'admin123');
+    const request = vi.fn((_n: string, _o: unknown, callback: () => Promise<unknown>) => callback());
+    vi.stubGlobal('navigator', { ...navigator, locks: { request } });
+    try {
+      vi.mocked(authApi.refreshToken).mockRejectedValueOnce(new AuthRequestError('busy', 503));
+      await expect(useAuthStore.getState().refreshTokenAction()).rejects.toThrow();
+      expect(authApi.refreshToken).toHaveBeenCalledTimes(1);
+      // A 503 (lock timeout on the server) is transient: still signed in.
+      expect(useAuthStore.getState()).toMatchObject({ isAuthenticated: true, sessionEndedReason: null });
+      expect(authApi.logout).not.toHaveBeenCalled();
     } finally {
       vi.unstubAllGlobals();
     }

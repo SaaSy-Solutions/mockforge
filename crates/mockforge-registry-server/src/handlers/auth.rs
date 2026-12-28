@@ -494,6 +494,32 @@ fn refresh_reuse_event(
     )
 }
 
+/// How long a client should wait before retrying a refresh that timed out on
+/// the user's token lock.
+const REFRESH_RETRY_AFTER_SECS: u32 = 2;
+
+/// The answer to a refresh whose exchange failed. A wait on the user's token
+/// lock that hit `lock_timeout` changed nothing and is worth retrying: 503
+/// with `Retry-After`, which the client treats as transient (no sign-out).
+/// Anything else is a real failure: 500.
+pub(crate) fn refresh_exchange_failed(error: anyhow::Error) -> ApiResult<axum::response::Response> {
+    use axum::response::IntoResponse;
+    if crate::database::is_lock_timeout(&error) {
+        tracing::warn!("Refresh timed out waiting for the user's token lock; asked to retry");
+        return Ok((
+            axum::http::StatusCode::SERVICE_UNAVAILABLE,
+            [(axum::http::header::RETRY_AFTER, REFRESH_RETRY_AFTER_SECS.to_string())],
+            Json(serde_json::json!({
+                "error": "Your session is being refreshed elsewhere; please retry",
+                "code": "REFRESH_BUSY",
+            })),
+        )
+            .into_response());
+    }
+    tracing::warn!("Failed to exchange refresh token: {}", error);
+    Err(ApiError::Internal(error))
+}
+
 /// Rotate the token pair.
 ///
 /// Accepts the refresh token from the JSON body (existing clients) or, when
@@ -502,7 +528,8 @@ pub async fn refresh_token(
     State(state): State<AppState>,
     headers: HeaderMap,
     Json(request): Json<RefreshTokenRequest>,
-) -> ApiResult<impl axum::response::IntoResponse> {
+) -> ApiResult<axum::response::Response> {
+    use axum::response::IntoResponse;
     // Body token first (existing clients), then the HttpOnly refresh cookie.
     let supplied_refresh_token = request
         .refresh_token
@@ -546,11 +573,11 @@ pub async fn refresh_token(
             new_expires_at,
             crate::database::REFRESH_REUSE_GRACE_SECS,
         )
-        .await
-        .map_err(|e| {
-            tracing::warn!("Failed to exchange refresh token: {}", e);
-            ApiError::Internal(e)
-        })?;
+        .await;
+    let outcome = match outcome {
+        Ok(outcome) => outcome,
+        Err(error) => return refresh_exchange_failed(error),
+    };
     let (jti, expires_at) = match outcome {
         RefreshExchange::Rotated { jti, expires_at } => (jti, expires_at),
         RefreshExchange::GraceReissue { jti, expires_at } => {
@@ -593,7 +620,8 @@ pub async fn refresh_token(
         &issued_access_token,
         &issued_refresh_token,
         token_pair.access_token_expires_at,
-    ))
+    )
+    .into_response())
 }
 
 /// The token revocations a logout needs; `Database` in production, a fake in
